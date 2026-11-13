@@ -31,6 +31,18 @@ module.exports=async({a,b})=>{
   await b.page.click('#navFriends');assert(await b.page.locator('#firstSteps').isHidden());
   await a.page.click('#networkHelpBtn');await a.page.click('#helpTutorial');
   await a.page.keyboard.press('Escape');assert(!await a.page.locator('#linkGuide').evaluate(el=>el.open));
+  async function checkDiscoveryHelp(client, expected) {
+    await client.page.fill('#helpSearch','VPN');
+    const article=client.page.locator('[data-help-topic=discovery]');
+    assert(await article.isVisible());
+    assert((await article.innerText()).includes(expected));
+    await client.page.click('#helpConnectivity');
+    const diagnostics=client.page.locator('#connectionFriendHelp');
+    await diagnostics.locator('summary').click();
+    assert((await diagnostics.innerText()).includes(expected));
+    await client.page.click('#helpHome');
+  }
+  await checkDiscoveryHelp(a,'«Обновить связь» на обоих ПК');
   await a.page.fill('#helpSearch','частоту кадров источника');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   assert((await a.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));
@@ -173,6 +185,7 @@ module.exports=async({a,b})=>{
   await b.page.click('#networkHelpBtn');assert.equal(await b.page.locator('#helpTutorial').innerText(),'First steps');
   assert(!/[А-Яа-я]/u.test(await b.page.locator('#helpArticles').innerText()));
   await b.page.click('#helpTutorial');await screenshot(b,'guide-en');await b.page.click('#guideSkip');
+  await checkDiscoveryHelp(b,'Retry connection on both PCs');
   await b.page.fill('#helpSearch','source and outgoing frame rates');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   assert((await b.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));

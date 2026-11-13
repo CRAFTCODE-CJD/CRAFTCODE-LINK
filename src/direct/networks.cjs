@@ -5,6 +5,8 @@ const {createRoomCertificate,fingerprintOf}=require('../core/certificate.cjs');
 const {validCard,publicCard,sign,verify}=require('./identity.cjs');
 const {readSeeds}=require('./discovery-seeds.cjs');
 const PORT=45864,GROUP='239.255.42.97';
+// Includes finding the peer, exchanging keys and HyperDHT's ~35s NAT probe.
+const DHT_DIAL_TIMEOUT=60000;
 const topic=id=>crypto.createHash('sha256').update('CRAFTCODE LINK friends v1:'+id).digest();
 function interfaces(){
   let addresses;try{addresses=os.networkInterfaces();}catch{return [];}
@@ -14,7 +16,7 @@ const ipNum=s=>s.split('.').reduce((n,x)=>(n<<8)|Number(x),0)>>>0;
 function localTo(ip,nic){return (ipNum(ip)&ipNum(nic.netmask))===(ipNum(nic.address)&ipNum(nic.netmask));}
 class Networks {
   constructor({profile,canDiscover=()=>true,hasDhtLinks=()=>false,rememberNodes,attach,seen,issue,changed,dhtFactory,nics=interfaces}){
-    Object.assign(this,{profile,canDiscover,hasDhtLinks,rememberNodes,attach,seen,issue,changed,nics,dhtFactory});this.lookups=new Map();this.dialing=new Set();this.epoch=0;
+    Object.assign(this,{profile,canDiscover,hasDhtLinks,rememberNodes,attach,seen,issue,changed,nics,dhtFactory});this.lookups=new Map();this.dialing=new Map();this.epoch=0;
   }
   // One publication attempt per generation. Disabling discovery invalidates old callbacks.
   startDht(force=false){
@@ -57,7 +59,7 @@ class Networks {
       // A bound listener may have lost its route. Keep live calls/files, but
       // bootstrap a fresh node after repeated publication failures on an idle one.
       if(!listening||(failures>=2&&!this.hasDhtLinks())){
-        this.cancelLookups();this.dialing=new Set();
+        this.cancelLookups();this.cancelDials();
         this.dht=null;this.server=null;this.dhtListening=false;
         if(node)await node.destroy({force:true}).catch(()=>{});
       }
@@ -107,19 +109,27 @@ class Networks {
   }
   dialDht(device,id){
     if(!this.dht||this.dialing.has(device)||this.dialing.size>=12)return;
-    this.dialing.add(device);
     const keys=require('hyperdht').keyPair(Buffer.from(this.profile().device,'hex'));
-    const dialing=this.dialing,node=this.dht;
+    const node=this.dht;
     const s=node.connect(Buffer.from(device,'hex'),{keyPair:keys,shareLocalAddress:false});
-    const timeout=setTimeout(()=>s.destroy(),10000);
-    const done=()=>{clearTimeout(timeout);dialing.delete(device);};
+    this.dialing.set(device,s);
+    const timeout=setTimeout(()=>s.destroy(),DHT_DIAL_TIMEOUT);timeout.unref();
+    const done=()=>{
+      clearTimeout(timeout);
+      if(this.dialing.get(device)===s)this.dialing.delete(device);
+      s.off('close',done);s.off('open',done);
+    };
     s.once('open',done);s.once('close',done);this.noise(s,id,node);
+  }
+  cancelDials(){
+    for(const socket of this.dialing.values())socket.destroy();
+    this.dialing.clear();
   }
   stopDht(retain=[]){
     const old=this.dht,server=this.server;
-    this.cancelLookups();
+    this.cancelLookups();this.cancelDials();
     this.dhtEpoch=(this.dhtEpoch||0)+1;this.dhtAttempt=null;this.dhtDue=0;this.dhtFailures=0;this.dhtListening=false;
-    this.cancelPublication?.();this.cancelPublication=null;this.query?.destroy();this.query=null;this.dht=null;this.server=null;this.discovery='off';this.dialing=new Set();
+    this.cancelPublication?.();this.cancelPublication=null;this.query?.destroy();this.query=null;this.dht=null;this.server=null;this.discovery='off';
     if(!old)return;
     if(!retain.length)return old.destroy({force:true}).catch(()=>{});
     // Closing the listening identity leaves established Noise streams alive.

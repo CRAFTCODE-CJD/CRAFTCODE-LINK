@@ -384,7 +384,7 @@ class DirectService {
   }
   refreshContacts(){
     if(this.hidden||this.strict||this.paused||!this.profile||Date.now()-(this.lastRefresh||0)<5000)return;
-    this.lastRefresh=Date.now();this.network.cancelLookups();this.nextLookup.clear();this.lastDial.clear();this.lastScan=0;
+    this.lastRefresh=Date.now();this.network.cancelLookups();this.network.cancelDials();this.nextLookup.clear();this.lastDial.clear();this.lastScan=0;
     if(this.profile.dht)this.network.startDht(true);
     this.tick();
   }

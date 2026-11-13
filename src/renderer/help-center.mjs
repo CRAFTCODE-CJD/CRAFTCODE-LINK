@@ -36,10 +36,14 @@ export function bindHelpCenter({$,showDialog,closeDialog}){
   $('helpExamplesTitle').textContent=t(['Короткие примеры','Short examples']);
   $('helpExamplesNote').textContent=t(['Записано в LINK с демонстрационными профилями. Видео без звука, запускаются только по нажатию.','Recorded in LINK with demonstration profiles. Videos are silent and only play when you choose.']);
   $('helpVideos').ariaLabel=t(['Выберите пример','Choose an example']);
-  for(const topic of helpTopics){
-    const details=node('details');details.dataset.helpTopic=topic.id;
+  function fillArticle(details,topic){
     details.append(node('summary',t(topic.title)));
     for(const paragraph of topic.paragraphs)details.append(node('p',t(paragraph)));
+  }
+  for(const topic of helpTopics){
+    const details=node('details');details.dataset.helpTopic=topic.id;
+    fillArticle(details,topic);
+    if(topic.id==='discovery')fillArticle($('connectionFriendHelp'),topic);
     $('helpArticles').append(details);
   }
   const articles=[$('helpFriendArticle'),...$('helpArticles').children];

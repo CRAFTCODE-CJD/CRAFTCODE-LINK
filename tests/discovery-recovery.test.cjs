@@ -1,6 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
+const {EventEmitter}=require('node:events');
 const {DirectService}=require('../src/direct/service.cjs');
 const {seed}=require('../src/direct/identity.cjs');
 function fixture(make) {
@@ -90,4 +91,54 @@ test('a peer lookup that never yields releases its slot after its deadline',asyn
   assert.equal(network.lookups.size,1);
   t.mock.timers.tick(35000);await read.catch(()=>{});
   assert(query.destroyed);assert.equal(network.lookups.size,0);
+});
+test('slow DHT dials keep their slot until open or timeout; closing a previous connection cannot free a newer dial',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const network=fixture(()=>{}).network;
+  const key=seed(),sockets=[],accepted=[];
+  network.dht={
+    connect(){
+      const socket=new EventEmitter();
+      socket.destroy=()=>{socket.destroyed=true;socket.emit('close');};
+      sockets.push(socket);return socket;
+    },
+    destroy:async()=>{}
+  };
+  network.attach=socket=>accepted.push(socket);
+  network.dialDht(key,'friend');
+  t.mock.timers.tick(12000);
+  network.dialDht(key,'friend');
+  assert.equal(sockets.length,1);assert(!sockets[0].destroyed);
+  sockets[0].handshakeHash=Buffer.alloc(32);sockets[0].remotePublicKey=Buffer.from(key,'hex');sockets[0].emit('open');
+  assert.deepEqual(accepted,[sockets[0]]);
+  network.dialDht(key,'friend');
+  sockets[0].emit('close');
+  network.dialDht(key,'friend');assert.equal(sockets.length,2);
+  t.mock.timers.tick(60000);
+  assert(sockets[1].destroyed);assert.equal(network.dialing.size,0);
+  network.dialDht(key,'friend');
+  assert.equal(sockets.length,3);
+  await network.stopDht();assert(sockets[2].destroyed);assert.equal(network.dialing.size,0);
+});
+test('manual refresh after a route change retries pending dials and preserves an established stream',async t=>{
+  const sockets=[];
+  const service=fixture(()=>({
+    ...dht(async()=>{},replies),
+    lookup:()=>({async *[Symbol.asyncIterator](){},destroy(){}}),
+    connect(){
+      const socket=new EventEmitter();
+      socket.destroy=()=>{socket.destroyed=true;socket.emit('close');};
+      sockets.push(socket);return socket;
+    }
+  }));
+  t.after(()=>service.stop());service.start();await service.network.dhtAttempt;
+  const key=seed(),id=seed();
+  service.setFriend({id,name:'Peer',state:'friend',devices:[key]});
+  service.tick();assert.equal(sockets.length,1);
+  const established=new EventEmitter();
+  established.contactRoute='dht';established.destroy=()=>{established.destroyed=true;};
+  service.allSockets.add(established);
+  service.refreshContacts();await service.network.dhtAttempt;
+  assert.equal(sockets.length,2);assert(sockets[0].destroyed);assert(!sockets[1].destroyed);
+  assert(!established.destroyed);
 });

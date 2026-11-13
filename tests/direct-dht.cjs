@@ -64,7 +64,34 @@ const wait=async read=>{for(let i=0;i<600;i++){if(read())return;await new Promis
    }
    const a=make(prof('Anna'),'127.0.0.2'),b=make(prof('Boris'),'127.0.0.3');
    await wait(()=>a.network.server?.listening && b.network.server?.listening);
-   a.add(b.card());await wait(()=>b.requests.size);b.answer(a.me.id,true);await wait(()=>a.contact(b.me.id)?.state==='friend');
+   await Promise.all([a.network.dhtAttempt,b.network.dhtAttempt]);
+   assert.equal(a.network.discovery,'ready');assert.equal(b.network.discovery,'ready');
+   // Delay only the sender's first routing reply for each dial; Noise, the signed
+   // card exchange and the receiving service all use the real loopback network.
+   const node=a.network.dht,findPeer=node.findPeer,searchDelays=[];
+   node.findPeer=function(...args){
+     const query=findPeer.apply(this,args);
+     const results=query[Symbol.asyncIterator].bind(query);
+     query[Symbol.asyncIterator]=async function*(){
+       let first=true;
+       for await(const reply of {[Symbol.asyncIterator]:results}){
+         if(first){
+           first=false;
+           const started=Date.now();
+           await new Promise(resolve=>setTimeout(resolve,12000));
+           searchDelays.push(Date.now()-started);
+         }
+         yield reply;
+       }
+     };
+     return query;
+   };
+   try{
+     a.add(b.card());await wait(()=>b.requests.size);
+     assert(searchDelays.some(ms=>ms>=11950),'a real peer lookup must outlast the old ten-second deadline');
+   }finally{node.findPeer=findPeer;}
+   b.answer(a.me.id,true);await wait(()=>a.contact(b.me.id)?.state==='friend'&&a.snapshot().friends[0].online&&b.snapshot().friends[0].online);
+   console.log('PASS slow peer lookup, signed friendship and mutual online presence, lookup delayed',searchDelays[0],'ms');
    await Promise.all([a.network.dhtAttempt,b.network.dhtAttempt]);
    const offline=a.network.dht,announce=offline.announce.bind(offline);
    offline.announce=()=>({finished:async()=>{},closestNodes:[],destroy(){}});
