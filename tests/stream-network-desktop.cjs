@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { _electron } = require(require.resolve('playwright', { paths: [__dirname, process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES || __dirname] }));
-const { localNat } = require('./nat-fixture.cjs');
+const { localNat, useTestNetwork } = require('./nat-fixture.cjs');
 const { testRuntime } = require('./electron-runtime.cjs');
 const { clickPath } = require('./qa-navigation.cjs');
 
@@ -25,36 +25,6 @@ const qhd60 = process.argv.includes('--qhd60');
 const frameSource = process.argv.includes('--frame-source');
 const preferH264 = process.argv.includes('--prefer-h264');
 const format = qhd60 ? {width: 2560, height: 1440, fps: 60} : {width: 1280, height: 720, fps: 30};
-
-// Only the test's mapped UDP addresses are signalled. Chromium still performs its own
-// congestion control, encode/decode, retransmission and playout on this route.
-function useTestNetwork({port, preferH264}) {
-  const Native = RTCPeerConnection;
-  const mappedLine = line => / typ srflx /.test(line) && !line.startsWith('candidate:cl');
-  const local = (cfg) => ({ ...cfg, iceServers: [{ urls: 'stun:127.0.0.1:' + port }] });
-  window.RTCPeerConnection = class extends Native {
-    constructor(cfg) { super(local(cfg)); window.qaPC = this; }
-    addTransceiver(track, init) {
-      const transceiver = super.addTransceiver(track, init);
-      if (preferH264 && (track === 'video' || track?.kind === 'video')) {
-        const codecs = RTCRtpReceiver.getCapabilities('video').codecs;
-        const h264 = codec => codec.mimeType.toLowerCase() === 'video/h264';
-        transceiver.setCodecPreferences([...codecs.filter(h264), ...codecs.filter(codec => !h264(codec))]);
-      }
-      return transceiver;
-    }
-    setConfiguration(cfg) { return super.setConfiguration(local(cfg)); }
-    addIceCandidate(c) {
-      if (c?.candidate && !mappedLine(c.candidate)) return Promise.resolve();
-      return super.addIceCandidate(c);
-    }
-    setRemoteDescription(d) {
-      if (!d?.sdp) return super.setRemoteDescription(d);
-      const sdp = d.sdp.split('\r\n').filter(line => !line.startsWith('a=candidate:') || mappedLine(line.slice(2))).join('\r\n');
-      return super.setRemoteDescription({ type: d.type, sdp });
-    }
-  };
-}
 
 function installMovingSource({gameScene, format, frameSource}) {
   navigator.mediaDevices.getDisplayMedia = async () => {

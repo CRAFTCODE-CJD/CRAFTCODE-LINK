@@ -7,6 +7,7 @@ const {randomUUID}=require('node:crypto');
 const {friend,publicCard,shareCard,parseCard,seed,nameOf,hex32,seal,unseal,sign,verify}=require('./identity.cjs');
 const {Networks,interfaces}=require('./networks.cjs');
 const {ContactLink}=require('./links.cjs');
+const {RelayClient}=require('./relay-client.cjs');
 const {privacyOf,validPrivacy,contactStatus}=require('./privacy.cjs');
 const {routingSeeds,refreshAfter}=require('./discovery-seeds.cjs');
 const {validAvatar,validPixels,validStyle,validStyleRecord,publicStyle,newer,roomTag,memberTag,validRoomMap,witnessFields}=require('./avatars.cjs');
@@ -17,7 +18,7 @@ const {LIMITS}=require('../core/protocol.cjs');
 const uuid=v=>typeof v==='string' && /^[a-f0-9-]{36}$/.test(v);
 const roomDoor=v=>typeof v==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
 class DirectService {
-  constructor({store,gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,busy=()=>false,dhtFactory,nics=interfaces}){
+  constructor({store,gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,busy=()=>false,dhtFactory,nics=interfaces,relayOptions={}}){
     Object.assign(this,{store,changed,incoming,notice,hostRoom,roomInfo,busy,nics});
     this.profile=store.read();this.links=new Set();this.allSockets=new Set();this.near=new Map();this.requests=new Map((this.profile?.requests||[]).map(c=>[c.id,c]));
     this.grants=new Map();this.returning=new Map();this.tunnels=new Map();this.nextLookup=new Map();this.lastDial=new Map();this.lastRing=new Map();
@@ -34,8 +35,17 @@ class DirectService {
     this.gameNet=new GameNetwork(this.game,()=>this.update());
     this.network=new Networks({profile:()=>this.profile,canDiscover:()=>!!this.profile&&!this.strict&&!this.paused&&!this.hidden,
       rememberNodes:replies=>this.rememberDiscoveryNodes(replies),
+      routeChanged:()=>this.refreshContacts(true),
       hasDhtLinks:()=>[...this.allSockets].some(s=>s.contactRoute==='dht'&&!s.destroyed),
       attach:(...args)=>this.attach(...args),seen:(c,r)=>this.found(c,r),issue:msg=>{this.issue=msg;this.update();},changed:()=>this.update(),nics,dhtFactory});
+    this.relayWait=new Map();
+    this.relay=new RelayClient({...relayOptions,profile:()=>this.profile,
+      enabled:()=>!!this.profile?.dht&&!this.strict&&!this.paused&&!this.hidden,
+      mediaEnabled:()=>!!this.profile?.dht&&!this.strict&&!this.paused,
+      wanted:id=>!!this.contact(id)&&!this.blocked(id),
+      allowed:peer=>peer.id!==this.me?.id&&!this.blocked(peer.id)&&
+        (!!this.contact(peer.id)||privacyOf(this.profile?.privacy).friendRequests),
+      attach:(...args)=>this.attach(...args),changed:()=>this.update()});
   }
   start(){
     if(!this.profile)return;
@@ -84,13 +94,17 @@ class DirectService {
       for(const socket of this.allSockets)if(!keep.has(socket))socket.destroy();
       this.network.stopLan();
       this.network.stopDht([...keep].filter(s=>s.contactRoute==='dht'));
+      this.relay.hide([...keep].filter(s=>s.contactRoute==='relay'));
     }else if(old.status==='invisible' && !this.hidden && !this.strict){
       this.lastScan=0;this.nextLookup.clear();this.lastDial.clear();this.tick();
     }
     this.announceRooms();this.update();
   }
   setFriend(f){const list=this.profile.friends.filter(old=>old.id!==f.id);if(list.length>=256)throw Error(tr('Достигнут предел списка друзей.'));this.save({...this.profile,friends:[...list,f]});}
-  linksTo(id){return [...this.links].filter(l=>l.card.id===id && !l.socket.destroyed).sort((a,b)=>Number(b.route==='lan')-Number(a.route==='lan'));}
+  linksTo(id){
+    const now=performance.now(),rank=l=>(now-l.lastSeen>25000?10:0)+({lan:0,dht:1,relay:2}[l.route]??3);
+    return [...this.links].filter(l=>l.card.id===id && !l.socket.destroyed).sort((a,b)=>rank(a)-rank(b));
+  }
   allows(id){return this.contact(id)?.state==='friend'&&!this.blocked(id)&&(this.audience.mode==='friends'||this.audience.mode==='selected'&&this.audience.ids.has(id));}
   setAvatar(owner,pixels){
     if(this.paused||!this.me||owner!==this.me.id||pixels!==null&&!validPixels(pixels))throw Error(tr('Не удалось сохранить фото профиля.'));
@@ -134,12 +148,13 @@ class DirectService {
     // Remember an admitted device after its TLS hello. This permission lives
     // with the host's running room, so losing power on the guest loses no ticket.
     const grant=this.grants.get(tunnel.device);
+    this.update();
     if(this.publishRoom && this.roomInfo()?.invite===invite && grant && grant.id===tunnel.id &&
       grant.person===tunnel.person && grant.invite===invite && this.contact(tunnel.person)?.state==='friend' && !this.blocked(tunnel.person)){
       grant.joined=true;
       this.returning.set(tunnel.device,{person:tunnel.person,invite});
+      return tunnel.route!=='lan';
     }
-    this.update();
   }
   roomContacts(){
     const room=this.roomInfo();
@@ -182,7 +197,8 @@ class DirectService {
   leftByChoice(port,invite,address){
     const tunnel=this.tunnels.get(port);
     if(!address || !tunnel || tunnel.raw.localAddress!==address || tunnel.invite!==invite || this.roomInfo()?.invite!==invite)return;
-    if(this.grants.get(tunnel.device)?.id===tunnel.id)this.grants.delete(tunnel.device);
+    const grant=this.grants.get(tunnel.device);
+    if(grant?.id===tunnel.id && grant.attempt===tunnel.attempt)this.grants.delete(tunnel.device);
     this.announceRooms();
   }
   canReturn(card,invite){
@@ -275,10 +291,10 @@ class DirectService {
   snapshot(){
     if(!this.profile)return {me:null,nics:this.nics()};
     if(this.paused)return {me:{name:this.profile.name,id:this.me.id},paused:true,nics:[],friends:[],near:[],blocked:[],requests:[]};
-    const map=({chatKey,...f})=>{
+    const map=({chatKey,requestId,...f})=>{
       const avatar=f.state==='friend'?this.profile.contactAvatars?.[f.id]:null;
       const links=f.state==='friend'?this.linksTo(f.id):[],visible=links.filter(l=>l.contactStatus!=='offline'),status=contactStatus(links);
-      return {...f,lastSeen:f.state==='friend'&&status==='offline'?(this.profile.contactSeen?.[f.id]||null):null,cardStyle:f.state==='friend'?publicStyle(this.profile.contactStyles?.[f.id]):undefined,mix:f.state==='friend'?this.profile.contactMix?.[f.id]:undefined,avatar:avatar?.pixels||null,avatarRev:avatar?avatar.time+'.'+avatar.device:'',status,online:status!=='offline',routes:[...new Set(visible.map(l=>l.route))],
+      return {...f,connectionIssue:status==='offline'?this.network.connectionIssue(f.id):null,lastSeen:f.state==='friend'&&status==='offline'?(this.profile.contactSeen?.[f.id]||null):null,cardStyle:f.state==='friend'?publicStyle(this.profile.contactStyles?.[f.id]):undefined,mix:f.state==='friend'?this.profile.contactMix?.[f.id]:undefined,avatar:avatar?.pixels||null,avatarRev:avatar?avatar.time+'.'+avatar.device:'',status,online:status!=='offline',routes:[...new Set(visible.map(l=>l.route))],
       chat:{...(f.state==='friend'?this.chats.summary(this.contact(f.id)):{unread:0,last:null}),supported:f.state==='friend'&&this.linksTo(f.id).some(l=>this.chats.eligible(l)),files:f.state==='friend'&&this.chats.files.peers(f.id).length>0,canQueueFiles:f.state==='friend'&&this.chats.files.available},
       inCall:f.state==='friend'&&visible.some(l=>l.remoteRoom?.inCall===true&&l.remoteRoom.until>Date.now()),
       game:this.linksTo(f.id).some(l=>l.remoteRoom?.game),rooms:f.state==='friend'?this.roomsFor(f.id):[],
@@ -286,7 +302,7 @@ class DirectService {
     const room=this.publishRoom && this.roomInfo(),scope=room?.role==='host'&&room.invite?roomTag(room.invite):null;
     const admitted=scope?[...new Set([...this.returning.values()].filter(r=>r.invite===room.invite).map(r=>r.person))]:[];
     return {groups:this.groups.snapshot(),mixRoom:this.mixRoom(),roomContacts:this.roomContacts(),roomPeople:this.roomPeople.snapshot(),game:{...this.game.state(),returns:this.gameReturns(),network:this.gameNet.status(),launcher:require('../game/launcher.cjs').launcherState(this.profile)},audience:{mode:this.audience.mode,ids:[...this.audience.ids],scope,admitted},me:{name:this.profile.name,id:this.me.id,device:this.me.device,avatar:this.profile.avatar?.pixels||null,cardStyle:publicStyle(this.profile.cardStyle)},dht:this.profile.dht,discovery:this.network.discovery||'off',lanReady:!!this.network.nic,lan:this.profile.lan,nics:this.nics(),
-      lastContactRefresh:this.lastRefresh||0,privacy:privacyOf(this.profile.privacy),friends:this.profile.friends.map(map),chatStorage:this.chats.footprint(),near:[...this.near.values()].map(({card})=>({id:card.id,name:card.name})).filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i),
+      relay:{configured:!!this.relay.endpoints.length,state:this.relay.state},lastContactRefresh:this.lastRefresh||0,lastRouteChange:this.lastRouteChange||0,privacy:privacyOf(this.profile.privacy),friends:this.profile.friends.map(map),chatStorage:this.chats.footprint(),near:[...this.near.values()].map(({card})=>({id:card.id,name:card.name})).filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i),
       blocked:this.profile.blocked||[],requests:[...this.requests.values()].map(c=>({id:c.id,name:c.name})),issue:this.issue||'',
       incoming:this.pending && {id:this.pending.id,peer:this.pending.peer,key:this.pending.localKey??=randomUUID(),mode:this.pending.admit?"admit":this.pending.switchCall?"switch":"call",resuming:!!this.pending.resume,roomInvitation:!!this.pending.roomInvitation,taken:!!this.pending.taken,unavailable:!this.pendingLive(this.pending)||!!this.pending.door && !this.roomsFor(this.pending.peer).some(r=>r.door===this.pending.door && r.device===this.pending.device && r.count<LIMITS.participants),name:this.contact(this.pending.peer)?.name},
       outgoing:this.out && {id:this.out.id,peer:this.out.peer,resuming:!!this.out.resume,mode:this.out.door?'admit':this.out.hostInvite?'invite':'call',name:this.contact(this.out.peer)?.name}};
@@ -306,8 +322,8 @@ class DirectService {
     this.save(next);this.issue='';
     let stopDht,startLan;
     if(next.dht!==previous.dht){
-      if(next.dht)this.network.startDht(true);
-      else{this.dropRoute('dht');stopDht=this.network.stopDht();}
+      if(next.dht){this.network.startDht(true);this.relay.start();}
+      else{this.dropRoute('dht');this.dropRoute('relay');this.relay.stop();this.relayWait.clear();stopDht=this.network.stopDht();}
     }
     if(next.lan!==previous.lan){
       this.dropRoute('lan');this.near.clear();
@@ -331,9 +347,23 @@ class DirectService {
       }
       return 'pending';
     }
-    this.setFriend(friend(c));this.nextLookup.delete(c.id);this.reach(this.contact(c.id));
-    for(const l of this.linksTo(c.id))l.send({kind:'add'});
+    const invited={...friend(c),requestId:randomUUID()};
+    this.setFriend(invited);this.nextLookup.delete(c.id);this.reach(invited);
+    for(const l of this.linksTo(c.id))l.send({kind:'add',requestId:invited.requestId});
     return 'sent';
+  }
+  cancelRequest(id){
+    const contact=this.contact(id);
+    if(!contact||!['invited','requested'].includes(contact.state))throw Error(tr('Запрос уже закрыт.'));
+    this.save({...this.profile,friends:this.profile.friends.filter(f=>f.id!==id)});
+    this.network.lookups.get(id)?.();this.nextLookup.delete(id);
+    this.relayWait.delete(id);this.relay.cancelLookup(id);
+    for(const link of this.linksTo(id)){
+      if(contact.requestId)link.send({kind:'withdraw-request',requestId:contact.requestId});
+      link.socket.end();
+      const timeout=setTimeout(()=>link.socket.destroy(),1500);timeout.unref();
+      link.socket.once('close',()=>clearTimeout(timeout));
+    }
   }
   answer(id,yes){
     const c=this.requests.get(id);if(!c)throw Error(tr('Запрос уже закрыт.'));
@@ -351,18 +381,18 @@ class DirectService {
     const f=this.contact(c.id);if(f)this.reach(f);this.update();
   }
   attach(s,route,binding,expected,device){
-    if(this.hidden||this.paused||this.strict||!this.me||this.allSockets.size>=64 || (route==='dht'&&!this.profile.dht))return s.destroy();
+    if(this.hidden||this.paused||this.strict||!this.me||this.allSockets.size>=64 || (route!=='lan'&&!this.profile.dht))return s.destroy();
     s.contactRoute=route;this.allSockets.add(s);s.once('close',()=>this.allSockets.delete(s));
     new ContactLink(s,route,binding,this.profile,expected,device,l=>{
       if(this.blocked(l.card.id)){s.destroy();return;}
       if([...this.links].filter(other=>other.card.device===l.card.device && other.route===route).length>=2){s.destroy();return;}
       const f=this.contact(l.card.id),addDevice=!!f&&!f.devices.includes(l.card.device);
       if(addDevice&&f.devices.length>=16){s.destroy();return;}
-      l.lastSeen=Date.now();this.links.add(l);
+      l.lastSeen=performance.now();this.links.add(l);
       if(f){
         if(addDevice||f.name!==l.card.name)this.setFriend({...f,name:l.card.name,devices:addDevice?[...f.devices,l.card.device]:f.devices});
       }
-      if(f?.state==='invited')l.send({kind:'add'});
+      if(f?.state==='invited')l.send({kind:'add',requestId:f.requestId});
       if(f?.state==='friend'){
         l.send(this.friendSignal('known'));
         this.game.reconnected(l);
@@ -371,27 +401,46 @@ class DirectService {
       this.update();
     },(l,m)=>this.message(l,m),l=>{this.links.delete(l);this.groups.lost(l);this.groups.files?.disconnected(l);this.game.files.disconnected(l);this.chats.files.disconnected(l);this.update();});
   }
-  reach(f){
+  reach(f,{alternate=false}={}){
     if(!this.network.canDiscover())return;
     for(const [device,e] of this.near)if(e.card.id===f.id && !this.linksTo(f.id).some(l=>l.card.device===device&&l.route==='lan') && this.dialOK('lan'+device))this.network.dialLan(e.route,f.id);
+    if(this.profile.dht&&this.relay.endpoints.length){
+      const now=performance.now(),links=this.linksTo(f.id),fresh=links.some(l=>now-l.lastSeen<25000);
+      if(fresh&&!alternate)this.relayWait.delete(f.id);
+      else{
+        if(!this.relayWait.has(f.id))this.relayWait.set(f.id,now);
+        if(alternate||this.network.connectionIssue(f.id)||now-this.relayWait.get(f.id)>=8000)void this.relay.reach(f.id);
+      }
+    }
     if(!this.network.dht)return;
-    const dial=device=>{if(this.network.dht&&!this.linksTo(f.id).some(l=>l.card.device===device)&&this.dialOK('dht'+device))this.network.dialDht(device,f.id);};
+    const dial=device=>{
+      if(this.linksTo(f.id).some(l=>l.card.device===device&&(!alternate||l.route==='dht')))return;
+      if(this.network.dht&&this.dialOK('dht'+device))this.network.dialDht(device,f.id);
+    };
     for(const key of f.devices)dial(key);
     const searches=this.network.lookups;
     if(searches.size>=4||searches.has(f.id)||Date.now()<(this.nextLookup.get(f.id)||0))return;
     this.nextLookup.set(f.id,Date.now()+60000);
     this.network.lookup(f.id,dial).catch(()=>{});
   }
-  refreshContacts(){
-    if(this.hidden||this.strict||this.paused||!this.profile||Date.now()-(this.lastRefresh||0)<5000)return;
-    this.lastRefresh=Date.now();this.network.cancelLookups();this.network.cancelDials();this.nextLookup.clear();this.lastDial.clear();this.lastScan=0;
+  refreshContacts(routeChanged=false){
+    if(this.hidden||this.strict||this.paused||!this.profile)return;
+    const now=Date.now();
+    if(routeChanged)this.lastRouteChange=now;
+    else{
+      if(now-(this.lastRefresh||0)<5000)return;
+      this.lastRefresh=now;
+    }
+    this.network.cancelLookups();this.network.cancelDials();this.network.dialIssues.clear();this.nextLookup.clear();this.lastDial.clear();this.lastScan=0;
     if(this.profile.dht)this.network.startDht(true);
-    this.tick();
+    this.relay.refresh();
+    this.tick();this.update();
   }
   dialOK(key){if(Date.now()-(this.lastDial.get(key)||0)<12000)return false;this.lastDial.set(key,Date.now());return true;}
   tick(){
     if(!this.profile||this.paused)return;this.game.tick();const now=Date.now();
     if(this.profile.dht&&!this.strict&&!this.hidden)this.network.startDht();
+    this.relay.start();
     if(this.profile.lan && this.network.canDiscover() && now-(this.lastScan||0)>30000 && !this.rebinding){
       this.lastScan=now;
       const current=this.nics().find(n=>n.name===this.profile.lan),previous=this.network.nic;
@@ -404,7 +453,12 @@ class DirectService {
     for(const [k,v] of this.near)if(now-v.time>80000){this.near.delete(k);this.update();}
     for(const [k,t] of this.lastDial)if(now-t>180000)this.lastDial.delete(k);
     for(const [k,t] of this.lastRing)if(now-t>60000)this.lastRing.delete(k);
-    for(const l of this.links)if(this.contact(l.card.id)?.state==='friend'){if(now-l.lastSeen>55000)l.socket.destroy();else if(now-(l.lastPing||0)>18000){l.lastPing=now;l.send({kind:'ping'});}}
+    // Wall clock corrections must not simultaneously expire every friend link.
+    const clock=performance.now();
+    for(const l of this.links)if(this.contact(l.card.id)?.state==='friend'){
+      if(clock-l.lastSeen>55000)l.socket.destroy();
+      else if(l.lastPing===undefined||clock-l.lastPing>18000){l.lastPing=clock;l.send({kind:'ping'});}
+    }
     this.announceRooms();this.groups.tick();this.chats.tick();this.voiceChannels.reconcile();
     for(const l of this.links)if(l.remoteRoom && l.remoteRoom.until<=now){delete l.remoteRoom;this.update();}
     for(const f of this.profile.friends)this.reach(f);
@@ -417,12 +471,20 @@ class DirectService {
     const c=l.card,f=this.contact(c.id);
     if(this.strict||this.paused||!this.links.has(l)||l.socket.destroyed||this.blocked(c.id))return;
     if(f&&!f.devices.includes(c.device)){l.socket.destroy();return;}
+    if(m.kind==='withdraw-request'){
+      const request=this.requests.get(c.id);
+      if(request?.device===c.device && roomDoor(m.requestId) && request.requestId===m.requestId){
+        this.save({...this.profile,requests:[...this.requests.values()].filter(r=>r.id!==c.id)});
+        this.requests.delete(c.id);
+      }
+      return;
+    }
     if(m.kind==='add'){
       if(f?.state==='friend')return l.send(this.friendSignal('yes'));
       if(f?.state==='invited'){this.setFriend({...f,state:'friend'});return l.send(this.friendSignal('yes'));}
       if(this.hidden||this.profile.privacy?.friendRequests===false)return;
       if(this.requests.size<48&&!this.requests.has(c.id)){
-        const card={id:c.id,device:c.device,name:c.name,cert:c.cert};
+        const card={id:c.id,device:c.device,name:c.name,cert:c.cert,...(roomDoor(m.requestId)?{requestId:m.requestId}:{})};
         this.save({...this.profile,requests:[...this.requests.values(),card]});this.requests.set(c.id,card);
       }
       return;
@@ -454,10 +516,11 @@ class DirectService {
       l.readReceipts=capable&&m.readReceipts===1;l.fileChunks=files&&m.fileChunks===1;
       if(l.chatCapable!==capable){l.chatCapable=capable;this.update();}
       if(filesChanged && files)this.chats.changed(c.id);
-      l.lastSeen=Date.now();this.chats.flush(c.id);return;
+      l.lastSeen=performance.now();this.chats.flush(c.id);return;
     }
     if(m.kind==='no'&&f?.state==='invited'){this.forget(f.id);this.notice(tr('Заявка отклонена.'));return;}
     if(f?.state!=='friend')return;
+    l.lastSeen=performance.now();
     if(m.kind==='room-person'||m.kind==='room-people'){this.roomPeople.receive(l,m);return;}
     if(m.kind==='group-voice'){this.voiceChannels.receive(l,m);return;}
     if(m.kind==='group-file'){if(this.groups.fileAllowed(l))void this.groups.files?.receive(l,m).catch(()=>{});return;}
@@ -480,7 +543,7 @@ class DirectService {
       if(l.appearance&&validRoomMap(m)){l.avatarRoster={room:m.room,members:m.members};this.update();}
       return;
     }
-    l.lastSeen=Date.now();if(m.kind==='ping'){l.send({kind:'pong'});return;}if(m.kind==='pong')return;
+    if(m.kind==='ping'){l.send({kind:'pong'});return;}if(m.kind==='pong')return;
     if(m.kind==='friend-file'){void this.chats.files.receive(l,m).catch(()=>{});return;}
     if(m.kind==='friend-text'||m.kind==='friend-text-ack'){
       try{this.chats.receive(l,m);}catch{this.issue=tr('Не удалось сохранить личную переписку на этом ПК.');this.update();}
@@ -564,14 +627,22 @@ class DirectService {
     if(m.kind==='invite'&&this.pending?.taken && this.pending.id===m.id&&this.pending.peer===c.id && this.pending.device===c.device && this.pending.expires>=Date.now() && !this.pending.joining){
       decodeInvite(m.invite);this.pending.joining=true;this.pending.invite=m.invite;this.pending.device=c.device;this.incoming('join');return;
     }
-    if(m.kind==='open' && uuid(m.id) && !l.wire){
+    if(m.kind==='open' && uuid(m.id)){
       const g=this.grants.get(c.device);if(!g || g.person!==c.id || g.until<Date.now() || m.ticket!==g.id || this.roomInfo()?.invite!==g.invite)return;
-      if(this.linksTo(c.id).some(other=>other!==l && other.card.device===c.device && other.wire))return;
+      const occupied=this.linksTo(c.id).filter(other=>other.card.device===c.device && other.wire);
+      if(m.replaces!==undefined){
+        // A guest changing routes can lose its end frame. Only the same admitted
+        // device may replace that tunnel, and a late open cannot roll it back.
+        if(!g.joined || m.replaces!==g.firstWireId || !Number.isSafeInteger(m.attempt) || m.attempt<1 || m.attempt<=(g.attempt||0))return;
+        g.attempt=m.attempt;
+        for(const other of occupied)other.wire.destroy();
+      }else if(occupied.length || g.attempt)return;
+      g.firstWireId??=m.id;
       const raw=net.connect({host:'127.0.0.1',port:decodeInvite(g.invite).port});
       let localPort;
       raw.once('connect',()=>{
-        if(this.grants.get(c.device)!==g){raw.destroy();return;}
-        localPort=raw.localPort;this.tunnels.set(localPort,{...g,device:c.device,raw});
+        if(wire.destroyed || this.grants.get(c.device)!==g){raw.destroy();return;}
+        localPort=raw.localPort;this.tunnels.set(localPort,{...g,device:c.device,route:l.route,raw});
       });
       raw.once('close',()=>{if(this.tunnels.get(localPort)?.raw===raw)this.tunnels.delete(localPort);});
       const wire=l.makeWire(m.id);raw.on('error',()=>wire.destroy());wire.once('close',()=>raw.destroy());raw.once('close',()=>wire.destroy());wire.pipe(raw).pipe(wire);return;
@@ -619,13 +690,25 @@ class DirectService {
   joinOptions(id,preparing=false){
     const p=this.pending;if(!p?.joining||p.id!==id||!this.pendingLive(p))throw Error(tr('Приглашение устарело.'));
     if(!preparing)this.finishJoin(p);
-    let first=true;
-    return {hostDevice:p.device,hostPerson:p.peer,name:this.profile.name,invite:p.invite,usePeerIce:this.linksTo(p.peer).find(l=>l.card.device===p.device)?.route==='dht',transportFactory:()=>{
-      const l=this.linksTo(p.peer).find(link=>link.card.device===p.device);
-      if(!l || (first && preparing && this.linksTo(p.peer).some(other=>other.card.device===p.device && other.wire)))
+    let firstWireId,attempt=0;
+    const tried=new Set();
+    return {hostDevice:p.device,hostPerson:p.peer,name:this.profile.name,invite:p.invite,transportFactory:()=>{
+      const contact=this.contact(p.peer);
+      if(contact?.state!=='friend'||this.blocked(p.peer)||this.paused||this.strict)
+        throw Error(tr('Приглашение устарело.'));
+      if(firstWireId)this.reach(contact,{alternate:true});
+      const links=this.linksTo(p.peer).filter(link=>link.card.device===p.device);
+      if(!links.length || (!firstWireId && preparing && links.some(link=>link.wire)))
         throw Object.assign(Error(tr('Связь потеряна.')),{code:'ECONNRESET'});
-      first=false;
-      const wire=l.makeWire();l.send({kind:'open',ticket:p.id,id:wire.wireId});return wire;
+      for(const link of tried)if(!links.includes(link))tried.delete(link);
+      if(links.every(link=>tried.has(link)))tried.clear();
+      const link=links.find(candidate=>!tried.has(candidate));
+      tried.add(link);
+      const wire=link.makeWire();
+      wire.usePeerIce=link.route!=='lan';
+      link.send({kind:'open',ticket:p.id,id:wire.wireId,...(firstWireId?{replaces:firstWireId,attempt:++attempt}:{})});
+      firstWireId??=wire.wireId;
+      return wire;
     }};
   }
   reject(){if(this.pending)for(const l of this.linksTo(this.pending.peer))l.send({kind:'decline',id:this.pending.id});this.pending=null;this.update();}
@@ -645,6 +728,7 @@ class DirectService {
     const contactChecks={...this.profile.contactChecks};delete contactChecks[id];
     this.save({...this.profile,contactChecks,contactSeen,contactMix,contactAvatars,contactStyles,blocked,requests:[...this.requests.values()].filter(c=>c.id!==id),friends:this.profile.friends.filter(f=>f.id!==id)});
     this.groups.forget(id);
+    this.relay.forget(id);this.relayWait.delete(id);
     if(block)for(const [key,v] of this.near)if(v.card.id===id)this.near.delete(key);
     this.nextLookup.delete(id);for(const [key,g] of this.grants)if(g.person===id)this.grants.delete(key);if(this.pending?.peer===id)this.reject();if(this.out?.peer===id)this.cancel();for(const l of this.linksTo(id))l.socket.destroy();this.requests.delete(id);
     try{this.chats.discard(id);}catch(error){this.issue=error.message;this.update();}}
@@ -663,7 +747,8 @@ class DirectService {
     try{this.store.write(this.profile);}catch{this.issue=tr('Не удалось сохранить профиль.');this.update();}
   }
   async stop(){
-    this.lastRefresh=0;
+    this.lastRefresh=0;this.lastRouteChange=0;
+    this.relay.stop();this.relayWait.clear();
     this.flushSeen();
     this.voiceChannels.close();
     this.flushAvatars();const files=this.chats.close(),groups=this.groups.close();

@@ -185,7 +185,7 @@
       <div class="dm-head-copy"><h2 id="dmTitle" tabindex="-1"></h2><small id="dmPresence"></small></div>
       <button id="dmCall" type="button" class="icon-button" aria-label="Позвонить" title="Позвонить"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 3 3 5-2 2a14 14 0 0 0 6 6l2-2 5 3-1 4C12 23 1 12 3 4z"/></svg></button>
       <button id="dmProfileToggle" type="button" class="icon-button" aria-controls="dmProfile" aria-expanded="false" aria-label="Профиль собеседника" title="Профиль собеседника"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-profile"/></svg></button>
-      <details id="dmActions" class="dm-menu"><summary aria-label="Действия с чатом" title="Действия с чатом"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-more"/></svg></summary><div class="dm-pop"><button type="button" id="dmSecurity">Защита переписки</button><button type="button" id="dmClear">Очистить переписку</button></div></details>
+      <details id="dmActions" class="dm-menu"><summary aria-label="Действия с чатом" title="Действия с чатом"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-more"/></svg></summary><div class="dm-pop"><button type="button" id="dmSecurity">Защита переписки</button><button type="button" id="dmClear">Очистить переписку</button><button type="button" id="dmRemoveFriend">Удалить из друзей</button></div></details>
     </header>
     <section class="dm-thread-body">
     <div id="dmScroll" class="dm-scroll"><button id="dmEarlier" type="button" class="dm-history-step" hidden>Предыдущие сообщения</button><div id="dmIntro" class="dm-intro" hidden><span id="dmIntroAvatar" class="dm-avatar"></span><h3 id="dmIntroName" dir="auto"></h3><p>Начало вашей личной переписки</p></div><div id="dmLog" class="link-chat-log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Личные сообщения"></div></div>
@@ -205,7 +205,7 @@
       </div>
       <div class="dm-profile-info"><span id="dmProfileAvatar" class="dm-avatar"></span><h3 id="dmProfileName" dir="auto"></h3><p id="dmProfileStatus"></p>
         <section id="dmAbout" hidden><h4>О себе</h4><p id="dmAboutText" dir="auto"></p></section>
-        <section id="dmFriendSince"><h4>В друзьях с</h4><time></time></section>
+        <section id="dmFriendSince"><h4>В друзьях с</h4><time></time><button class="entry-link" type="button" id="dmProfileActions">Действия с контактом</button></section>
         <section id="dmSharedGroups" hidden><h4>Общие группы</h4><div id="dmSharedList"></div></section>
       </div>
     </aside>

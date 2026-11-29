@@ -32,7 +32,7 @@ async function joinRecoveringGuest(options,connect=joinHost) {
       ended=true;active=null;
       if(!event.retryable){finish(event.reason);return;}
       deadline=Date.now()+120000;tries=0;
-      options.onEvent({type:'network-reconnecting'});
+      options.onEvent({type:'network-reconnecting',timedOut:event.code==='IDLE_TIMEOUT'||event.code==='ETIMEDOUT'});
       retry();
     };
     const signal=options.signal?AbortSignal.any([options.signal,attempt.signal]):attempt.signal;

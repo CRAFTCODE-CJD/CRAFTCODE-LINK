@@ -67,6 +67,7 @@
 .dm-profile-info section {margin-top:16px;padding:12px 14px;border-radius:12px;background:var(--panel);border:1px solid var(--border-soft)}
 .dm-profile-info section:not([hidden]) ~ section {margin-top:8px}
 .dm-profile-info h4 {font-size:12px;color:var(--muted);margin:0 0 6px}
+#dmProfileActions {display:block;margin-top:6px}
 #dmAboutText {white-space:pre-wrap;color:var(--text)}
 #dmSharedList {display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
 #dmSharedList button {display:grid;grid-template-columns:28px minmax(0,1fr);align-items:center;gap:9px;min-width:0;padding:5px 2px;border:0;background:none;color:var(--text);text-align:start;border-radius:7px}

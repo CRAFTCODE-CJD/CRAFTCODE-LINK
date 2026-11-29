@@ -10,6 +10,7 @@ module.exports=async function friendDiscovery(page,people,tr){
     const commands=[];
     window.discoveryFixture={
       commands,change(fields){Object.assign(data,fields);roomFixture.refresh();},
+      issue(reason){friends[0].connectionIssue=reason;roomFixture.refresh();},
       finish(){data.lastContactRefresh=Date.now();finish();},
       online(i){friends[i].online=true;roomFixture.refresh();}
     };
@@ -56,6 +57,16 @@ module.exports=async function friendDiscovery(page,people,tr){
   await change({discovery:'ready'});
   await check('Интернет-поиск доступен.');
   await check('Связь с друзьями пока не установлена.');
+  await page.evaluate(()=>discoveryFixture.issue('double-nat'));
+  await check('Прямому соединению мешают ограничения NAT с обеих сторон. Если используете VPN, проверьте исключение LINK на обоих ПК.');
+  await page.evaluate(()=>discoveryFixture.issue('nat'));
+  await check('Поиск работает, но прямое соединение не удалось. Возможны ограничения NAT или UDP; проверьте настройки VPN на обоих ПК.');
+  await page.evaluate(()=>discoveryFixture.issue(null));
+  await change({relay:{configured:true,state:'ready'},discovery:'retry'});
+  await check('Резервная связь доступна. LINK использует её, если прямое соединение не удаётся.');
+  await change({relay:{configured:true,state:'retry'}});
+  await check('Подключаем резервную связь. Прямые соединения продолжают работать.');
+  await change({relay:{configured:false,state:'unconfigured'},discovery:'ready'});
   await button.press('Enter');
   await check('Запрашиваем повторный поиск…');
   assert(await button.isDisabled());

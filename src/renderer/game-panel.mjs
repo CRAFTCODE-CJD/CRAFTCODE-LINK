@@ -7,6 +7,13 @@ import {bindChatTools} from './chat-record.mjs';
 function element(tag,text,cls){
   const el=document.createElement(tag);if(text)el.textContent=text;if(cls)el.className=cls;return el;
 }
+function pathSummary(result){
+  const parts=[];
+  if(Number.isFinite(result.ms))parts.push(tr('Средний отклик')+' '+result.ms+tr(' мс'));
+  if(result.total)parts.push(tr('Ответов')+' '+result.received+'/'+(result.state==='testing'?result.total:result.sent));
+  if(Number.isFinite(result.lossPct))parts.push(tr('Потери')+' '+result.lossPct+'%');
+  return parts.length?' · '+parts.join(' · '):'';
+}
 export function gamePanel({$,api,direct,state,composer,actionError,confirmAction}){
   let last='',noticeIds,chatRoom,visible=false;
   const tabs=[$('gameChatTab'),$('gameNetworkTab')],session=$('gameSession'),members=$('gameMembers');
@@ -123,7 +130,7 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
     const lines=['CRAFTCODE LINK · LAN · '+(state.environment?.version||'—')+' · '+new Date().toISOString(),
       tr('Этот ПК')+' '+r.prefix+'.'+(me?.slot??'?')+' / '+n.phase+' · UDP '+(result.port||result.code||result.state),
       tr('Участник')+' '+(p?r.prefix+'.'+p.slot+' / '+(p.ready?'ready · UDP '+(p.probePort??45879):'off'):'—'),
-      tr('Проверка UDP')+' '+(result.device&&!tested?'idle':result.state)+(tested&&Number.isFinite(result.ms)?' · '+result.ms+tr(' мс'):''),
+      tr('Проверка UDP')+' '+(result.device&&!tested?'idle':result.state)+(tested?pathSummary(result):''),
       tr('Игровые пакеты')+' · TX '+(t.tx||0)+' / RX '+(t.rx||0)+' · '+tr('Широковещательные')+' TX '+(t.broadcastTx||0)+' / RX '+(t.broadcastRx||0),
       tr('Передано в соединения участников, включая проверку')+' '+(t.relayed||0),
       tr('Отклонено фильтром')+' TX '+(t.blockedTx||0)+' '+(t.lastBlockedTx||'')+' / RX '+(t.blockedRx||0)+' '+(t.lastBlockedRx||''),
@@ -286,7 +293,7 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
       EACCES:'Windows отклонила привязку диагностического порта. Повторите проверку.',
       EADDRNOTAVAIL:'Адрес игрового адаптера пока недоступен. Повторите проверку.'};
     $('gamePathResult').textContent=check.state==='unavailable'?tr(bindErrors[check.code]||'Не удалось открыть диагностический сокет игрового адаптера.'):
-      check.state==='binding'?tr('Ждём адрес игрового адаптера…'):chosen && messages[check.state]?tr(messages[check.state])+(check.state==='ok'?' · '+check.ms+tr(' мс'):''):'';
+      check.state==='binding'?tr('Ждём адрес игрового адаптера…'):chosen && messages[check.state]?tr(messages[check.state])+pathSummary(check):'';
     target.disabled=waiting;
     const launch=g.launcher||{selected:false,mode:'plain'},unreal=launch.mode==='unreal';
     $('gameSelectedName').textContent=launch.selected?launch.name:tr('Выберите игру для быстрого запуска или откройте её самостоятельно.');
@@ -329,15 +336,25 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
     $('gameActivate').disabled=r.waiting;
     $('gameActivate').textContent=tr(net.phase==='ready'?'Отключить игровую сеть':net.phase==='starting'?'Отменить включение':net.reason==='stale'?'Восстановить подключение':net.error?'Повторить попытку':'Включить игровую сеть Windows');
     $('gameStatus').textContent=net.error||tr(r.waiting?'Ждём подтверждения создателя…':net.phase==='starting'?'Ожидаем включения адаптера Windows…':net.phase==='ready'?'Теперь можно открыть список LAN-серверов в игре.':'Чат доступен. Для игры включите адаптер и подтвердите запрос Windows.');
-    const roster=$('gameRoster'),key=JSON.stringify([r.prefix,r.roster,likeness]);
+    const roster=$('gameRoster'),key=JSON.stringify([d.me.id,r.id,r.prefix,r.roster,likeness]);
     if(roster.dataset.key!==key){
       roster.dataset.key=key;roster.replaceChildren(...r.roster.map(p=>{
         const row=element('div','','roster-row'),ip=r.prefix+'.'+p.slot;
         const avatar=element('span','','roster-avatar');
         paintAvatar(avatar,p.name,p.id===d.me?.id?d.me.avatar:contacts.get(p.id)?.avatar);
         row.dataset.ready=String(!!p.ready);
-        const label=element('div','','roster-person'),title=p.name+(d.me?.device===p.device?tr(' · вы'):'');
+        const self=p.id===d.me.id;
+        const label=element(self?'div':'button','','roster-person'),title=p.name+(self?tr(' · вы'):'');
         label.append(element('strong',title),element('small',tr(p.ready?'В игровой сети':'В чате'),'roster-meta'));
+        if(!self){
+          label.type='button';label.title=tr('Карточка участника')+' · '+p.name;
+          label.setAttribute('aria-label',label.title);
+          label.onclick=()=>direct.participant({id:p.id,name:contacts.get(p.id)?.name||p.name},()=>{
+            const current=direct.raw();
+            return visible&&current.me?.id===d.me.id&&current.game?.room?.id===r.id&&
+              current.game.room.roster.some(member=>member.id===p.id&&member.device===p.device);
+          });
+        }
         row.append(avatar,label);
         if(p.ready){
           const copy=button(ip,async()=>{try{await api.copyText(ip);copy.textContent=tr('Скопировано');setTimeout(()=>{if(copy.isConnected)copy.textContent=ip;},1400);}catch(e){actionError(e);}});

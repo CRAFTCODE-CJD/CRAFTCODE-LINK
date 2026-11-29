@@ -26,7 +26,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
   let view = 'friends', filter = 'all', session, cinema = false, lastBook, lastRail;
   let queued = false, identity, clockTimer;
   let refreshingProfile=null;
-  const layout=workspaceShell({$,shell,openGroup,openPerson,refresh});
+  const layout=workspaceShell({$,shell,openGroup,openPerson,bindContactContext:direct.bindContactContext,refresh});
   function startClock(active) {
     clearInterval(clockTimer);
     const clock = $('callElapsed');
@@ -182,7 +182,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       fill($('outRequests'),outgoing.map(c=>{
         const row=document.createElement('div'),name=document.createElement('strong'),info=document.createElement('small'),remove=document.createElement('button');
         row.className='sent-request';name.textContent=c.name;info.textContent=tr('Ожидаем подтверждение');
-        remove.className='button button-secondary';remove.type='button';remove.textContent=tr('Убрать из списка');
+        remove.className='button button-secondary';remove.type='button';remove.textContent=tr(local?'Отменить заявку':'Убрать из списка');
         remove.disabled=!local && internet.account.status!=='online';
         remove.onclick=()=>removeRequest(c,local);
         row.append(name,info,remove);return mark(row,c);

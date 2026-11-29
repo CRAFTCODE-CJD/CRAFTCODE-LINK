@@ -5,6 +5,30 @@ import {RoomMedia} from '../src/renderer/peer.mjs';
 import {LinkQuality} from '../src/renderer/link-quality.mjs';
 import recovery from '../src/core/reconnect.cjs';
 
+test('a direct host uses the authorized ICE services only on the guest endpoint returning over the internet',async t=>{
+  const iceServers=[{urls:'stun:127.0.0.1:3478'}],configs=[],refreshes=[];
+  const media=new RoomMedia({
+    session:{role:'host',selfId:'host',direct:true,usePeerIce:true,iceServers},sendSignal(){},onError:assert.fail,
+    peerFactory:services=>{
+      const config={iceServers:services};configs.push(config);
+      return {getConfiguration:()=>config,setConfiguration:c=>refreshes.push(c.iceServers),
+        signalingState:'stable',getTransceivers:()=>[],addTransceiver:()=>({}),close(){}};
+    },
+    refreshIce:async()=>iceServers
+  });
+  t.after(()=>media.close());
+  media.senderStreams=()=>[];
+  media.offer=async()=>{};
+  const host={id:'host',slot:0},other={id:'observer',slot:1},guest={id:'guest',slot:2,usePeerIce:false};
+  await media.updatePeers([host,other,guest]);
+  await media.updatePeers([host,other]);
+  await media.updatePeers([host,other,{...guest,id:'rejoined',usePeerIce:true}]);
+  assert.deepEqual(configs.map(c=>c.iceServers),[[],[],iceServers]);
+  await media.updateIce(media.endpoints.get('observer'));
+  await media.updateIce(media.endpoints.get('rejoined'));
+  assert.deepEqual(refreshes,[iceServers]);
+});
+
 test('an early bandwidth estimate does not permanently cap outgoing bitrate or cut the configured FPS',async()=>{
   const calls=[];
   const sender={track:{readyState:'live'},getParameters:()=>({encodings:[{}]}),setParameters:async params=>calls.push(params)};

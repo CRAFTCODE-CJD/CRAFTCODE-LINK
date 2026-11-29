@@ -1,0 +1,46 @@
+global
+    maxconn 512
+    # No per-connection log: addresses and timing are metadata.
+    hard-stop-after 30s
+
+defaults
+    mode tcp
+    timeout connect 5s
+    timeout client 3m
+    timeout server 3m
+    timeout client-fin 10s
+    timeout server-fin 10s
+
+resolvers docker
+    nameserver dns 127.0.0.11:53
+    resolve_retries 3
+    timeout resolve 1s
+    timeout retry 1s
+    hold valid 10s
+
+frontend tls_ingress
+    bind :8443
+    # A carrier NAT / VPN exit may represent multiple legitimate users.
+    # Keep a bounded table; tune these limits using measured concurrency.
+    stick-table type ip size 100k expire 10m store conn_cur,conn_rate(10s)
+    tcp-request connection track-sc0 src
+    tcp-request connection reject if { sc0_conn_cur gt 96 }
+    tcp-request connection reject if { sc0_conn_rate gt 60 }
+    tcp-request inspect-delay 5s
+    acl tls_client_hello req.ssl_hello_type 1
+    acl relay_name req.ssl_sni -i @RELAY_DOMAIN@
+    acl turn_name req.ssl_sni -i @TURN_DOMAIN@
+    acl has_sni req.ssl_sni -m found
+    tcp-request content reject if tls_client_hello has_sni !relay_name !turn_name
+    tcp-request content accept if tls_client_hello
+    tcp-request content reject if WAIT_END
+    use_backend wss_relay if relay_name
+    # Some WebRTC TLS clients omit SNI. Only TURN is offered in that case;
+    # certificate validation and short-lived TURN auth remain mandatory.
+    default_backend turn_tls
+
+backend wss_relay
+    server relay relay:8443 check resolvers docker init-addr libc,none
+
+backend turn_tls
+    server turn turn:5349 check resolvers docker init-addr libc,none

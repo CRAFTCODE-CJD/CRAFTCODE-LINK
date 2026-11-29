@@ -13,7 +13,7 @@ const installerRelease = process.argv.includes('--installer');
 const base = `CRAFTCODE-LINK-${version}-${installerRelease ? 'Installer-Handoff' : 'Windows-x64'}`;
 const bundle = path.join(out, base);
 const sourceNames = ['AGENTS.md', 'src', 'native', 'installer', 'scripts', 'tests', 'package.json', 'package-lock.json', 'README_RU.md', 'README.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'QA_REPORT.md', 'WORK_HANDOFF_RU.md', 'MESSENGER_ROADMAP_RU.md', 'FIRST_START_RU.txt', 'IMPLEMENTATION_CONTRACT.md', 'START.cmd', 'BUILD-WINDOWS.cmd', 'TEST-RTP.cmd', 'CHECK-STREAM-AUDIO.cmd', 'WINDOWS_TEST_RU.md', 'QA_EVIDENCE.json', 'FRIENDS_RU.md'];
-const sourceInputs=[...sourceNames,'.gitignore','.github','docs','CONTRIBUTING.md','licenses','third-party-sources'];
+const sourceInputs=[...sourceNames,'.gitignore','.github','docs','deploy','CONTRIBUTING.md','licenses','third-party-sources'];
 const {verifyPayloadPrivacy,verifySourcePrivacy,sourceIncluded}=require('./payload-privacy.cjs');
 
 async function hash(file) {

@@ -29,7 +29,7 @@ function transport(link){
   if(socket?.destroyed)return null;
   if(link.route==='lan'&&socket?.encrypted&&socket.getProtocol?.()==='TLSv1.3'&&
     socket.exportKeyingMaterial(32,'CRAFTCODE LINK LAN').toString('hex')===link.binding)return 'TLS1.3';
-  if(link.route==='dht'&&socket?.noiseStream===socket&&socket.handshakeHash?.byteLength===64&&
+  if(['dht','relay'].includes(link.route)&&socket?.noiseStream===socket&&socket.handshakeHash?.byteLength===64&&
     socket.handshakeHash.toString('hex')===link.binding&&socket.remotePublicKey?.toString('hex')===link.card.device)return 'Noise';
   return null;
 }

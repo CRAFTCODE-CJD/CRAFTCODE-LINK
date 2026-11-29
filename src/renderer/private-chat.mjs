@@ -255,7 +255,9 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
         meta.append(label('time','dm-stamp',when.toDateString()===new Date().toDateString()?clock.format(when):day.format(when)));
       }
       if(c.chat?.unread)meta.append(label('span','dm-unread',String(c.chat.unread)));
-      b.append(avatar,copy,meta); b.onclick=()=>{onSelected?.();select(c.id);}; return b;
+      b.append(avatar,copy,meta); b.onclick=()=>{onSelected?.();select(c.id);};
+      direct.bindContactContext(b,c);
+      return b;
     });
     $('dmList').replaceChildren(...buttons);
     if(previous)buttons.find(b=>b.dataset.person===previous)?.focus({preventScroll:true});
@@ -322,6 +324,11 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     else if(result?.kept)onError(tr('Изменённые файлы и вложения, используемые в других чатах, сохранены.'));
   }
   $('dmClear').onclick=()=>clear(false).catch(onError);
+  $('dmRemoveFriend').onclick=()=>{
+    $('dmActions').open=false;
+    const c=friend();if(c)direct.confirmContactChange(c,'forget').catch(onError);
+  };
+  $('dmProfileActions').onclick=()=>{const c=friend();if(c)direct.openContact(c);};
   $('dmClearAll').onclick=()=>clear(true).catch(onError);
   $('dmCall').onclick=()=>{if(friend() && !$('dmCall').disabled)request('call',{id:selected}).then(()=>direct.sync()).catch(onError);};
   $('dmBack').onclick=()=>{select(null,false);openList?.();};

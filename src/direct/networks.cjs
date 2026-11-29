@@ -7,6 +7,12 @@ const {readSeeds}=require('./discovery-seeds.cjs');
 const PORT=45864,GROUP='239.255.42.97';
 // Includes finding the peer, exchanging keys and HyperDHT's ~35s NAT probe.
 const DHT_DIAL_TIMEOUT=60000;
+// Store a small, short-lived diagnosis, never raw errors, peer addresses or keys in UI reports.
+const DIAL_ISSUE_AGE=120000;
+const dialReason=code=>code==='HOLEPUNCH_DOUBLE_RANDOMIZED_NATS'?'double-nat':
+  ['CANNOT_HOLEPUNCH','HOLEPUNCH_ABORTED','REMOTE_NOT_HOLEPUNCHABLE','REMOTE_NOT_HOLEPUNCHING'].includes(code)?'nat':
+  ['HOLEPUNCH_PROBE_TIMEOUT','LINK_CONNECT_TIMEOUT','ETIMEDOUT'].includes(code)?'timeout':
+  code==='PEER_NOT_FOUND'?'not-found':'unavailable';
 const topic=id=>crypto.createHash('sha256').update('CRAFTCODE LINK friends v1:'+id).digest();
 function interfaces(){
   let addresses;try{addresses=os.networkInterfaces();}catch{return [];}
@@ -15,8 +21,8 @@ function interfaces(){
 const ipNum=s=>s.split('.').reduce((n,x)=>(n<<8)|Number(x),0)>>>0;
 function localTo(ip,nic){return (ipNum(ip)&ipNum(nic.netmask))===(ipNum(nic.address)&ipNum(nic.netmask));}
 class Networks {
-  constructor({profile,canDiscover=()=>true,hasDhtLinks=()=>false,rememberNodes,attach,seen,issue,changed,dhtFactory,nics=interfaces}){
-    Object.assign(this,{profile,canDiscover,hasDhtLinks,rememberNodes,attach,seen,issue,changed,nics,dhtFactory});this.lookups=new Map();this.dialing=new Map();this.epoch=0;
+  constructor({profile,canDiscover=()=>true,hasDhtLinks=()=>false,rememberNodes,routeChanged,attach,seen,issue,changed,dhtFactory,nics=interfaces}){
+    Object.assign(this,{profile,canDiscover,hasDhtLinks,rememberNodes,routeChanged,attach,seen,issue,changed,nics,dhtFactory});this.lookups=new Map();this.dialing=new Map();this.dialIssues=new Map();this.epoch=0;
   }
   // One publication attempt per generation. Disabling discovery invalidates old callbacks.
   startDht(force=false){
@@ -38,6 +44,26 @@ class Networks {
       if(!listening){
         const options={ephemeral:true,nodes:readSeeds(this.profile().discoverySeeds)?.nodes||[]};
         node=this.dht=this.dhtFactory?this.dhtFactory(options):new DHT(options);
+        // HyperDHT refreshes its own routing table. LINK also needs to replace
+        // pending contact searches and republish the profile on the new route.
+        const changedRoute=()=>{
+          if(this.dht!==node||!this.dhtListening||!this.canDiscover()||this.routeTimer)return;
+          this.routeTimer=setTimeout(()=>{
+            this.routeTimer=null;
+            if(this.dht===node&&this.canDiscover())this.routeChanged?.();
+          },1000);
+          this.routeTimer.unref();
+        };
+        node.on?.('network-change',changedRoute);
+        node.on?.('wakeup',changedRoute);
+        // A tunnel can change the observed public IP without adding an interface.
+        // Port variation alone is normal on some NATs. Keep this address in memory.
+        let publicHost=node.host;
+        node.on?.('nat-update',host=>{
+          if(!host)return;
+          if(publicHost&&host!==publicHost)changedRoute();
+          publicHost=host;
+        });
         this.server=node.createServer({shareLocalAddress:false},s=>{
           if(this.dht!==node){s.on('error',()=>{});s.destroy();return;}this.noise(s);
         });
@@ -59,6 +85,7 @@ class Networks {
       // A bound listener may have lost its route. Keep live calls/files, but
       // bootstrap a fresh node after repeated publication failures on an idle one.
       if(!listening||(failures>=2&&!this.hasDhtLinks())){
+        clearTimeout(this.routeTimer);this.routeTimer=null;
         this.cancelLookups();this.cancelDials();
         this.dht=null;this.server=null;this.dhtListening=false;
         if(node)await node.destroy({force:true}).catch(()=>{});
@@ -71,7 +98,12 @@ class Networks {
   }
   noise(s,expected,node=this.dht){
     s.on('error',()=>{});
-    const accept=()=>node!==this.dht?s.destroy():this.attach(s,'dht',Buffer.from(s.handshakeHash).toString('hex'),expected,s.remotePublicKey.toString('hex'));
+    const accept=()=>{
+      if(node!==this.dht)return s.destroy();
+      const device=s.remotePublicKey.toString('hex');
+      if(this.dialIssues.delete(device))this.changed?.();
+      this.attach(s,'dht',Buffer.from(s.handshakeHash).toString('hex'),expected,device);
+    };
     if(s.handshakeHash)accept();else s.once('open',accept);
   }
   async announce(){
@@ -107,13 +139,35 @@ class Networks {
   cancelLookups(){
     for(const cancel of this.lookups.values())cancel();
   }
+  recordDialIssue(device,id,code){
+    this.dialIssues.delete(device);
+    if(this.dialIssues.size>=128)this.dialIssues.delete(this.dialIssues.keys().next().value);
+    this.dialIssues.set(device,{id,reason:dialReason(code),time:performance.now()});
+    this.changed?.();
+  }
+  connectionIssue(id){
+    let result;
+    for(const [key,issue] of this.dialIssues){
+      if(performance.now()-issue.time>DIAL_ISSUE_AGE){this.dialIssues.delete(key);continue;}
+      if(issue.id===id && (!result||issue.reason==='double-nat'||result.reason!=='double-nat'&&issue.time>result.time))result=issue;
+    }
+    return result?.reason||null;
+  }
   dialDht(device,id){
     if(!this.dht||this.dialing.has(device)||this.dialing.size>=12)return;
     const keys=require('hyperdht').keyPair(Buffer.from(this.profile().device,'hex'));
     const node=this.dht;
-    const s=node.connect(Buffer.from(device,'hex'),{keyPair:keys,shareLocalAddress:false});
+    // HyperDHT's client option differs from the listener's shareLocalAddress.
+    const s=node.connect(Buffer.from(device,'hex'),{keyPair:keys,localConnection:false});
     this.dialing.set(device,s);
-    const timeout=setTimeout(()=>s.destroy(),DHT_DIAL_TIMEOUT);timeout.unref();
+    s.on('error',error=>{
+      if(this.dht===node&&this.dialing.get(device)===s)this.recordDialIssue(device,id,error.code);
+    });
+    const timeout=setTimeout(()=>{
+      if(this.dht===node&&this.dialing.get(device)===s)this.recordDialIssue(device,id,'LINK_CONNECT_TIMEOUT');
+      if(this.dialing.get(device)===s)this.dialing.delete(device);
+      s.destroy();
+    },DHT_DIAL_TIMEOUT);timeout.unref();
     const done=()=>{
       clearTimeout(timeout);
       if(this.dialing.get(device)===s)this.dialing.delete(device);
@@ -122,11 +176,14 @@ class Networks {
     s.once('open',done);s.once('close',done);this.noise(s,id,node);
   }
   cancelDials(){
-    for(const socket of this.dialing.values())socket.destroy();
+    const sockets=[...this.dialing.values()];
     this.dialing.clear();
+    for(const socket of sockets)socket.destroy();
   }
   stopDht(retain=[]){
     const old=this.dht,server=this.server;
+    clearTimeout(this.routeTimer);this.routeTimer=null;
+    this.dialIssues.clear();
     this.cancelLookups();this.cancelDials();
     this.dhtEpoch=(this.dhtEpoch||0)+1;this.dhtAttempt=null;this.dhtDue=0;this.dhtFailures=0;this.dhtListening=false;
     this.cancelPublication?.();this.cancelPublication=null;this.query?.destroy();this.query=null;this.dht=null;this.server=null;this.discovery='off';

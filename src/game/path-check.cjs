@@ -6,6 +6,7 @@ const {tr}=require('../native-language.cjs');
 // The first port is understood by older LINK versions. Other ports are
 // advertised in the authenticated game roster, never inferred from a packet.
 const PORT=45879, PORTS=[PORT,39319,32647], MAGIC=Buffer.from('CCLG1');
+const SAMPLES=5, INTERVAL=400, WINDOW=3600;
 function isProbePort(port){return PORTS.includes(port);}
 function isProbe(b){return b.length===22 && b.subarray(0,5).equals(MAGIC) && (b[5]===1 || b[5]===2);}
 // Older ready participants advertise no port and listen on the original one.
@@ -52,13 +53,22 @@ class PathCheck{
       const participant=this.peer(r.address);
       if(peerProbePort(participant)!==r.port)return;
       if(b[5]===1){
-        const now=Date.now();if(now-(rates.get(r.address)||0)<250)return;rates.set(r.address,now);
+        // Network jitter may deliver a whole five-probe run together. Permit that
+        // bounded burst while keeping the sustained reply rate at four per second.
+        const now=performance.now(),rate=rates.get(r.address)||{at:now,tokens:SAMPLES};
+        rate.tokens=Math.min(SAMPLES,rate.tokens+(now-rate.at)/250);rate.at=now;rates.set(r.address,rate);
+        if(rate.tokens<1)return;rate.tokens--;
         const reply=Buffer.from(b);reply[5]=2;
         socket.send(reply,r.port,r.address,()=>{});return;
       }
       const p=this.pending;
-      if(p?.address===r.address && p.port===r.port && participant.device===p.device && b.subarray(6).equals(p.nonce))
-        this.finish('ok',{ms:Math.round(performance.now()-p.start)});
+      if(p?.address!==r.address || p.port!==r.port || participant.device!==p.device)return;
+      const nonce=b.subarray(6).toString('hex'),start=p.probes.get(nonce);
+      if(start===undefined)return;
+      p.probes.delete(nonce); // A duplicate or a response from an older run is not another sample.
+      p.samples.push(Math.max(0,performance.now()-start));
+      if(p.samples.length===SAMPLES)this.finish('ok');
+      else this.progress();
     });
     socket.bind({address,port,exclusive:true},()=>{
       if(this.socket!==socket)return;
@@ -76,21 +86,36 @@ class PathCheck{
     if(!this.socket || !['idle','ok','timeout','error','peer-unavailable','port-compatibility'].includes(this.result.state))throw Error(tr('Проверка сейчас недоступна.'));
     if(part.probePort===0){this.result={state:'peer-unavailable',device:part.device};this.changed();return;}
     const port=isProbePort(part.probePort)?part.probePort:PORT;
-    const nonce=randomBytes(16);
-    this.pending={address,device:part.device,port,nonce,start:performance.now()};
-    this.result={state:'testing',device:part.device};this.changed();
-    const b=Buffer.concat([MAGIC,Buffer.from([1]),nonce]);
+    const pending=this.pending={address,device:part.device,port,probes:new Map(),samples:[],sent:0};
+    this.progress();
     const send=()=>{
       const p=this.pending,peer=this.peer(address);
-      if(!p || peer?.device!==p.device || peerProbePort(peer)!==port){this.finish('error');return;}
+      if(p!==pending)return;
+      if(peer?.device!==p.device || peerProbePort(peer)!==port){this.finish('error');return;}
+      const nonce=randomBytes(16),b=Buffer.concat([MAGIC,Buffer.from([1]),nonce]);
+      p.probes.set(nonce.toString('hex'),performance.now());p.sent++;
+      if(p.sent===SAMPLES)clearInterval(this.retry);
       this.socket.send(b,port,address,e=>{if(e && this.pending===p)this.finish('error');});
+      if(this.pending===p)this.progress();
     };
-    this.timer=setTimeout(()=>this.finish(this.port!==PORT && this.peer(address)?.probePort===undefined?'port-compatibility':'timeout'),3600);
-    this.retry=setInterval(send,950);send();
+    this.timer=setTimeout(()=>{
+      const peer=this.peer(address);
+      if(this.pending!==pending)return;
+      if(peer?.device!==pending.device || peerProbePort(peer)!==port){this.finish('error');return;}
+      this.finish(pending.samples.length?'ok':this.port!==PORT && peer.probePort===undefined?'port-compatibility':'timeout');
+    },WINDOW);
+    this.retry=setInterval(send,INTERVAL);send();
+  }
+  progress(){
+    const p=this.pending;if(!p)return;
+    this.result={state:'testing',device:p.device,total:SAMPLES,sent:p.sent,received:p.samples.length};this.changed();
   }
   finish(state,extra={}){
-    if(!this.pending)return;
-    const device=this.pending.device;this.clear();this.result={state,device,...extra};this.changed();
+    const p=this.pending;if(!p)return;
+    const received=p.samples.length;
+    const stats={total:SAMPLES,sent:p.sent,received,lossPct:p.sent?Math.round(100*(p.sent-received)/p.sent):0};
+    if(received)Object.assign(stats,{ms:Math.round(p.samples.reduce((sum,n)=>sum+n,0)/received),minMs:Math.round(Math.min(...p.samples)),maxMs:Math.round(Math.max(...p.samples))});
+    this.clear();this.result={state,device:p.device,...stats,...extra};this.changed();
   }
   clear(){clearInterval(this.retry);clearTimeout(this.timer);this.pending=null;}
   close(){

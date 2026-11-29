@@ -1,6 +1,7 @@
 import {tr} from './locale.mjs';
 import {selectContacts} from './contact-list.mjs';
 import { readRelay } from './relay-settings.mjs';
+import {peerIceServices} from './peer-ice.mjs';
 import { CallAccess } from './call-access.mjs';
 import { roomHub } from './room-hub.mjs';
 import { profileName, cleanDisplayName } from './profile-name.mjs';
@@ -207,8 +208,9 @@ export function internetPanel({routeCue,localActive,showRequests,switchFromLink,
   function directory(){return [...account.contacts.values()].map(c=>{
     const k=account.id+'|'+c.id;return {id:c.id,name:account.contactName(c.id),online:!!account.full(c.id)&&account.status==='online',state:account.mutual(c.id)?'friend':'invited',favorite:!!settings.jabberFavorites[k],lastCall:settings.jabberRecent[k]||0,jabber:true,record:c,favKey:k};
   });}
-  function peerServices(usePeerIce){
-    return [...(usePeerIce&&settings.publicStun&&!settings.proxyOnly?[{urls:'stun:stun.cloudflare.com:3478'}]:[]),...(usePeerIce&&customRelay?[customRelay]:[])];
+  function peerServices(usePeerIce,scope={}){
+    return peerIceServices({usePeerIce,publicStun:settings.publicStun,proxyOnly:settings.proxyOnly,
+      customRelay,...scope,request:opts=>api.direct(opts)});
   }
   return {start:()=>entry.start().catch(err),picker(login=false){if(login)entry.loginScreen();else entry.picker();showDialog('internetDialog');render();},peerServices,directory,requestCard,blockedCard,blockedContacts:()=>blockedList().map(id=>({id,name:id})),contactCard:card,room,hub,account,access,render,play,hush,name,openFriends,networkServices,setRelay(url,user,password){customRelay=url?readRelay(url,user,password):undefined;},async prepare(){
     const info=room.info(), services=await networkServices();

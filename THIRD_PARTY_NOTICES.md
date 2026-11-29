@@ -8,6 +8,8 @@ CRAFTCODE LINK's room control, interface, audio controls and application integra
 | Electron | 45.2.3 | Desktop shell, Chromium capture, WebRTC, sandboxed UI | MIT; https://github.com/electron/electron |
 | Chromium / WebRTC / Node.js | As shipped in Electron 45.2.3 | Rendering, media codecs/transport, OS/network integration | Multiple licenses; official runtime LICENSE and LICENSES.chromium.html |
 | HyperDHT | 6.36.0 | Optional peer discovery, rendezvous and authenticated Noise streams | MIT, https://github.com/holepunchto/hyperdht |
+| @hyperswarm/secret-stream | 6.9.2 | Authenticated end-to-end Noise streams over the optional WebSocket fallback | Apache-2.0, https://github.com/holepunchto/hyperswarm-secret-stream |
+| ws | 8.23.1 | Bounded WebSocket transport for the fallback service | MIT, https://github.com/websockets/ws |
 | udx-native, sodium-native and transitive dependencies | Versions in package-lock.json | UDP transport and cryptography | Licenses in each bundled package |
 | selfsigned | 3.0.1 | Ephemeral room TLS certificate | MIT; https://github.com/jfromaniello/selfsigned |
 | node-forge | Exact lockfile resolution | Certificate implementation used by selfsigned | BSD-3-Clause or GPL-2.0; https://github.com/digitalbazaar/forge |

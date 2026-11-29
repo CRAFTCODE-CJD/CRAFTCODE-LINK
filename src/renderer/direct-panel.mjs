@@ -11,6 +11,10 @@ export function discoveryMessage(data,strict=false){
     else if(data.discovery==='ready')parts.push(tr('Интернет-поиск доступен.'));
     else if(data.discovery==='retry')parts.push(tr('Не удалось подключиться к интернет-поиску. LINK попробует снова.'));
     else parts.push(tr('Подключаемся к интернет-поиску LINK…'));
+    if(data.relay?.configured&&globalThis.navigator?.onLine!==false){
+      if(data.relay.state==='ready')parts.push(tr('Резервная связь доступна. LINK использует её, если прямое соединение не удаётся.'));
+      else parts.push(tr('Подключаем резервную связь. Прямые соединения продолжают работать.'));
+    }
   }
   if(data.lan)parts.push(tr(data.lanReady?'Поиск в выбранной локальной сети включён.':'Выбранная локальная сеть пока недоступна.'));
   if(!parts.length)return tr('Поиск друзей выключен на этом ПК.');
@@ -19,9 +23,18 @@ export function discoveryMessage(data,strict=false){
     const online=friends.filter(c=>c.online).length;
     parts.push(online?tr('Друзья на связи · {online} из {total}.').replace('{online}',online).replace('{total}',friends.length):tr('Связь с друзьями пока не установлена.'));
     if(!online&&data.dht&&data.discovery==='ready'&&globalThis.navigator?.onLine!==false)
-      parts.push(tr('Попросите друга открыть LINK и проверить статус и поиск через интернет в профиле.'));
+      parts.push(tr('LINK продолжает искать друзей. После смены сети можно нажать «Обновить связь».'));
     else if(!online&&!data.dht&&data.lanReady)
       parts.push(tr('Для связи оба устройства должны выбрать одну локальную сеть.'));
+  }
+  if(data.dht&&!data.relay?.configured&&data.discovery==='ready'&&globalThis.navigator?.onLine!==false){
+    const issues=(data.friends||[]).filter(c=>!c.online).map(c=>c.connectionIssue);
+    if(issues.includes('double-nat'))parts.push(tr('Прямому соединению мешают ограничения NAT с обеих сторон. Если используете VPN, проверьте исключение LINK на обоих ПК.'));
+    else if(issues.includes('nat'))parts.push(tr('Поиск работает, но прямое соединение не удалось. Возможны ограничения NAT или UDP; проверьте настройки VPN на обоих ПК.'));
+    else if(issues.includes('timeout'))parts.push(tr('Время подключения к одному из контактов истекло. LINK повторит попытку; это ещё не означает, что друг вышел из приложения.'));
+  }
+  if(data.lastRouteChange>0){
+    parts.push(tr('Сеть изменилась в {time}.').replace('{time}',discoveryClock.format(data.lastRouteChange)));
   }
   if(data.lastContactRefresh>0){
     const time=discoveryClock.format(data.lastContactRefresh);
@@ -95,9 +108,34 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     if(!changingNetwork)select.value=data.lan||'';
     $('directScan').disabled=select.disabled;
   }
-  async function block(c){
-    if(!await confirmAction(tr('Заблокировать ')+c.name+'?',tr('Контакт будет заблокирован. История вашей переписки на этом ПК и ожидающие отправки будут удалены.'),tr('Заблокировать'),true))return;
-    await cmd('block',{id:c.id});await sync();
+  function relation(id){
+    if(id&&data.blocked?.some(c=>c.id===id))return 'blocked';
+    if(id&&data.requests.some(c=>c.id===id))return 'incoming';
+    return id&&data.friends.find(c=>c.id===id)?.state||'unknown';
+  }
+  async function confirmContactChange(person,op){
+    const owner=data.me?.id,expectedState=relation(person.id);
+    if(!owner||data.paused)return;
+    const pending=op==='cancel-request';
+    if(pending&&!['invited','requested'].includes(expectedState)||op==='forget'&&expectedState!=='friend')return;
+    const label=op==='block'?'Заблокировать':pending?'Отменить заявку':'Удалить из друзей';
+    const detail=pending?'LINK прекратит отправку заявки. Уже доставленная заявка может остаться у собеседника, если он вне сети или использует старую версию.':
+      expectedState==='friend'?'На этом ПК будут удалены переписка и очередь отправки. Скачанные файлы останутся. Друг потеряет доступ к вашим группам, а вы — к его. Связь между вами в текущей комнате может прерваться.':'Новые заявки и звонки от этого пользователя будут заблокированы.';
+    if(!await confirmAction(tr(label)+' · '+person.name,tr(detail),tr(label),!pending))return;
+    if(data.me?.id!==owner||data.paused||relation(person.id)!==expectedState)return;
+    await cmd(op,{id:person.id,owner,expectedState});await sync();
+  }
+  async function answer(person,yes){
+    await cmd('answer',{id:person.id,owner:data.me.id,yes});await sync();
+  }
+  function openContact(person){
+    const owner=data.me?.id;
+    participant(person,()=>owner===data.me?.id&&data.friends.some(f=>f.id===person.id));
+  }
+  function bindContactContext(element,person){
+    const show=event=>{event.preventDefault();openContact(person);};
+    element.oncontextmenu=show;
+    element.onkeydown=e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10')show(e);};
   }
   function row(c,home=false,directory=false){
     if(c.jabber){
@@ -126,9 +164,7 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     if(!home){
       meta.title='ID: '+c.id;
       const fav=act(c.favorite?'★':'☆',async()=>{await cmd('favorite',{id:c.id});await sync();},c.favorite?tr('Убрать из избранного'):tr('В избранное'));
-      fav.setAttribute('aria-pressed',String(c.favorite));const more=act('•••',()=>contactMenu(c.name,[
-        act(tr('Удалить из друзей'),async()=>{if(await confirmAction(tr('Удалить контакт?'),c.name+' · '+tr('Будут удалены история переписки на этом ПК и ожидающие отправки.'),tr('Удалить'),true)){await cmd('forget',{id:c.id});await sync();}}),
-        act(tr('Заблокировать'),()=>block(c))]),tr('Действия с контактом ')+c.name);
+      fav.setAttribute('aria-pressed',String(c.favorite));const more=act('•••',()=>openContact(c),tr('Действия с контактом ')+c.name);
       if(directory){
         for(const [button,symbol] of [[fav,'icon-star'],[more,'icon-more']]){
           const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -140,42 +176,50 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
       }
       r.append(fav,more);
     }
+    bindContactContext(r,c);
     return r;
   }
   function requestCard(c){
         const r=node('div','contact-card'),label=node('strong','contact-copy',c.name);label.title='ID: '+c.id;
-        const yes=act(tr('Принять'),async()=>{await cmd('answer',{id:c.id,yes:true});await sync();});
+        const yes=act(tr('Принять'),()=>answer(c,true));
         yes.className='button button-primary';
-        r.append(label,yes,act(tr('Отклонить'),async()=>{await cmd('answer',{id:c.id,yes:false});await sync();}),
-          act('•••',()=>contactMenu(c.name,[act(tr('Заблокировать'),()=>block(c))]),tr('Действия с заявкой')));return r;}
-  function blockedCard(c){const line=node('div','blocked-row');line.append(node('span','',c.name),act(tr('Разблокировать'),async()=>{await cmd('unblock',{id:c.id});await sync();}));return line;}
+        r.append(label,yes,act(tr('Отклонить'),()=>answer(c,false)),
+          act('•••',()=>participant(c,()=>relation(c.id)==='incoming'),tr('Действия с заявкой')));return r;}
+  function blockedCard(c){const line=node('div','blocked-row');line.append(node('span','',c.name),act(tr('Разблокировать'),async()=>{await cmd('unblock',{id:c.id,owner:data.me.id});await sync();}));return line;}
   let checkParticipantCard;
   function participant(person,current,moderate){
     if(!current()||data.paused||!data.me||person.id===data.me.id)return;
     const owner=data.me.id,id=person.id;
-    const relation=()=>{
-      if(id&&data.blocked?.some(p=>p.id===id))return 'blocked';
-      if(id&&data.requests.some(p=>p.id===id))return 'incoming';
-      return id&&data.friends.find(p=>p.id===id)?.state||'unknown';
-    };
     const introduced=()=>person.room&&person.peer&&data.roomPeople?.[person.peer]?.id===id&&
       data.roomPeople[person.peer].room===person.room;
-    const initial=relation(),buttons=[];
+    const nearby=()=>id&&data.near?.some(p=>p.id===id);
+    const initial=relation(id),buttons=[];
     const add=(title,fn)=>buttons.push(act(tr(title),()=>{
-      if(current()&&!data.paused&&data.me?.id===owner&&initial===relation())return fn();
+      if(current()&&!data.paused&&data.me?.id===owner&&initial===relation(id))return fn();
     }));
     const descriptions={friend:'Вы друзья в LINK.',blocked:'Этот контакт заблокирован.',invited:'Заявка отправлена',incoming:'У вас есть заявка от этого участника.',
       unknown:'Обменяйтесь карточками LINK лично. После принятия заявки откроется личный чат.'};
     const details=[node('p','field-help',tr(initial==='unknown'&&introduced()?
-      'Карточка LINK проверена для этой комнаты. Отправьте заявку, чтобы стать друзьями.':descriptions[initial]||descriptions.unknown))];
+      'Карточка LINK проверена для этой комнаты. Отправьте заявку, чтобы стать друзьями.':initial==='unknown'&&nearby()?'Контакт найден в выбранной локальной сети.':descriptions[initial]||descriptions.unknown))];
     if(id)details.push(node('small','participant-id','ID · '+id));
-    if(initial==='friend')add('Личный чат',()=>openChat(id));
-    else if(initial==='invited'||initial==='incoming')add('Открыть заявки',()=>showRequests(id));
+    if(initial==='friend'){
+      add('Личный чат',()=>openChat(id));
+      add('Удалить из друзей',()=>confirmContactChange(person,'forget'));
+      add('Заблокировать',()=>confirmContactChange(person,'block'));
+    }else if(initial==='incoming'){
+      add('Принять',()=>answer(person,true));add('Отклонить',()=>answer(person,false));
+      add('Открыть заявки',()=>showRequests(id));
+      add('Заблокировать',()=>confirmContactChange(person,'block'));
+    }else if(initial==='invited'||initial==='requested'){
+      add('Отменить заявку',()=>confirmContactChange(person,'cancel-request'));
+      add('Открыть заявки',()=>showRequests(id));
+    }
     else if(initial==='blocked')add('Заблокированные контакты',()=>showFriends('blocked'));
     else{
-      if(introduced())add('Добавить в друзья',async()=>{
-        if(!introduced())return;
-        const result=await cmd('room-add',{owner,room:person.room,peer:person.peer,person:id});
+      if(introduced()||nearby())add('Добавить в друзья',async()=>{
+        if(!introduced()&&!nearby())return;
+        const result=introduced()?await cmd('room-add',{owner,room:person.room,peer:person.peer,person:id}):
+          (await cmd('add',{value:id,expectedPerson:id,owner})).addResult;
         await sync();
         toast(tr(result==='existing'?'Вы друзья в LINK.':result==='accepted'?'Заявка принята.':
           'Заявка отправлена. После принятия откроется личный чат.'));
@@ -185,10 +229,10 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     }
     if(moderate)add('Действия с участником',moderate);
     contactMenu(person.name,buttons,details);
-    const hadIntroduction=!!introduced();
+    const hadIntroduction=!!introduced(),hadNearby=!!nearby();
     checkParticipantCard=()=>{
       if(!$('contactActions').open||!details[0].isConnected){checkParticipantCard=null;return;}
-      if(!current()||data.paused||data.me?.id!==owner||relation()!==initial||!!introduced()!==hadIntroduction){
+      if(!current()||data.paused||data.me?.id!==owner||relation(id)!==initial||!!introduced()!==hadIntroduction||!!nearby()!==hadNearby){
         checkParticipantCard=null;closeDialog('contactActions');
       }
     };
@@ -237,9 +281,9 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
         label.append(node('strong','',c.name));
         if(nameCounts.get(c.name)>1)label.append(node('small','','ID · '+c.id.slice(0,8)));
         r.append(label);
-        if(f)r.append(node('small','field-help',tr('Заявка отправлена')));
-        else if(data.requests.some(req=>req.id===c.id))r.append(act(tr('Открыть заявку'),()=>{closeDialog('directDialog');showRequests();}));
-        else r.append(act(tr('Добавить'),async()=>{await cmd('add',{value:c.id});await sync();}));
+        if(f)r.append(act(tr('Отменить заявку'),()=>confirmContactChange(c,'cancel-request')));
+        else if(data.requests.some(req=>req.id===c.id))r.append(act(tr('Принять'),()=>answer(c,true)));
+        else r.append(act(tr('Добавить в друзья'),async()=>{await cmd('add',{value:c.id,owner:me.id});await sync();}));
         return r;
       });
       $('nearbyList').replaceChildren(...(near.length?near:[node('p','field-help',settings.proxyOnly?tr('Поиск недоступен в режиме «Только через ретранслятор».'):data.lan?tr('Пока никого нет. Проверьте, что друг открыл LINK и выбрал ту же сеть.'):!data.nics.length?tr('Нет доступных сетей. Подключитесь к Wi-Fi, Ethernet или Radmin VPN.'):tr('Выберите сеть выше, чтобы начать поиск.'))]));
@@ -299,9 +343,11 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
   };
   submit('directAddForm',async()=>{
     const input=$('directCode');
+    if($('sendCardRequest').disabled)return;
+    $('sendCardRequest').disabled=true;
     let result;
-    try{result=await cmd('add',{value:input.value.trim(),...(addTarget?{expectedPerson:addTarget.id}:{})});}
-    catch(error){input.setAttribute('aria-invalid','true');input.focus();throw error;}
+    try{result=await cmd('add',{value:input.value.trim(),owner:data.me.id,...(addTarget?{expectedPerson:addTarget.id}:{})});}
+    catch(error){$('sendCardRequest').disabled=!input.value.trim();input.setAttribute('aria-invalid','true');input.focus();throw error;}
     input.removeAttribute('aria-invalid');input.value='';$('sendCardRequest').disabled=true;await sync();
     closeDialog('directDialog');
     if(result.addResult==='existing' || result.addResult==='accepted'){
@@ -381,7 +427,7 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     data.outgoing?cmd('cancel',{id:data.outgoing.id}):undefined;
   bind('peerReject',declineDisplayed);
   $('peerCallDialog').addEventListener('cancel',e=>{e.preventDefault();run(declineDisplayed);});
-  return {open,render,sync,participant,requestRoom:r=>cmd('request-room',{id:r.id,device:r.device,door:r.door,resume:r.canReturn===true}),contactCard:row,requestCard,blockedCard,raw:()=>data,name:()=>data.paused?null:data.me?.name,active:()=>!!data.me&&!data.paused,handle(e){
+  return {open,render,sync,participant,openContact,bindContactContext,confirmContactChange,requestRoom:r=>cmd('request-room',{id:r.id,device:r.device,door:r.door,resume:r.canReturn===true}),contactCard:row,requestCard,blockedCard,raw:()=>data,name:()=>data.paused?null:data.me?.name,active:()=>!!data.me&&!data.paused,handle(e){
     if(!e.type.startsWith('direct-'))return false;
     if(e.type==='direct-host'){closeDialog('directDialog');run(()=>connect({direct:e.info}));}
     else if(e.type==='direct-join'&&!joining){joining=true;run(async()=>{try{const s=await cmd('state');if(s.incoming){

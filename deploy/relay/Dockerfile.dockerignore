@@ -1,0 +1,45 @@
+**
+!package.json
+!package-lock.json
+!src/
+!src/**
+# Defense in depth if local runtime material was accidentally placed in src.
+**/.env
+**/.env.*
+**/.git/**
+**/.ssh/**
+**/.codex/**
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12
+**/*.jks
+**/*.keystore
+**/*.cclprofile
+**/craftlink-account-v1.bin*
+**/link-direct-v1.bin*
+**/storage-location-v1.json
+**/storage-paths-v1.json
+**/active-process-v1.json
+**/*.sqlite*
+**/*.db
+**/*.log
+**/*.dmp
+**/*.pcap*
+**/*.har
+**/*.zip
+**/*.7z
+**/*.rar
+**/.git-credentials
+**/.netrc
+**/_netrc
+**/profiles/**
+**/test-profile*/**
+**/tmp-profile*/**
+**/User Data/**
+**/Downloads/**
+**/DM-????????????/**
+**/diagnostics/**
+**/LINK-test-reports*/**
+**/CRAFTCODE LINK Data/**
+**/codex-clipboard-*

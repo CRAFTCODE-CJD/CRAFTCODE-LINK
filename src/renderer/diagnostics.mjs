@@ -6,10 +6,12 @@ export function routeProblem(samples, { publicStun, proxyOnly }) {
   const hostOnly = stalled.some(({ localTypes, remoteTypes }) => localTypes.length && remoteTypes.length &&
     [...localTypes, ...remoteTypes].every(type => type === 'host'));
   const offerStun = !proxyOnly && !publicStun && stalled.some(sample => !sample.servers.length);
-  return { stalled: stalled.length > 0, hostOnly, offerStun };
+  const noRelay = stalled.some(sample => !sample.servers.some(type=>type==='turn'||type==='turns') &&
+    !sample.localTypes.includes('relay') && !sample.remoteTypes.includes('relay'));
+  return { stalled: stalled.length > 0, hostOnly, offerStun, noRelay };
 }
 
-export function roomReport({ media, selectedPeerId, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency }) {
+export function roomReport({ media, selectedPeerId, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery }) {
   const audio = protectedSound?.track?.readyState === 'live';
   const localSlot = peers.find(p => p.id === session?.selfId)?.slot;
   const lines = [
@@ -20,6 +22,11 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
     tr('Мой экран ') + (screenStream ? tr('включён') : tr('выключен')) + tr(' · системный звук ') +
       (audio ? tr('WASAPI, процессы звонка исключены') : audioLost ? tr('недоступен, только изображение') : tr('выключен')),
   ];
+  if(lastCallRecovery){
+    const cause=lastCallRecovery.timedOut?tr('Нет ответа от создателя комнаты'):tr('Канал связи с комнатой прервался');
+    lines.push(cause+' · '+new Date(lastCallRecovery.lost).toISOString());
+    if(lastCallRecovery.restored)lines.push(tr('Связь с комнатой восстановлена')+' · '+new Date(lastCallRecovery.restored).toISOString());
+  }
   const timing=protectedSound?.timing;
   if(audio && Number.isFinite(timing?.peakQueueMs)){
     lines.push(tr('Очередь звука перед отправкой, пик за секунду')+' · '+timing.peakQueueMs+tr(' мс'));
@@ -58,6 +65,8 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
     if(sample.localTypes)lines.push(tr('Сервисы ICE: ')+([...new Set(sample.servers)].join(', ') || tr('не выданы'))+tr(' · локальные типы: ')+(sample.localTypes.join(', ')||tr('нет'))+tr(' · удалённые: ')+(sample.remoteTypes.join(', ')||tr('нет')),
       tr('Согласование ')+sample.sdpState+tr(' · удалённое описание ')+(sample.remoteSdp?tr('получено'):tr('ожидается'))+tr(' · канал данных ')+sample.chatState+tr(' · попыток восстановления ')+sample.attempts);
     if(sample.tcpFallback)lines.push(tr('Резервный режим: TURN по TCP/TLS'));
+    if(routeProblem([sample],{publicStun:true,proxyOnly:false}).noRelay)
+      lines.push(tr('Прямой медиамаршрут пока не установлен. TURN не настроен, кандидатов ретранслятора нет.'));
     if(sample.iceErrors?.length)lines.push(tr('Коды ошибок сбора ICE: ')+sample.iceErrors.join(', '));
     lines.push(tr('Маршрут ')+(sample.candidateType==='relay'?'TURN':sample.candidateType?tr('прямой'):'—')+
       tr(' · транспорт ')+(sample.protocol || '—')+(sample.relayProtocol?tr(' · до TURN ')+sample.relayProtocol:'')+

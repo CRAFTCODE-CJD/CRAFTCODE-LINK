@@ -159,7 +159,7 @@ async function main() {
     builtAt: new Date().toISOString(),
     signedByCRAFTCODE: false,
     updateChecks: 'Packaged Windows x64 only: public GitHub release metadata once a day by default after network policy is loaded; adjustable in Help / Updates. Relay-only mode suppresses all GitHub checks. Installer downloads require a user action.',
-    servicesByMode: {manual:[],localFriends:['Selected LAN interface only'],directInternet:['HyperDHT (opt-in)','STUN when enabled'],friends: ['Selected XMPP account provider', 'STUN/TURN announced by that provider'] },
+    servicesByMode: {manual:[],localFriends:['Selected LAN interface only'],directInternet:['HyperDHT (opt-in)','STUN when enabled',...(require('../src/relay-endpoints.json').relays.length?['Build-configured WSS fallback and temporary TURN']:[])],friends: ['Selected XMPP account provider', 'STUN/TURN announced by that provider'] },
     note: 'Windows capture and WAN connectivity require verification on actual user machines.',
   };
   await fsp.writeFile(path.join(output, 'BUILD-INFO.json'), JSON.stringify(manifest, null, 2) + '\n');

@@ -16,11 +16,17 @@ async function run(){
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'link-chat-ui-'));
   const net=await require('hyperdht/testnet')(6);
   const apps=new Set(),errors=[];
+  let turn;
   try{
+    if(process.env.LINK_QA_TURN==='1')turn=await require('./turn-tcp-fixture.cjs')();
     const launcher=path.join(temp,'launch.cjs');
     await fs.writeFile(launcher,`
       const {app,clipboard,Notification,dialog,Tray,shell}=require('electron');
       const ownRequire=require('node:module').createRequire(${JSON.stringify(path.join(root,'package.json'))});
+      if(process.env.LINK_QA_TURN==='1'){
+        const {RelayClient}=ownRequire('./src/direct/relay-client.cjs');
+        RelayClient.prototype.iceServers=async function(){globalThis.qaTurnRequests=(globalThis.qaTurnRequests||0)+1;return ${JSON.stringify(turn?.servers||[])};};
+      }
       if(process.env.LINK_QA_DM_ATTACHMENTS==='1'){
         const {PersonalAttachments}=ownRequire('./src/direct/personal-attachments.cjs');
         const block=PersonalAttachments.prototype.block;
@@ -66,7 +72,7 @@ async function run(){
         dialog.showMessageBox=async(_win,options)=>{globalThis.qaCameraPrompts.push(options);return {response:globalThis.qaCameraAllow?1:0};};
         app.on('browser-window-created',(_,win)=>{win.isVisible=()=>true;win.isMinimized=()=>false;});
       }
-      if(process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'){
+      if(process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'||process.env.LINK_QA_MEDIA_ROUTE==='1'||process.env.LINK_QA_TURN==='1'){
         const {desktopCapturer,nativeImage}=require('electron');
         desktopCapturer.getSources=async()=>[{id:'screen:0:0',name:'Test screen',display_id:'0',thumbnail:nativeImage.createEmpty()}];
       }
@@ -140,13 +146,43 @@ async function run(){
     assert.match(card,/^CCF1:/);
     await a.page.click('#linkFriends'); await a.page.fill('#directCode',card); await a.page.click('#sendCardRequest');
     await b.page.click('#navRequests');
+    if(process.env.LINK_QA_FRIEND_ACTIONS==='1'){
+      await b.page.locator('#inRequests').getByRole('button',{name:'Принять',exact:true}).waitFor({timeout:65000});
+      await a.page.locator('#outRequests').getByRole('button',{name:'Отменить заявку'}).click();
+      await a.page.click('#confirmNoBtn');
+      await a.page.locator('#outRequests').getByRole('button',{name:'Отменить заявку'}).click();
+      await a.page.click('#confirmYesBtn');
+      await b.page.locator('#inRequests .contact-card').waitFor({state:'detached'});
+      await a.page.click('#contextAddFriend');await a.page.fill('#directCode',card);await a.page.click('#sendCardRequest');
+    }
     // A new profile must finish publishing to the private DHT before its first request arrives.
     await b.page.locator('#inRequests').getByRole('button',{name:'Принять',exact:true}).click({timeout:65000});
     await a.page.click('#navFriends');
     await a.page.locator('#workspaceContacts .open-person-chat').click();
     await a.page.waitForFunction(()=>document.querySelector('#dmTitle').textContent==='Борис' && !document.querySelector('#dmInput').disabled);
+    if(process.env.LINK_QA_FRIEND_ACTIONS==='1'){
+      await a.page.click('#navFriends');
+      const quick=a.page.locator('#quickPeople [data-person]').first();
+      await quick.focus();await a.page.keyboard.press('Shift+F10');
+      const remove=a.page.locator('#contactChoices').getByRole('button',{name:'Удалить из друзей',exact:true});
+      await remove.click();await a.page.click('#confirmNoBtn');
+      await quick.click();
+      await a.page.locator('#dmList .dm-entry').first().click({button:'right'});await remove.waitFor();await a.page.click('#closeContactActions');
+      await a.page.locator('#dmProfileActions').click();await remove.waitFor();await a.page.click('#closeContactActions');
+      await a.page.click('#dmActions summary');await a.page.click('#dmRemoveFriend');
+      assert.match(await a.page.locator('#confirmActionDetail').innerText(),/переписка и очередь отправки/);
+      await a.page.click('#confirmYesBtn');await a.page.locator('#dmIdle').waitFor();
+      assert.equal(await a.page.locator('#dmList .dm-entry').count(),0);
+      assert.deepEqual(errors,[]);console.log('PASS real private network: send, cancel on both PCs, send again, accept; sidebar keyboard, DM list, profile and DM menu, remove confirmed.');return;
+    }
     if(process.env.LINK_QA_COMPOSER==='1'){
       await require('./composer-design-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_MEDIA_ROUTE==='1'){
+      await require('./direct-media-route-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_TURN==='1'){
+      await require('./automatic-turn-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
     }
     if(process.env.LINK_QA_HELP==='1'){
       await require('./help-desktop.cjs')({a,b});assert.deepEqual(errors,[]);return;
@@ -276,6 +312,7 @@ async function run(){
     console.log('PASS two isolated Electron clients: card and friendship, contact and quick access open chat, unread without stealing focus, text and emoji, durable delivery, narrow navigation, offline queue and restart, local clear/cancel/clear-all.');
   }finally{
     await Promise.allSettled([...apps].map(app=>app.close()));
+    await turn?.close();
     await net.destroy();await fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:180});
   }
 }

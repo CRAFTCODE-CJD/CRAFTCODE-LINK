@@ -142,3 +142,90 @@ test('manual refresh after a route change retries pending dials and preserves an
   assert.equal(sockets.length,2);assert(sockets[0].destroyed);assert(!sockets[1].destroyed);
   assert(!established.destroyed);
 });
+test('network changes automatically refresh pending contacts even outside a call, without touching connected friends',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const nodes=[];
+  let published=0;
+  const service=fixture(()=>{
+    const node=Object.assign(new EventEmitter(),dht(async()=>{},()=>{published++;return replies();}));
+    nodes.push(node);return node;
+  });
+  t.after(()=>service.stop());service.start();await service.network.dhtAttempt;
+  const old=nodes[0];
+  old.emit('nat-update','192.0.2.1',10000);
+  old.emit('nat-update','192.0.2.1',10001);
+  t.mock.timers.tick(1200);assert.equal(published,1);
+  old.emit('network-change');old.emit('nat-update','192.0.2.2',10002);
+  t.mock.timers.tick(1200);await service.network.dhtAttempt;
+  assert.equal(published,2);assert(service.snapshot().lastRouteChange>0);
+  assert.equal(service.snapshot().lastContactRefresh,0);
+  old.emit('wakeup');
+  await service.settings({dht:false});t.mock.timers.tick(1200);
+  assert.equal(published,2);assert(!service.network.dht);
+  await service.settings({dht:true});await service.network.dhtAttempt;
+  old.emit('network-change');t.mock.timers.tick(1200);assert.equal(published,3);
+});
+test('room recovery can seek an internet route to the same device while its LAN link still looks connected',async t=>{
+  const service=fixture(()=>dht(async()=>{},replies));
+  t.after(()=>service.stop());service.start();await service.network.dhtAttempt;
+  const id=seed(),device=seed(),friend={id,name:'Peer',state:'friend',devices:[device]};
+  const lan={card:{id,device},route:'lan',socket:{destroyed:false}};
+  service.links.add(lan);
+  const dials=[];
+  service.network.dialDht=(key,person)=>dials.push([key,person]);
+  service.network.lookup=async()=>{};
+  service.reach(friend);assert.deepEqual(dials,[]);
+  service.reach(friend,{alternate:true});assert.deepEqual(dials,[[device,id]]);
+  service.links.add({...lan,route:'dht'});service.lastDial.clear();
+  service.reach(friend,{alternate:true});assert.equal(dials.length,1);
+  service.links.clear();
+});
+
+test('dial diagnostics retain only a bounded reason, respect cancellations and expire after a network change',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const network=fixture(()=>{}).network,sockets=[],key=seed(),id=seed();
+  network.dht={connect(_key,options){
+    assert.equal(options.localConnection,false,'private addresses must not be advertised on the internet client');
+    const socket=new EventEmitter();
+    socket.destroy=()=>{socket.emit('error',Object.assign(Error('private detail'),{code:'HOLEPUNCH_ABORTED'}));socket.emit('close');};
+    sockets.push(socket);return socket;
+  },destroy:async()=>{}};
+  network.attach=()=>{};
+  network.dialDht(key,id);
+  sockets[0].emit('error',Object.assign(Error('private address and payload'),{code:'HOLEPUNCH_DOUBLE_RANDOMIZED_NATS'}));
+  assert.equal(network.connectionIssue(id),'double-nat');
+  assert(!JSON.stringify([...network.dialIssues]).includes('private'));
+  network.cancelDials();assert.equal(network.connectionIssue(id),'double-nat','intentional cancellation cannot replace a diagnosis');
+  network.dialDht(key,id);
+  sockets[0].emit('error',{code:'PEER_NOT_FOUND'});
+  assert.equal(network.connectionIssue(id),'double-nat','late failure belongs to the retired attempt');
+  sockets[1].handshakeHash=Buffer.alloc(32);sockets[1].remotePublicKey=Buffer.from(key,'hex');sockets[1].emit('open');
+  assert.equal(network.connectionIssue(id),null);
+  network.recordDialIssue(key,id,'HOLEPUNCH_ABORTED');assert.equal(network.connectionIssue(id),'nat');
+  network.dialIssues.get(key).time=performance.now()-120001;
+  assert.equal(network.connectionIssue(id),null);
+  network.dialDht(key,id);t.mock.timers.tick(60000);
+  assert.equal(network.connectionIssue(id),'timeout','destroy-time errors must not replace the timed-out diagnosis');
+  for(let i=0;i<140;i++)network.recordDialIssue('device-'+i,id,'unrecognized');
+  assert.equal(network.dialIssues.size,128);assert.equal(network.connectionIssue(id),'unavailable');
+  await network.stopDht();assert.equal(network.connectionIssue(id),null);
+});
+
+test('wall-clock adjustment cannot expire live friends; authenticated group traffic renews their heartbeat',async t=>{
+  const service=fixture(()=>dht(async()=>{},replies));
+  service.profile.dht=false;service.start();t.after(()=>service.stop());
+  const id=seed(),device=seed();service.setFriend({id,name:'Peer',state:'friend',devices:[device]});
+  const sent=[];
+  const link={card:{id,device},route:'dht',lastSeen:performance.now(),socket:{destroy(){this.destroyed=true;}},send:m=>sent.push(m)};
+  service.links.add(link);t.after(()=>service.links.clear());
+  const now=Date.now();t.mock.method(Date,'now',()=>now+3600000);
+  service.tick();assert(!link.socket.destroyed);assert(sent.some(m=>m.kind==='ping'));
+  link.lastSeen=performance.now()-54000;
+  service.groups.receive=async()=>{};
+  service.message(link,{kind:'group',op:'test'});
+  assert(performance.now()-link.lastSeen<1000);
+  t.mock.method(Date,'now',()=>now-3600000);
+  service.tick();assert(!link.socket.destroyed);
+  link.lastSeen=performance.now()-56000;
+  service.tick();assert(link.socket.destroyed,'an actually unresponsive link still expires');
+});

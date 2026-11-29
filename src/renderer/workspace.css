@@ -401,7 +401,9 @@ dialog #requestNotice {position:static;width:auto;margin:0 0 14px;box-shadow:non
 .roster-avatar::after{content:"";position:absolute;right:0;bottom:0;width:8px;height:8px;border:2px solid var(--nav);background:var(--dim);border-radius:50%}
 .roster-row[data-ready=true] .roster-avatar::after{background:var(--accent)}
 #gameSession .roster-row{display:grid;grid-template-columns:auto 1fr;gap:2px 8px}
-#gameSession .roster-row button{grid-column:2;justify-self:start;min-height:23px;padding:1px 6px;font-size:11px}
+#gameSession .roster-row .button{grid-column:2;justify-self:start;min-height:23px;padding:1px 6px;font-size:11px}
+#gameSession button.roster-person{text-align:start;color:inherit;background:transparent;border:0;padding:4px;border-radius:6px}
+#gameSession button.roster-person:hover{background:var(--soft)}
 #gameSession .lan-chat{padding:14px;min-height:0}
 #gameSession #gameChatEmpty{flex:1;display:grid;place-items:center;margin:0}
 #gameSession #gameHistory:empty{flex:0}

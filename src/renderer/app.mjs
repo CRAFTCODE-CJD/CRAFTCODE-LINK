@@ -268,7 +268,13 @@ const validateRoomAttachment=bindAttachmentDraft({area:$('roomSidebar'),input:$(
     shelf.publish(meta);return true;
   }});
 let chatPreference=null, compactRoom=false;
+function peerIceScope(info,epoch=state.roomEpoch){
+  const owner=direct.raw()?.me?.id;
+  return {owner,current:()=>epoch===state.roomEpoch && owner===direct.raw()?.me?.id &&
+    !direct.raw()?.paused && (!state.session || state.session===info)};
+}
 async function prepareMedia(info){
+    const iceScope=peerIceScope(info);
     const scope=await api.files({op:'open',label:info.peers.find(p=>p.slot===0)?.name||'LINK'});
     const shelf=new RoomFiles(info,opts=>api.files({...opts,scope}),()=>{if(state.media?.files===shelf){for(const p of state.peers)shelf.names.set(p.id,p.name);shelf.render($('shelfItems'));shelf.render($('chatMessages'),true);$('emptyChat').hidden=!!$('chatMessages').childElementCount;}},errorToast);
     shelf.scope=scope;shelf.view=(id,v)=>composer.view(shelf,id,v);
@@ -287,7 +293,7 @@ async function prepareMedia(info){
         }
         startSavedMic();renderControls();renderParticipants();
       },
-      refreshIce:info.internet?()=>internet.networkServices():(info.direct||info.groupVoice)&&info.usePeerIce?()=>internet.peerServices(true):null,signalingReady:()=>!info.internet || internet.account.status==='online',
+      refreshIce:info.internet?()=>internet.networkServices():info.direct||info.groupVoice?()=>internet.peerServices(true,iceScope):null,signalingReady:()=>!info.internet || internet.account.status==='online',
       session: info, sendSignal: data => info.internet ? internet.room.signal(data) : api.sendSignal(data), onChat:appendChat, onTrack: receivedTrack,
       onControl:(peerId,packet)=>internet?.room.fromChannel(peerId,packet),
       onState: event => { state.connectionStates.set(event.peerId, event.state); renderConnection(); renderParticipants(); },
@@ -338,7 +344,7 @@ async function connectRoom(friend) {
   roomMic.begin();
   state.ready = false;
   state.queuedEvents.length = 0;
-  state.roomEpoch++;
+  const epoch=++state.roomEpoch;
   $('roomSubmitBtn').disabled = true;
   for (const id of ['closeRoomDialog','createModeBtn','joinModeBtn','nameInput','addressInput','portInput','inviteInput']) $(id).disabled = true;
   $('roomError').hidden = true;
@@ -350,7 +356,13 @@ async function connectRoom(friend) {
       friend?.directJoin ? await api.direct({op:'join',id:friend.directJoin}) : null) || (friend?.online ? await internet.prepare() : state.mode === 'host'
       ? await api.hostRoom({ name, address: $('addressInput').value.trim(), port: Number($('portInput').value) })
       : await api.joinRoom({ name, invite: $('inviteInput').value.trim() }));
-    if(info.direct||info.groupVoice){info.iceServers=internet.peerServices(info.usePeerIce);}
+    if(epoch!==state.roomEpoch)return;
+    if(info.direct||info.groupVoice){
+      const iceScope=peerIceScope(info,epoch);
+      info.iceServers=await internet.peerServices(info.usePeerIce,iceScope);
+      if(!iceScope.current())return;
+    }
+    if(epoch!==state.roomEpoch)return;
     state.session = info;
     if (!friend && internet?.account.status !== 'online') settings.name = name;
     if (!friend && info.role === 'host') { settings.address = $('addressInput').value.trim(); settings.port = Number($('portInput').value); }
@@ -407,6 +419,12 @@ async function handleEvent(event) {
   if (event.type === 'roster') {
     const before = state.peers;
     state.peers = event.peers;
+    if(state.session.direct && state.session.role==='host'){
+      const session=state.session,epoch=state.roomEpoch;
+      session.usePeerIce=event.peers.some(peer=>peer.usePeerIce===true);
+      session.iceServers=await internet.peerServices(session.usePeerIce,peerIceScope(session,epoch));
+      if(epoch!==state.roomEpoch || state.session!==session)return;
+    }
     mix.sync();
     if(state.session.internet && state.session.role==='host' && event.peers.length>before.length){ internet.play('joined');closeDialog('internetDialog');internet.hub.joined(); }
     for (const participant of before) {
@@ -421,6 +439,7 @@ async function handleEvent(event) {
     await syncRemoteAudio();
     renderAll();
   } else if(event.type==='network-reconnecting'){
+    state.lastCallRecovery={lost:Date.now(),timedOut:event.timedOut===true};
     cameraPreview.stop();
     if(state.captureKind==='camera'&&(state.sharing||state.captureBusy))await stopCapture();
     if(!state.controlLost){
@@ -436,13 +455,20 @@ async function handleEvent(event) {
     }
     renderStage();renderControls();renderConnection();
   } else if(event.type==='network-rejoined' && state.controlLost){
+    if(state.lastCallRecovery)state.lastCallRecovery.restored=Date.now();
     const info=event.info;
     const elected=info.groupVoice && info.mixRoom!==state.session.mixRoom;
     for(const p of state.peers){
       if(elected||!info.peers.some(next=>next.id===p.id))mixer.removeParticipant(p.id);
     }
-    if(state.session?.direct)Object.assign(info,{direct:true,mixRoom:state.session.mixRoom,hostPerson:state.session.hostPerson,iceServers:state.session.iceServers});
-    if(info.groupVoice)info.iceServers=state.session.iceServers;
+    if(state.session?.direct){
+      const previous=state.session;
+      Object.assign(info,{direct:true,mixRoom:previous.mixRoom,hostPerson:previous.hostPerson,
+        hostDevice:previous.hostDevice,conversation:previous.conversation,usePeerIce:info.usePeerIce??previous.usePeerIce});
+    }
+    const previousSession=state.session,epoch=state.roomEpoch;
+    if(info.direct||info.groupVoice)info.iceServers=await internet.peerServices(info.usePeerIce,peerIceScope(previousSession,epoch));
+    if(epoch!==state.roomEpoch || state.session!==previousSession)return;
     state.controlLost=false;state.session=info;state.peers=info.peers;
     soundMenu.prune(new Set());
     await prepareMedia(info);
@@ -849,7 +875,7 @@ function renderAvailability(){
     session?.role==='host'?active.map(p=>p.id):[session?.hostId];
   const states=needed.map(id=>state.connectionStates.get(id));
   const samples=needed.map(id=>state.stats.get(id)).filter(Boolean);
-  const {stalled,hostOnly,offerStun}=routeProblem(networkHelp?samples:[],settings);
+  const {stalled,hostOnly,offerStun,noRelay}=routeProblem(networkHelp?samples:[],settings);
   const good=states.some(s=>s==='connected'),failed=states.some(s=>['unreachable','disconnected','failed'].includes(s));
   const mine=selected && selected.id===session?.selfId;
   const waitingFrames=selected && !mine && (!screenTrack(selected) || !firstFrameShown);
@@ -859,7 +885,7 @@ function renderAvailability(){
   if(visible){
     $('mediaTitle').textContent=hostOnly?tr('Прямой маршрут не найден'):stalled?tr('Голос и экран пока недоступны'):failed?tr('Медиасвязь прервана'):good?tr('Ждём первый кадр'):tr('Подключаем голос и экран');
     $('mediaHint').textContent=offerStun?tr('Cloudflare может определить ваш внешний IP. Голос и видео через STUN не проходят.'):
-      stalled?(ready?tr('Чат работает. '):'')+(mine?tr('Друг пока не получает ваш экран. '):'')+(hostOnly?tr('У обоих участников найдены только локальные адреса.'):tr('Продолжаем искать маршрут между участниками.')):
+      stalled?(ready?tr('Чат работает. '):'')+(mine?tr('Друг пока не получает ваш экран. '):'')+(noRelay?tr('Прямой медиамаршрут пока не установлен. TURN не настроен, кандидатов ретранслятора нет.'):hostOnly?tr('У обоих участников найдены только локальные адреса.'):tr('Продолжаем искать маршрут между участниками.')):
       failed?(ready?tr('Чат доступен. Можно переписываться, пока восстанавливается связь.'):tr('Проверяем маршрут между участниками.')):
       good?tr('Изображение появится после получения видео.'):tr('Участники уже в комнате. Устанавливаем соединение.');
     el.classList.toggle('waiting',!failed && !stalled);$('routeHelp').hidden=!networkHelp || offerStun || (!failed && !stalled);
@@ -1802,6 +1828,7 @@ async function init() {
     if(state.session?.direct && state.session.role==='host')drawAudience();
     const local=direct.active(),account=internet.account,jabber=account.status!=='signed-out'&&!!account.id;
     const owner=micProfile();
+    if(owner!==state.recoveryOwner){state.lastCallRecovery=null;state.recoveryOwner=owner;}
     if (roomMic.pending && roomMic.pending.owner !== owner) roomMic.pending=null;
     if ((micRequest || mic.outputTrack) && captureOwner !== owner) revokeRoomMic();
     drawMicPreference();
@@ -1834,9 +1861,9 @@ async function init() {
   direct=directPanel({openChat:id=>workspace.openChat(id),showProfile:()=>openSettings('profile'),showFriends:filter=>workspace.showFriends(filter),showRequests:id=>workspace.showRequests(id),setMethod,identityChanged,inviteFriends:()=>workspace.invite(),notifyRequests,contactMenu,disconnect:disconnectRoom,api,$,state,settings,saveSettings,connect:connectRoom,internet:()=>internet,node,showDialog,closeDialog,confirmAction,toast});
   workspace=createWorkspace({$, state, direct, internet, composer, closeStudio, openSettings, confirmAction, action, actionError:errorToast, openGroupVoice, removeRequest:async(c,local)=>{
     try{
+      if(local){await direct.confirmContactChange(c,'cancel-request');return;}
       if(!await confirmAction(tr('Убрать отправленную заявку?'),c.name+' · '+tr('Друг мог уже получить уведомление.'),tr('Убрать из списка')))return;
-      if(local && direct.active() && direct.raw().friends.some(f=>f.id===c.id && f.state==='invited')){await api.direct({op:'forget',id:c.id});await direct.sync();}
-      else if(!local && internet.account.status==='online' && !internet.account.mutual(c.id))await internet.account.remove(c.id);
+      if(internet.account.status==='online' && !internet.account.mutual(c.id))await internet.account.remove(c.id);
     }catch(e){errorToast(e);}
   },copyCard:async()=>{
     if(direct.active()){await api.direct({op:'copy'});toast(tr('Карточка скопирована. Отправьте её другу лично.'));}

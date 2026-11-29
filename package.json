@@ -1,7 +1,7 @@
 {
   "name": "craftcode-link",
   "productName": "CRAFTCODE LINK",
-  "version": "0.7.27",
+  "version": "0.7.28",
   "description": "Desktop voice and screen sharing with local profiles, LAN, HyperDHT, XMPP and WebRTC.",
   "main": "src/entry.cjs",
   "author": "CRAFTCODE",
@@ -16,8 +16,10 @@
     "build:audio": "node scripts/build-audio.cjs"
   },
   "dependencies": {
+    "@hyperswarm/secret-stream": "6.9.2",
     "hyperdht": "6.36.0",
-    "selfsigned": "3.0.1"
+    "selfsigned": "3.0.1",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "electron": "45.2.3",

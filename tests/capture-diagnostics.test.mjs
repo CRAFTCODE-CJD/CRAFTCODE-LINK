@@ -64,10 +64,13 @@ test('reports from both Windows peers with stable SDP and only host candidates s
   const sample={remoteSdp:true,state:'connecting',gatheringState:'complete',routeAge:48000,candidateType:'',
     localTypes:['host'],remoteTypes:['host'],servers:[]};
   const saved={publicStun:false,proxyOnly:false};
-  assert.deepEqual(routeProblem([sample],saved),{stalled:true,hostOnly:true,offerStun:true});
+  assert.deepEqual(routeProblem([sample],saved),{stalled:true,hostOnly:true,offerStun:true,noRelay:true});
   assert.equal(routeProblem([sample],{...saved,proxyOnly:true}).offerStun,false);
   assert.equal(routeProblem([{...sample,servers:['stun']}],saved).offerStun,false);
   assert.equal(routeProblem([{...sample,remoteTypes:['srflx']}],saved).hostOnly,false);
   assert.equal(routeProblem([{...sample,candidateType:'host',state:'connected'}],saved).stalled,false);
   assert.equal(routeProblem([{...sample,routeAge:1000}],saved).offerStun,false);
+  assert.equal(routeProblem([{...sample,servers:['stun','turns']}],saved).noRelay,false);
+  assert.equal(routeProblem([{...sample,remoteTypes:['host','relay']}],saved).noRelay,false,'a remote relay can carry both directions');
+  assert.equal(routeProblem([{...sample,localTypes:['host','srflx'],servers:['stun']}],saved).noRelay,true);
 });

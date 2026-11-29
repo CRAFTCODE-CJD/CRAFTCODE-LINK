@@ -13,10 +13,28 @@ function pair(){
  let a,b;const make=get=>new Duplex({read(){},write(data,enc,cb){get().push(Buffer.from(data));cb();}});
  a=make(()=>b);b=make(()=>a);a.on('error',()=>{});b.on('error',()=>{});a.on('close',()=>b.destroy());b.on('close',()=>a.destroy());return [a,b];
 }
-function link(a,b){
- const [s,t]=pair(),nonce=seed();a.attach(s,'lan',nonce,b.me.id,b.me.device);b.attach(t,'lan',nonce,a.me.id,a.me.device);
+function link(a,b,route='lan'){
+ const [s,t]=pair(),nonce=seed();a.attach(s,route,nonce,b.me.id,b.me.device);b.attach(t,route,nonce,a.me.id,a.me.device);
 }
 async function wait(pred){for(let i=0;i<1000;i++){if(pred())return;await new Promise(r=>setTimeout(r,10));}throw Error('Condition timeout');}
+
+test('withdrawing a delivered request is scoped to its sender, device and request; an accepted friend is preserved',async t=>{
+  const a=service(profile('First')),b=service(profile('Second'));
+  t.after(async()=>{await a.stop();await b.stop();});
+  a.add(b.card());link(a,b);await wait(()=>b.requests.has(a.me.id));
+  const first=b.requests.get(a.me.id).requestId;
+  assert(first);a.cancelRequest(b.me.id);await wait(()=>!b.requests.has(a.me.id));
+  assert(!a.contact(b.me.id));await wait(()=>!a.linksTo(b.me.id).length);
+  a.add(b.card());link(a,b);await wait(()=>b.requests.has(a.me.id));
+  const second=b.requests.get(a.me.id).requestId,l=b.linksTo(a.me.id)[0];
+  assert.notEqual(first,second);
+  b.message(l,{kind:'withdraw-request',requestId:first});
+  assert.equal(b.requests.get(a.me.id).requestId,second);
+  b.answer(a.me.id,true);await wait(()=>a.contact(b.me.id)?.state==='friend');
+  assert.throws(()=>a.cancelRequest(b.me.id),/Запрос уже закрыт/);
+  b.message(l,{kind:'withdraw-request',requestId:second});
+  assert.equal(b.contact(a.me.id).state,'friend');assert.equal(a.contact(b.me.id).state,'friend');
+});
 
 test('one-byte fragments before authentication use bounded copying and still preserve the signed frame',()=>{
   const {ContactLink}=require('../src/direct/links.cjs'),local=profile('Local'),guest=profile('Peer'),card=publicCard(guest),binding=seed();
@@ -351,6 +369,61 @@ test('only a current call accepted on the certified device admits the room conne
  host.forget(guest.me.id);assert.equal(host.grants.size,0);
  const card=JSON.parse(Buffer.from(guest.card().slice(5),'base64url'));card.name='Другое имя';
  assert.throws(()=>parseCard('CCF1:'+Buffer.from(JSON.stringify(card)).toString('base64url')));
+});
+
+test('an admitted caller recovers over another authenticated route while the original tunnel is half-open',async t=>{
+  const {startHost,joinHost}=require('../src/core/session.cjs');
+  const {joinRecoveringGuest}=require('../src/core/reconnect.cjs');
+  const {randomUUID}=require('node:crypto');
+  let room,call,observer;
+  const events=[],observed=[];
+  const host=service(profile('Host'),{roomInfo:()=>room?.getInfo(),hostRoom:async()=>room.getInfo()});
+  const guest=service(profile('Guest'));
+  t.after(async()=>{await call?.close();await observer?.close();await room?.close();await Promise.all([guest.stop(),host.stop()]);});
+  room=await startHost({name:'Host',address:'127.0.0.1',bindAddress:'127.0.0.1',port:0,
+    onGuestJoined:(...args)=>host.joinedPeer(...args),onGuestGoodbye:(...args)=>host.leftByChoice(...args)});
+  host.publishRoom=true;host.setFriend(friend(guest.me,'friend'));guest.setFriend(friend(host.me,'friend'));
+  const invite=room.getInfo().invite;
+  observer=await joinHost({name:'Observer',invite,onEvent:e=>observed.push(e)});
+  link(host,guest);
+  await wait(()=>host.linksTo(guest.me.id).some(l=>l.appearance));
+  host.call(guest.me.id);await wait(()=>guest.pending);const ticket=guest.pending.id;
+  guest.take(ticket);await wait(()=>guest.pending?.joining);
+  call=await joinRecoveringGuest({...guest.joinOptions(ticket),onEvent:e=>events.push(e)});
+  const first=call.getInfo().selfId;
+  assert.equal(room.getInfo().peers.find(p=>p.id===first).usePeerIce,false);
+  // Both in-process routes carry the ordinary authenticated contact protocol.
+  // Disable public discovery and expose a second signed route of the internet type.
+  for(const s of [host,guest]){s.network.startDht=()=>{};s.profile.dht=true;}
+  link(host,guest,'dht');
+  await wait(()=>host.linksTo(guest.me.id).some(l=>l.route==='dht'&&l.appearance));
+  const old=guest.linksTo(host.me.id).find(l=>l.route==='lan');
+  const healthy=guest.linksTo(host.me.id).find(l=>l.route==='dht');
+  const occupied=host.linksTo(guest.me.id).find(l=>l.route==='lan').wire;
+  const firstWireId=occupied.wireId;
+  // Knowing the ticket alone cannot replace a live tunnel on the other route.
+  healthy.send({kind:'open',ticket,id:randomUUID(),replaces:randomUUID(),attempt:1});
+  await new Promise(resolve=>setImmediate(resolve));assert(!occupied.destroyed);
+  // The outgoing half stops passing packets, including the guest's end frame.
+  old.socket._write=(_bytes,_enc,done)=>done();
+  old.wire.destroy();
+  await wait(()=>events.some(e=>e.type==='network-reconnecting'));
+  await wait(()=>events.some(e=>e.type==='network-rejoined'));
+  assert(occupied.destroyed);assert(healthy.wire);
+  assert.equal(events.find(e=>e.type==='network-rejoined').info.usePeerIce,true);
+  assert.equal(call.getInfo().usePeerIce,true);
+  assert.equal(room.getInfo().invite,invite);assert.notEqual(call.getInfo().selfId,first);
+  await wait(()=>room.getInfo().peers.length===3&&!room.getInfo().peers.some(p=>p.id===first));
+  assert.equal(room.getInfo().peers.find(p=>p.id===call.getInfo().selfId).usePeerIce,true);
+  assert(observed.filter(e=>e.type==='roster').every(e=>e.peers.every(p=>!Object.hasOwn(p,'usePeerIce'))));
+  // A delayed attempt cannot take over the newer working transport.
+  const currentWire=healthy.wire;
+  healthy.send({kind:'open',ticket,id:randomUUID(),replaces:firstWireId,attempt:1});
+  call.sendChat('Still in the room');
+  await wait(()=>observed.some(e=>e.type==='chat'&&e.text==='Still in the room'));
+  assert.equal(healthy.wire,currentWire);
+  assert(!host.pending&&!guest.pending&&!guest.out);assert(!observed.some(e=>e.type==='closed'));
+  await call.close();await wait(()=>!host.grants.has(guest.me.device));
 });
 
 test('a restarted guest can rejoin the same live LINK room; only its admitted device gets access',async t=>{

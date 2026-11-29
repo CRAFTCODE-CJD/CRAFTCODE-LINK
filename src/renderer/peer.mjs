@@ -123,7 +123,7 @@ export class RoomMedia {
     this.onState = onState;
     this.onError = onError;
     this.onStats = onStats;
-    this.peerFactory = peerFactory || (() => new RTCPeerConnection({ iceServers: session.internet || session.direct || session.groupVoice ? session.iceServers || [] : [], iceTransportPolicy:session.internet && session.relayOnly ? 'relay' : 'all', bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' }));
+    this.peerFactory = peerFactory || (iceServers => new RTCPeerConnection({ iceServers, iceTransportPolicy:session.internet && session.relayOnly ? 'relay' : 'all', bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' }));
     this.endpoints = new Map();
     this.peers = [];
     this.tracks = new Map();
@@ -307,7 +307,7 @@ export class RoomMedia {
         }
         for (const peer of peers) {
           if (peer.id !== this.session.selfId && !this.endpoints.has(peer.id)) {
-            const ep = this.createEndpoint(peer.id, peer.slot);
+            const ep = this.createEndpoint(peer.id, peer.slot, this.session.direct ? peer.usePeerIce===true : this.session.usePeerIce);
             const slots=this.session.internet && peer.mediaSlots===3 ? this.slots : MAX_PARTICIPANTS;
             for (let slot = 0; slot < slots; slot++) {
               for (const role of ROLES) {
@@ -338,9 +338,10 @@ export class RoomMedia {
     return this.rosterQueue;
   }
 
-  createEndpoint(id, remoteSlot) {
-    const pc = this.peerFactory();
-    const ep = { id, remoteSlot, pc, quality:new LinkQuality(), audioHistory:new Map(), createdAt:Date.now(), iceErrors:new Set(), queue: Promise.resolve(), encodingQueue: Promise.resolve(), candidates: [], candidateSet: new Set(), restartCount: 0, lastRestart: 0, recovery: false, videoHistory: new Map(), disconnectedTimer: null, connectionTimer: null };
+  createEndpoint(id, remoteSlot, usePeerIce = this.session.usePeerIce) {
+    const useIceServers = this.session.internet || (this.session.direct || this.session.groupVoice) && usePeerIce;
+    const pc = this.peerFactory(useIceServers ? this.session.iceServers || [] : []);
+    const ep = { id, remoteSlot, pc, useIceServers, quality:new LinkQuality(), audioHistory:new Map(), createdAt:Date.now(), iceErrors:new Set(), queue: Promise.resolve(), encodingQueue: Promise.resolve(), candidates: [], candidateSet: new Set(), restartCount: 0, lastRestart: 0, recovery: false, videoHistory: new Map(), disconnectedTimer: null, connectionTimer: null };
     this.endpoints.set(id, ep);
     if(this.isHost && (this.session.internet||this.files))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
@@ -407,8 +408,8 @@ export class RoomMedia {
     ep.connectionTimer = setTimeout(() => {
       if (!this.closed && pc.connectionState !== 'connected') {
         this.onState({ peerId: id, state: 'unreachable' });
-        if(this.session.internet)this.scheduleRestart(ep,200);
-        if(!this.session.internet)this.onError(tr('Управление комнатой работает, но медиа не соединяется. Проверьте UDP 45832–45863, брандмауэр и переадресацию портов у создателя.'));
+        if(this.session.internet || this.session.direct || this.session.groupVoice)this.scheduleRestart(ep,200);
+        else this.onError(tr('Управление комнатой работает, но медиа не соединяется. Проверьте UDP 45832–45863, брандмауэр и переадресацию портов у создателя.'));
       }
     }, 25_000);
     return ep;
@@ -575,7 +576,7 @@ export class RoomMedia {
   }
 
   async updateIce(ep) {
-    if(!this.refreshIce)return;
+    if(!this.refreshIce || !ep.useIceServers)return;
     // One provider query shared by all peers during a network transition.
     if(!this.iceQuery || Date.now()-this.iceQuery.time>10000){
       this.iceQuery={time:Date.now(),services:Promise.resolve().then(this.refreshIce).catch(()=>[])};
@@ -595,7 +596,7 @@ export class RoomMedia {
 
   checkRoute(ep){
     if(this.closed || this.endpoints.get(ep.id)!==ep)return;
-    if(ep.pc.connectionState!=='connected' || ep.pc.signalingState!=='stable' || ep.recovery || !this.session.internet){
+    if(ep.pc.connectionState!=='connected' || ep.pc.signalingState!=='stable' || ep.recovery){
       this.routeChanged(ep);return;
     }
     if(ep.probeTimer)return;

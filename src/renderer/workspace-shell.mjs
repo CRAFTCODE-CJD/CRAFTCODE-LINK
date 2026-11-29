@@ -11,7 +11,7 @@ const text = (tag, value, cls) => {
   return el;
 };
 
-export function workspaceShell({$,shell,openGroup,openPerson,refresh}) {
+export function workspaceShell({$,shell,openGroup,openPerson,bindContactContext,refresh}) {
   const mobile=matchMedia('(max-width:880px)');
   let pane, lastGroups, lastFriends, drawer, drawerButton;
   const mic=$('micBtn'),deafen=$('deafenBtn'),dock=$('callControls');
@@ -89,7 +89,7 @@ export function workspaceShell({$,shell,openGroup,openPerson,refresh}) {
     list.replaceChildren(...nodes);
     if(previous)(nodes.find(n=>n.dataset.spaceGroup===previous)||$('navFriends')).focus({preventScroll:true});
   }
-  function friends(people,identity){
+  function friends(people,identity,local){
     const query=$('friendContextSearch').value.trim();
     const items=selectContacts(people.filter(c=>c.state==='friend'),{query});
     const key=JSON.stringify([identity,query,items.map(c=>[c.id,c.name,c.online,c.status,c.inCall,c.avatarRev,c.chat?.unread])]);
@@ -105,6 +105,7 @@ export function workspaceShell({$,shell,openGroup,openPerson,refresh}) {
       row.append(avatar,copy);row.title=c.name+' · '+contactStatusLabel(c);
       if(c.chat?.unread)row.append(text('span',c.chat.unread>99?'99+':String(c.chat.unread),'dm-unread'));
       row.onclick=()=>{closeDrawer();openPerson(c.id);};
+      if(local)bindContactContext(row,c);
       return row;
     });
     $('quickPeople').replaceChildren(...rows);
@@ -135,7 +136,7 @@ export function workspaceShell({$,shell,openGroup,openPerson,refresh}) {
     const caption=tr(groupView?'Каналы':view==='chats'?'Чаты':'Друзья');
     $('contextToggle').title=caption;$('contextToggle').setAttribute('aria-label',caption);
     spaces(items,groupView?group:null,local);
-    if(view!=='chats')friends(contacts,identity);
+    if(view!=='chats')friends(contacts,identity,local);
     if(view==='friends')$('homeDirectory').setAttribute('aria-current','page');else $('homeDirectory').removeAttribute('aria-current');
     $('friendContextTitle').textContent=tr(local?'Личные сообщения':'Друзья');
     $('navFriends').toggleAttribute('data-home-active',!groupView);

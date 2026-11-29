@@ -13,6 +13,7 @@ test('UDP challenge uses both real local sockets, identity, timeout, and release
   t.after(()=>{A.close();B.close();});A.open(left);B.open(right);
   await until(()=>A.result.state==='idle'&&B.result.state==='idle');
   A.test(right);await until(()=>A.result.state==='ok');assert.equal(A.result.device,'B');
+  assert.equal(A.result.received,5);assert.equal(A.result.sent,5);assert.equal(A.result.lossPct,0);
   B.close();A.test(right);await until(()=>A.result.state==='timeout');
   B.open(right);await until(()=>B.result.state==='idle');B.test(left);await until(()=>B.result.state==='ok');
 });

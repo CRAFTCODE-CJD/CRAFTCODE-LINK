@@ -88,6 +88,9 @@ module.exports=async({a,b,open,create})=>{
   await request.locator('.invite-avatar').waitFor();
   assert(await request.locator('.invite-avatar').evaluate(el=>el===document.activeElement));
   await action(request,'Принять').click();await roster(2);await count(guest,2);
+  await host.locator('#gameRoster button.roster-person').click();
+  await action(host.locator('#contactChoices'),'Удалить из друзей').waitFor();
+  await host.click('#closeContactActions');
   await guest.click('#gameLeave');await guest.locator('#gameLobby').waitFor();await count(c.page,2);
   await host.setViewportSize({width:1440,height:900});
   await guest.setViewportSize({width:800,height:620});

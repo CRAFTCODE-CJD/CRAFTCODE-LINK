@@ -1,0 +1,103 @@
+name: craftcode-link-relay
+
+# Operator state and private keys live outside the checkout. See configure.py.
+# Docker Compose v2, Linux VPS; no privileged containers or host networking.
+services:
+  edge:
+    image: ${HAPROXY_IMAGE:?Set HAPROXY_IMAGE in the generated operator env file}
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    ports: ['443:8443/tcp']
+    volumes:
+      - ${LINK_RELAY_STATE:?Missing external state directory}/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on: [relay, turn]
+    pids_limit: 128
+    mem_limit: 128m
+    cpus: 1
+    logging:
+      driver: local
+      options: {max-size: '5m', max-file: '2'}
+
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:?Set NODE_IMAGE in the generated operator env file}
+    user: '10001:10001'
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    environment:
+      LINK_RELAY_HOST: 0.0.0.0
+      LINK_RELAY_PORT: '8443'
+      LINK_RELAY_AUDIENCE: wss://${RELAY_DOMAIN:?Missing relay domain}/v1/control
+      LINK_RELAY_CERT: /run/link/certs/fullchain.pem
+      LINK_RELAY_KEY: /run/link/certs/privkey.pem
+      TURN_SHARED_SECRET_FILE: /run/link/turn.secret
+      TURN_URLS: '["turn:${TURN_DOMAIN:?Missing TURN domain}:3478?transport=udp","turns:${TURN_DOMAIN}:443?transport=tcp"]'
+      # HAProxy owns real-IP limiting. All Node peers otherwise share its IP.
+      LINK_RELAY_LIMITS: '{"maxClients":100,"maxConnectionsPerIp":512,"maxChannels":200,"maxChannelsPerDevice":24,"maxPendingPerDevice":8,"byteRate":2097152,"byteBurst":4194304,"queuedBytes":524288,"ipUpgradeBurst":256,"ipUpgradeRate":32}'
+    volumes:
+      - ${LINK_RELAY_STATE}/certs:/run/link/certs:ro
+      - ${LINK_RELAY_STATE}/turn.secret:/run/link/turn.secret:ro
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 2
+    healthcheck:
+      test: ['CMD', 'node', '-e', 'const u=new URL(process.env.LINK_RELAY_AUDIENCE); const r=require("https").get({hostname:"127.0.0.1",port:8443,servername:u.hostname,path:"/healthz",timeout:3000},s=>{s.resume();process.exitCode=s.statusCode===200?0:1});r.on("error",()=>process.exitCode=1);r.on("timeout",()=>r.destroy());']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: local
+      options: {max-size: '5m', max-file: '2'}
+
+  turn:
+    image: ${COTURN_IMAGE:?Set COTURN_IMAGE in the generated operator env file}
+    user: '10001:10001'
+    # Bypass optional external-IP discovery scripts; configure.py fixes it.
+    entrypoint: ['/usr/bin/turnserver']
+    command: ['-c', '/run/link/turnserver.conf']
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    ports:
+      - '3478:3478/udp'
+      - '49160-49359:49160-49359/udp'
+    volumes:
+      - ${LINK_RELAY_STATE}/turnserver.conf:/run/link/turnserver.conf:ro
+      - ${LINK_RELAY_STATE}/certs:/run/link/certs:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,uid=10001,gid=10001
+      - /var/lib/coturn:rw,noexec,nosuid,size=8m,uid=10001,gid=10001
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 2
+    logging:
+      driver: local
+      options: {max-size: '5m', max-file: '2'}
+
+  certbot:
+    image: ${CERTBOT_IMAGE:?Set CERTBOT_IMAGE in the generated operator env file}
+    profiles: [certificates]
+    ports: ['80:80/tcp']
+    volumes:
+      - ${LINK_RELAY_STATE}/acme:/etc/letsencrypt
+      - ${LINK_RELAY_STATE}/acme-work:/var/lib/letsencrypt
+      - ${LINK_RELAY_STATE}/acme-logs:/var/log/letsencrypt
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 256m
+    logging:
+      driver: local
+      options: {max-size: '5m', max-file: '2'}

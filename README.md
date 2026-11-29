@@ -118,6 +118,8 @@ Windows x64 desktop calls, chat and screen sharing for friends. Use a local LINK
 
 On the same LAN, you can choose **Local network or Radmin VPN** under **Other connection methods** at first launch. Enter your name and select the same network on both computers. Internet discovery stays off for new profiles created this way.
 
+Version 0.7.28 retries discovery after a network change and attempts to restore interrupted calls. If a direct connection fails, keep the existing friendship and choose Retry connection in Friends when needed. The source includes an optional WSS/TURN fallback service, but this release has no public relay endpoint configured. See the [deployment guide](docs/RELAY_DEPLOYMENT_EN.md) for operating a server.
+
 Internet discovery uses the public HyperDHT network. Direct media depends on the peers' network paths. LAN, manual IP and Jabber options are available under the alternative connection methods. Relay-only calls require a reachable compatible TURN service. No service is installed on Windows. Closing the window keeps LINK in the system tray. Right-click its icon to quit.
 
 Go to **Friends** or **Requests** during a call and choose **Return to call** to reopen the room. **Cinema mode** hides the sidebars while keeping the call controls available. Press Esc or **Show sidebars** to restore them.

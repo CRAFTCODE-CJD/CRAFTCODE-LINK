@@ -40,7 +40,8 @@ function cleanSnapshot(p){
   for(const f of p.friends){
     if(!hex32(f.id)||seen.has(f.id)||!nameOf(f.name)||!Array.isArray(f.devices)||f.devices.length>16||!f.devices.every(hex32)||!['friend','invited','requested'].includes(f.state))throw Error(tr('Повреждённая адресная книга.'));
     seen.add(f.id);friends.push({id:f.id,name:nameOf(f.name),devices:[...new Set(f.devices)],state:f.state,favorite:f.favorite===true,added:Number.isSafeInteger(f.added)?f.added:0,lastCall:Number.isSafeInteger(f.lastCall)?f.lastCall:0,
-      ...(typeof f.chatKey==='string' && /^[a-f0-9-]{36}$/.test(f.chatKey)?{chatKey:f.chatKey}:{})});
+      ...(typeof f.chatKey==='string' && /^[a-f0-9-]{36}$/.test(f.chatKey)?{chatKey:f.chatKey}:{}),
+      ...(f.state==='invited'&&typeof f.requestId==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(f.requestId)?{requestId:f.requestId}:{})});
   }
   const blocked=(p.blocked??[]),requests=(p.requests??[]);
   if(!Array.isArray(blocked)||blocked.length>256||!blocked.every(c=>hex32(c?.id)&&nameOf(c.name))||

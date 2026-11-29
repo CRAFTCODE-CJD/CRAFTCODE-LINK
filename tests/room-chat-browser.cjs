@@ -228,6 +228,10 @@ async function run(){
       await require('./game-launcher-flow.cjs')(host,tr);
       assert.deepEqual(errors,[]);return;
     }
+    if(process.env.LINK_QA_GAME_PATH==='1'){
+      await require('./game-path-flow.cjs')(host,tr);
+      assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_ROOM_CONTACTS==='1'){
       await require('./room-contact-flow.cjs')(host,guest,friendKeys,language);
       assert.deepEqual(errors,[]);return;

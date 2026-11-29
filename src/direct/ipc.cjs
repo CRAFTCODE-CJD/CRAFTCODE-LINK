@@ -62,7 +62,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
           info=await openRoom('host',{...options,port:0});
         }
         if(!stillWanted()){if(room()?.invite===info.invite)await closeRoom();return null;}
-        directRoom=true;service.publishRoom=true;service.announceRooms();emit({type:'direct-host',info:{...info,direct:true,mixRoom:service.mixRoom(),conversation,usePeerIce:route==='dht'}});return info;
+        directRoom=true;service.publishRoom=true;service.announceRooms();emit({type:'direct-host',info:{...info,direct:true,mixRoom:service.mixRoom(),conversation,usePeerIce:route!=='lan'}});return info;
       }});
     service.groups.files=new (require('../groups/files.cjs').GroupFiles)(service.groups,{
       ...service.chats.files.io,directory:app.getPath('userData')
@@ -139,8 +139,18 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     if(switching||paused&&!['state'].includes(op))throw Error(tr('Сначала войдите в профиль LINK.'));
     if(strict && (['take','join','call','request-room','host'].includes(op)||op==='settings'&&(raw.dht===true||raw.lan)))throw Error(tr('Строгий режим разрешает звонки через настроенный TURN в разделе Jabber.'));
     if(op==='state')return s.snapshot();
+    if(op==='relay-ice'){
+      const token=roomToken(),owner=s.me?.id;
+      const permitted=()=>!switching&&!paused&&!strict&&s.profile?.dht&&owner&&raw.owner===owner&&s.me?.id===owner&&
+        token&&roomToken()===token&&room()&&(directRoom||room().groupVoice);
+      if(!permitted())return [];
+      const servers=await s.relay.iceServers();
+      return permitted()?servers:[];
+    }
     if(op==='create'){s.create(raw.name);return s.snapshot();}
     if(!s.profile && op!=='import')throw Error(tr('Создайте профиль или перенесите его с другого ПК.'));
+    if(raw.owner!==undefined && ['add','forget','block','answer','cancel-request','unblock'].includes(op) && raw.owner!==s.me?.id)
+      throw Error(tr('Профиль изменился.'));
     if(typeof op==='string' && op.startsWith('chat-')){
       const win=window();return chatCommand(s,raw,op!=='chat-read'||!!(win?.isVisible()&&win.isFocused()&&!win.isMinimized()));
     }
@@ -282,7 +292,12 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     else if(op==='room-add')return s.roomPeople.add(raw);
     else if(op==='answer')s.answer(raw.id,raw.yes===true);
     else if(op==='favorite'){const f=s.contact(raw.id);if(f)s.setFriend({...f,favorite:!f.favorite});}
-    else if(op==='forget'||op==='block')s.forget(raw.id,op==='block');
+    else if(op==='cancel-request')s.cancelRequest(raw.id);
+    else if(op==='forget'||op==='block'){
+      if(raw.expectedState!==undefined && (s.contact(raw.id)?.state || (s.requests.has(raw.id)?'incoming':null))!==raw.expectedState)
+        throw Error(tr('Состояние контакта изменилось.'));
+      s.forget(raw.id,op==='block');
+    }
     else if(op==='unblock')s.unblock(raw.id);
     else if(op==='host'){
       if(busy()||s.pending||s.out)throw Error(tr('Завершите текущий вызов.'));
@@ -308,7 +323,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       catch(error){await guest?.close();throw error;}
       directRoom=true;
       s.guestAppearance={room:require('./avatars.cjs').roomTag(opts.invite),device:opts.hostDevice,person:opts.hostPerson};s.announceRooms();s.update();
-      return {...info,direct:true,mixRoom:s.mixRoom(),hostDevice:opts.hostDevice,hostPerson:opts.hostPerson,usePeerIce:opts.usePeerIce};
+      return {...info,direct:true,mixRoom:s.mixRoom(),hostDevice:opts.hostDevice,hostPerson:opts.hostPerson};
     }else throw Error(tr('Неизвестная команда.'));
     return s.snapshot();
   });

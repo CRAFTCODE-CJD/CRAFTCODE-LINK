@@ -97,19 +97,25 @@ async function startHost(options = {}) {
   let closePromise;
   let listening = false;
 
-  const peers = () => [hostPeer, ...[...guests.values()].map((guest) => guest.peer)].sort((a, b) => a.slot - b.slot);
+  const peers = (local = false) => [hostPeer, ...[...guests.values()].map(guest =>
+    local && typeof guest.usePeerIce === 'boolean' ? {...guest.peer,usePeerIce:guest.usePeerIce} : guest.peer
+  )].sort((a, b) => a.slot - b.slot);
   function ensureOpen() {
     if (closed) throw new RoomError('ROOM_CLOSED', tr('Встреча уже завершена.'));
   }
   function info(role = 'host', selfId = 'host') {
     return clone({ role, selfId, hostId: 'host', ...(role === 'host' ? { invite: invitation } : {}),
-      address, publicAddress, port, udpMin, udpMax, peers: peers() });
+      address, publicAddress, port, udpMin, udpMax, peers: peers(role === 'host') });
   }
   function broadcast(message, local = true) {
     for (const guest of guests.values()) guest.wire.send(message);
     if (local) deliver(message);
   }
-  function roster() { if (!closed) broadcast({ type: 'roster', peers: peers() }); }
+  function roster() {
+    if (closed) return;
+    broadcast({ type: 'roster', peers: peers() }, false);
+    deliver({ type: 'roster', peers: peers(true) });
+  }
   function chat(peer, text) {
     const event = { type: 'chat', id: randomUUID(), from: peer.id, name: peer.name,
       text: validateChat(text), time: Date.now() };
@@ -157,7 +163,7 @@ async function startHost(options = {}) {
           guest = { peer: createPeer(randomBytes(12).toString('base64url'), peerName, slot), wire, socket,
             lastInbound: performance.now(), reject };
           guests.set(guest.peer.id, guest);
-          options.onGuestJoined?.(socket.remotePort,invitation,guest.peer.id,socket.remoteAddress);
+          guest.usePeerIce=options.onGuestJoined?.(socket.remotePort,invitation,guest.peer.id,socket.remoteAddress);
           clearTimeout(authTimer);
           wire.send({ type: 'welcome', v: 1, session: info('guest', guest.peer.id) });
           roster();
@@ -326,9 +332,10 @@ async function joinHost(options = {}) {
   let closePromise;
 
   const joinResult = new Promise((resolve, reject) => { resolveJoin = resolve; rejectJoin = reject; });
+  const transport = options.transportFactory?.();
   const socket = tls.connect({
     signal: options.signal,
-    ...(options.transportFactory ? {socket:options.transportFactory()} : {}),
+    ...(transport ? {socket:transport} : {}),
     host: publicAddress,
     localAddress: options.bindAddress,
     port: invitation.port,
@@ -410,6 +417,7 @@ async function joinHost(options = {}) {
               data.port !== invitation.port || data.udpMin !== invitation.udpMin || data.udpMax !== invitation.udpMax) throw protocolError();
           info = { role: 'guest', selfId: data.selfId, hostId: 'host', address: invitation.address,
             publicAddress, port: invitation.port, udpMin: invitation.udpMin, udpMax: invitation.udpMax, peers: roomPeers };
+          if(transport)info.usePeerIce=transport.usePeerIce===true;
           initialized = true;
           clearTimeout(connectTimer);
           heartbeat = setInterval(() => {
@@ -468,7 +476,7 @@ async function joinHost(options = {}) {
     clearTimeout(connectTimer);
     clearInterval(heartbeat);
     if (!initialized) rejectJoin(pendingError || new RoomError('CONNECTION_CLOSED', reason));
-    else deliver({ type: 'closed', reason, retryable:!intentional && (!pendingError || ['EPIPE','ETIMEDOUT','ECONNRESET','EHOSTUNREACH','ENETUNREACH','ENETDOWN','IDLE_TIMEOUT'].includes(pendingError.code)) });
+    else deliver({ type: 'closed', reason, code:pendingError?.code, retryable:!intentional && (!pendingError || ['EPIPE','ETIMEDOUT','ECONNRESET','EHOSTUNREACH','ENETUNREACH','ENETDOWN','IDLE_TIMEOUT'].includes(pendingError.code)) });
   });
   return joinResult;
 }

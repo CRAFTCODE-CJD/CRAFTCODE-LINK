@@ -43,6 +43,9 @@ module.exports=async({a,b})=>{
     await client.page.click('#helpHome');
   }
   await checkDiscoveryHelp(a,'«Обновить связь» на обоих ПК');
+  await a.page.fill('#helpSearch','отменить заявку');
+  assert(await a.page.locator('[data-help-topic=contacts]').isVisible());
+  assert.match(await a.page.locator('[data-help-topic=contacts]').innerText(),/Shift\+F10/);
   await a.page.fill('#helpSearch','частоту кадров источника');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   assert((await a.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));
@@ -89,7 +92,8 @@ module.exports=async({a,b})=>{
     let running=true,index=0,posterFrame,screen=client;
     await capture(client,path.join(dir,'00000.png'));await pause(350);
     const loop=(async()=>{while(running){const started=Date.now();await capture(screen,path.join(dir,String(index++).padStart(5,'0')+'.png'));await pause(Math.max(0,250-(Date.now()-started)));}})();
-    try{await actions(()=>{posterFrame=index;},other=>{screen=other;console.log('Camera cut',name,index/4);});}finally{running=false;await loop;}
+    // Pick a settled frame after the menu/dialog arrival animation.
+    try{await actions(()=>{posterFrame=index+2;},other=>{screen=other;console.log('Camera cut',name,index/4);});}finally{running=false;await loop;}
     const asset=path.resolve('src/renderer/assets/tutorials');await fs.mkdir(asset,{recursive:true});
     const ffmpeg=process.env.LINK_FFMPEG||'ffmpeg';
     const converted=spawnSync(ffmpeg,['-hide_banner','-loglevel','error','-y','-framerate','4','-i',path.join(dir,'%05d.png'),'-frames:v',String(index),'-vf','scale=1280:-2:flags=lanczos','-c:v','libx264','-preset','medium','-crf','23','-pix_fmt','yuv420p','-movflags','+faststart',path.join(asset,name+'.mp4')],{encoding:'utf8',windowsHide:true});
@@ -186,6 +190,9 @@ module.exports=async({a,b})=>{
   assert(!/[А-Яа-я]/u.test(await b.page.locator('#helpArticles').innerText()));
   await b.page.click('#helpTutorial');await screenshot(b,'guide-en');await b.page.click('#guideSkip');
   await checkDiscoveryHelp(b,'Retry connection on both PCs');
+  await b.page.fill('#helpSearch','cancel request');
+  assert(await b.page.locator('[data-help-topic=contacts]').isVisible());
+  assert.match(await b.page.locator('[data-help-topic=contacts]').innerText(),/outgoing queue/);
   await b.page.fill('#helpSearch','source and outgoing frame rates');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   assert((await b.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));
