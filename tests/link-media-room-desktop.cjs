@@ -86,6 +86,7 @@ module.exports=async({a,b,open,create})=>{
     assert.equal(await b.app.evaluate(()=>globalThis.qaMediaBridges.length),0,'direct guest must not silently use the fallback');
     for(const client of [a,c])assert(await client.app.evaluate(()=>globalThis.qaMediaBridges.some(bridge=>!bridge.stats().closed)));
     await c.page.click('#networkHelpBtn');await c.page.click('#helpConnectivity');await c.page.click('#technicalReport summary');
+    await c.page.waitForFunction(()=>document.querySelector('#mediaDiagnostics')?.textContent.includes('Маршрут LINK'),null,{timeout:10000});
     const report=await c.page.locator('#mediaDiagnostics').innerText();
     assert.match(report,/Маршрут LINK/);
     assert(!/198\.18\.0\.[12]|127\.0\.0\.1|credential|password|turn:/i.test(report),'technical report must not expose bridge addresses or credentials');
