@@ -1924,5 +1924,16 @@
   "Время подключения к одному из контактов истекло. LINK повторит попытку; это ещё не означает, что друг вышел из приложения.": "A connection attempt to a contact timed out. LINK will retry; this does not necessarily mean your friend closed the app.",
   "Прямой медиамаршрут пока не установлен. TURN не настроен, кандидатов ретранслятора нет.": "A direct media route has not been established. TURN is not configured and no relay candidates are available.",
   "Резервная связь доступна. LINK использует её, если прямое соединение не удаётся.": "Fallback is available. LINK uses it when a direct connection cannot be established.",
-  "Подключаем резервную связь. Прямые соединения продолжают работать.": "Connecting to fallback. Direct connections remain available."
+  "Подключаем резервную связь. Прямые соединения продолжают работать.": "Connecting to fallback. Direct connections remain available.",
+  "Прямой маршрут недоступен. Подключаем резервный канал LINK…": "The direct route is unavailable. Connecting through the LINK fallback channel…",
+  "Резервный канал LINK": "LINK fallback channel",
+  "подготовка": "preparing",
+  "маршрут подготовлен": "route ready",
+  "используется": "in use",
+  "недоступен": "unavailable",
+  "попыток": "attempts",
+  "Сбои ICE": "ICE failures",
+  "истечения времени ожидания": "connection timeouts",
+  "Резервное подключение": "Fallback connection",
+  "LINK проверяет резервный медиаканал через установленное соединение профилей. Выбранный маршрут показан в отчёте ниже.": "LINK checks the fallback media channel over the existing profile connection. The selected route is shown in the report below."
 }

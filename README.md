@@ -118,7 +118,7 @@ Windows x64 desktop calls, chat and screen sharing for friends. Use a local LINK
 
 On the same LAN, you can choose **Local network or Radmin VPN** under **Other connection methods** at first launch. Enter your name and select the same network on both computers. Internet discovery stays off for new profiles created this way.
 
-Version 0.7.28 retries discovery after a network change and attempts to restore interrupted calls. If a direct connection fails, keep the existing friendship and choose Retry connection in Friends when needed. The source includes an optional WSS/TURN fallback service, but this release has no public relay endpoint configured. See the [deployment guide](docs/RELAY_DEPLOYMENT_EN.md) for operating a server.
+Version 0.7.29 can recover voice and video through an already established authenticated LINK connection when direct WebRTC media fails. Both Windows peers must support the local fallback; no game adapter or public relay is required. Open **Connection problems and diagnostics → Fallback connection** to retry manually. Healthy direct media connections remain unchanged. If profile discovery itself fails, keep the existing friendship and choose Retry connection in Friends. The source also includes an optional WSS/TURN fallback service, but no public relay endpoint is configured in this release. See the [deployment guide](docs/RELAY_DEPLOYMENT_EN.md) for operating a server.
 
 Internet discovery uses the public HyperDHT network. Direct media depends on the peers' network paths. LAN, manual IP and Jabber options are available under the alternative connection methods. Relay-only calls require a reachable compatible TURN service. No service is installed on Windows. Closing the window keeps LINK in the system tray. Right-click its icon to quit.
 
@@ -135,6 +135,8 @@ After a network path change, the sender tests higher limits gradually. Open **? 
 ## Development and verification
 
 From SOURCE, use Node.js 22.12+ and run `npm ci`, `npm run check` and `npm test`. Desktop integration tests use Playwright and Electron. See QA_REPORT.md for measurements and platform limitations, SECURITY.md for the trust model, and WORK_HANDOFF_RU.md for the build procedure. The Windows installer and its maintenance wizard use Russian.
+
+The optional local media fallback helper also requires Go 1.25+. From `native/peer-turn`, run `go mod download` and `go mod verify`, then return to the repository root and run `npm run build:peer-turn` (or `node scripts/build-peer-turn.cjs`). This creates the ignored development `bin/link-peer-turn.exe` and its dependency notices. Windows packaging builds the same helper with network access disabled and includes its notices. It does not install a network adapter or a public relay service.
 
 ## Voice levels
 

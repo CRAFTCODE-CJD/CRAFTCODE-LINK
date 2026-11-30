@@ -35,11 +35,16 @@ module.exports=async({a,b})=>{
     await client.page.fill('#helpSearch','VPN');
     const article=client.page.locator('[data-help-topic=discovery]');
     assert(await article.isVisible());
-    assert((await article.innerText()).includes(expected));
+    const articleText=await article.innerText();
+    assert(articleText.includes(expected));
+    assert(articleText.includes('28'));
+    assert(articleText.includes(expected.includes('ПК')?'Резервное подключение':'Fallback connection'));
     await client.page.click('#helpConnectivity');
     const diagnostics=client.page.locator('#connectionFriendHelp');
     await diagnostics.locator('summary').click();
-    assert((await diagnostics.innerText()).includes(expected));
+    const diagnosis=await diagnostics.innerText();
+    assert(diagnosis.includes(expected));
+    assert(diagnosis.includes(expected.includes('ПК')?'обычные комнаты LINK':'ordinary LINK rooms'));
     await client.page.click('#helpHome');
   }
   await checkDiscoveryHelp(a,'«Обновить связь» на обоих ПК');

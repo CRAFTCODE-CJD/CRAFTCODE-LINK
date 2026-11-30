@@ -170,14 +170,14 @@ async function closeRoom(preserveSwitch) {
       mainWindow.webContents.setWebRTCUDPPortRange({min:UDP_MIN,max:UDP_MAX});
     }
   }
-  direct?.clear(preserveSwitch);
+  const mediaClosing=direct?.clear(preserveSwitch);
   roomGeneration += 1;
   clearCapture();
   lastSources.clear();
   const room = currentRoom;
   currentRoom = null;
   direct?.presence();
-  await Promise.all([shelfClosing,room?.close()]);
+  await Promise.all([shelfClosing,room?.close(),mediaClosing]);
 }
 
 function roomRequired() {
@@ -206,7 +206,7 @@ async function openRoom(kind, options, adoptGuest) {
         currentRoom = null;
         clearShelf()?.catch(()=>{});clearCapture();
       }
-      if(['roster','closed'].includes(event.type))direct?.presence();
+      if(['roster','closed','network-reconnecting','network-rejoined'].includes(event.type))direct?.presence();
       sendEvent(event);
     };
     const room = kind === 'host'
@@ -226,7 +226,7 @@ async function openRoom(kind, options, adoptGuest) {
       eventDeliveryReady = true;
       for (const event of queuedEvents) {
         if (event.type === 'closed') {currentRoom = null;clearShelf()?.catch(()=>{});clearCapture();}
-        if(['roster','closed'].includes(event.type))direct?.presence();
+        if(['roster','closed','network-reconnecting','network-rejoined'].includes(event.type))direct?.presence();
         sendEvent(event);
       }
       queuedEvents.length = 0;

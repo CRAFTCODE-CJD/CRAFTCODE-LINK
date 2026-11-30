@@ -79,7 +79,7 @@ func waitForCompanions(dir string) error {
 	deadline := time.Now().Add(25 * time.Second)
 	for {
 		running := false
-		for _, name := range []string{"link-game.exe", "link-audio.exe"} {
+		for _, name := range []string{"link-game.exe", "link-audio.exe", "link-peer-turn.exe"} {
 			target := filepath.Join(dir, "resources", "app", "bin", name)
 			if _, err := os.Stat(target); os.IsNotExist(err) {
 				continue

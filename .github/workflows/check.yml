@@ -65,6 +65,13 @@ jobs:
           cache: false
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
+      - name: Fetch and verify locked local media relay dependencies
+        working-directory: native/peer-turn
+        run: |
+          go mod download
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch locked TURN dependencies.' }
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { throw 'TURN dependency verification failed.' }
       - name: Check JavaScript syntax
         run: npm run check
       - name: Test application contracts
@@ -73,7 +80,7 @@ jobs:
         run: python tests/payload-privacy.py
       - name: Test native Windows helpers
         run: |
-          foreach ($module in @('native/loopback', 'native/game-lan', 'installer/care')) {
+          foreach ($module in @('native/loopback', 'native/game-lan', 'native/peer-turn', 'installer/care')) {
             Push-Location -LiteralPath $module
             try {
               go test ./...
@@ -102,11 +109,11 @@ jobs:
           ASSET_SHA256: ${{ inputs.setup_sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          $baseline = 'CRAFTCODE-LINK-0.7.27-Setup-x64.exe'
+          $baseline = 'CRAFTCODE-LINK-0.7.28-Setup-x64.exe'
           $previous = Join-Path $env:RUNNER_TEMP $baseline
-          $url = "https://github.com/CRAFTCODE-CJD/CRAFTCODE-LINK/releases/download/v0.7.27/$baseline"
+          $url = "https://github.com/CRAFTCODE-CJD/CRAFTCODE-LINK/releases/download/v0.7.28/$baseline"
           curl.exe --fail --location --silent --show-error --retry 3 $url --output $previous
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $previous).Hash -ne 'a8236c7106744a60e8fdffcbb5780ce7258bc5344002d8275a1833cef5d697e6') {
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $previous).Hash -ne '360fd4e85df83862ba2d0577f93019022dd0f99565f35f689205ad28bbbb9284') {
             throw 'Cannot verify the published baseline installer.'
           }
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version

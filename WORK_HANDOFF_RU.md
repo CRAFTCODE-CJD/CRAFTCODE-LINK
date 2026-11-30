@@ -1,5 +1,11 @@
 # Передача CRAFTCODE LINK 0.7.14
 
+## Локальный медиамост: сборка и проверка
+
+Исходники ограниченного TURN-помощника находятся в `native/peer-turn`, управляющий модуль — `src/media/peer-turn.cjs`. Go 1.25+ должен быть в PATH. Сначала выполните `go mod download` и `go mod verify` из `native/peer-turn`, затем из корня проекта `npm run build:peer-turn`. Результат и лицензии зависимостей создаются в исключённом из Git каталоге `bin`. Упаковщик Windows выполняет ту же сборку с `GOPROXY=off`; CI и `scripts/public-release.py` заранее получают и проверяют закреплённые модули в выбранной копии исходников.
+
+Проверки: `go test ./...` в `native/peer-turn`, `node --test tests/peer-turn.test.cjs` и `node tests/peer-turn-desktop.cjs` из корня. Последний сценарий использует два изолированных Electron-процесса без тестовых сетевых флагов, требует реальных полученных аудиосэмплов и видеокадров, проверяет выбор парных relay-кандидатов и ICE restart. Нужны Playwright и обычный незапакованный Electron. Пользовательские профили и сетевые адаптеры не затрагиваются. Основной процесс обязан связать мост с принятым участником текущей медиакомнаты и немедленно отменить его AbortSignal при выходе или отзыве доступа.
+
 ## Хранилище и дальнейшая проверка Android
 
 Пользователь выбрал хранение данных рядом с программой для новых установок. При выборе другой папки LINK создаёт собственное хранилище и переносит в него профиль, историю и настройки. Совместимость с прежним расположением AppData, отмена, нехватка места, недоступный диск, повторный запуск, обновление и оба варианта удаления проверяются отдельно. Рабочий сеанс пользователя остаётся открытым во время разработки и испытаний на временных профилях.
@@ -139,7 +145,7 @@ Android APK собран и установлен на подключённый �
 
 Канонический проект находится в SOURCE. Из него выполните npm ci, npm run check и npm test. Для UI-проверок нужны Playwright, установленный Electron и доступные локальные UDP-сокеты. Для интернет-теста дополнительно требуются xml-js и локальный coturn. Последовательность — node tests/desktop-smoke.cjs --live-media, node tests/browser-smoke.cjs, node tests/internet-desktop.cjs и node tests/internet-desktop.cjs --relay-only. Можно передать путь к turnserver через CCLINK_QA_TURN. Локальный эмулятор XMPP и временные TURN-учётные данные существуют только в тестах.
 
-Пересборка Windows — npm run pack:win, затем python scripts/package-setup.py с Python 3.11+, Go 1.22+ и NSIS 3 Unicode (go и makensis в PATH); node scripts/handoff.cjs --installer создаёт архивы и SHA-256. Новые визуальные и звуковые ресурсы находятся в src/renderer/assets, генератор — scripts/make-ui-assets.py. Текущие границы тестирования в QA_REPORT.md. Для следующего этапа нужны два аккаунта и два реальных Windows-ПК.
+Пересборка Windows — после получения и проверки закреплённых Go-модулей медиапомощника npm run pack:win, затем python scripts/package-setup.py с Python 3.11+, Go 1.25+ и NSIS 3 Unicode (go и makensis в PATH); node scripts/handoff.cjs --installer создаёт архивы и SHA-256. Новые визуальные и звуковые ресурсы находятся в src/renderer/assets, генератор — scripts/make-ui-assets.py. Текущие границы тестирования в QA_REPORT.md. Для следующего этапа нужны два аккаунта и два реальных Windows-ПК.
 
 Логика трея — src/tray.cjs. Логика восстановления — installer/care/repair.go, тесты: go test ./... из installer/care. Продуктовый знак задан в installer/link.svg, знак издателя — в installer/publisher.png. Для повторного экспорта иконок нужны Inkscape и Pillow.
 

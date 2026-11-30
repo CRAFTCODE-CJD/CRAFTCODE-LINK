@@ -294,11 +294,16 @@ async function prepareMedia(info){
         startSavedMic();renderControls();renderParticipants();
       },
       refreshIce:info.internet?()=>internet.networkServices():info.direct||info.groupVoice?()=>internet.peerServices(true,iceScope):null,signalingReady:()=>!info.internet || internet.account.status==='online',
+      requestLinkRelay:info.direct && !info.groupVoice && !info.relayOnly?async({peerId,reason})=>{
+        if(!iceScope.current() || settings.proxyOnly)return [];
+        const servers=await api.direct({op:'media-relay-ice',owner:iceScope.owner,peerId,reason});
+        return iceScope.current() && !settings.proxyOnly?servers:[];
+      }:null,
       session: info, sendSignal: data => info.internet ? internet.room.signal(data) : api.sendSignal(data), onChat:appendChat, onTrack: receivedTrack,
       onControl:(peerId,packet)=>internet?.room.fromChannel(peerId,packet),
       onState: event => { state.connectionStates.set(event.peerId, event.state); renderConnection(); renderParticipants(); },
       onError: errorToast,
-      onStats: stats => { state.stats.set(stats.peerId, stats); renderStatistics(); if(state.session?.internet)renderConnection(); },
+      onStats: stats => { state.stats.set(stats.peerId, stats); renderStatistics(); if(state.session?.internet || state.session?.direct)renderConnection(); },
     });
     if(media.isHost&&!info.groupVoice&&$('nextCommentary').checked)media.moderated=true;
     $('nextCommentary').checked=false;shelf.render($('shelfItems'));
@@ -844,7 +849,7 @@ function renderConnection() {
   const needed=state.session?.role==='host'?state.peers.length-1:1;
   const allConnected=state.peers.length>1 && states.length===needed && states.every(s=>s==='connected');
   renderAvailability();
-  $('statusText').textContent = !connected ? tr('Не в комнате') : state.controlLost ? tr('Восстанавливаем связь…') : state.session.internet && (hasFailure || states.includes('disconnected') || (!allConnected && internet.account.status==='reconnecting')) ? tr('Восстанавливаем связь…') : hasFailure ? tr('Проверьте UDP') : allConnected ? tr('На связи') : state.peers.length === 1 ? tr('Ждём друзей') : tr('Соединение…');
+  $('statusText').textContent = !connected ? tr('Не в комнате') : state.controlLost ? tr('Восстанавливаем связь…') : (state.session.internet || state.session.direct) && (hasFailure || states.includes('disconnected') || (!allConnected && state.session.internet && internet.account.status==='reconnecting')) ? tr('Восстанавливаем связь…') : hasFailure ? tr('Проверьте UDP') : allConnected ? tr('На связи') : state.peers.length === 1 ? tr('Ждём друзей') : tr('Соединение…');
   $('statusBadge').title = $('statusText').textContent;
   $('statusBadge').classList.toggle('connected', allConnected);
   $('statusBadge').classList.toggle('warning', hasFailure);
@@ -884,7 +889,7 @@ function renderAvailability(){
   $('stageStun').hidden=!offerStun;
   if(visible){
     $('mediaTitle').textContent=hostOnly?tr('Прямой маршрут не найден'):stalled?tr('Голос и экран пока недоступны'):failed?tr('Медиасвязь прервана'):good?tr('Ждём первый кадр'):tr('Подключаем голос и экран');
-    $('mediaHint').textContent=offerStun?tr('Cloudflare может определить ваш внешний IP. Голос и видео через STUN не проходят.'):
+    $('mediaHint').textContent=samples.some(sample=>sample.linkRelayState==='preparing' || sample.linkRelayState==='ready')?tr('Прямой маршрут недоступен. Подключаем резервный канал LINK…'):offerStun?tr('Cloudflare может определить ваш внешний IP. Голос и видео через STUN не проходят.'):
       stalled?(ready?tr('Чат работает. '):'')+(mine?tr('Друг пока не получает ваш экран. '):'')+(noRelay?tr('Прямой медиамаршрут пока не установлен. TURN не настроен, кандидатов ретранслятора нет.'):hostOnly?tr('У обоих участников найдены только локальные адреса.'):tr('Продолжаем искать маршрут между участниками.')):
       failed?(ready?tr('Чат доступен. Можно переписываться, пока восстанавливается связь.'):tr('Проверяем маршрут между участниками.')):
       good?tr('Изображение появится после получения видео.'):tr('Участники уже в комнате. Устанавливаем соединение.');
@@ -901,11 +906,15 @@ function renderAvailability(){
   $('routeActions').hidden=$('customRelay').hidden=!networkHelp;
   $('vpnHelp').hidden=!networkHelp || !(stalled || failed);
   if(networkHelp){
+    const linkFallback=[...state.media?.endpoints.values() || []].some(ep=>ep.linkRelay &&
+      (ep.linkRelayActive || ep.pc.connectionState!=='connected' || ['failed','disconnected'].includes(ep.pc.iceConnectionState)));
+    $('retryMedia').textContent=tr(linkFallback?'Резервное подключение':'Повторить подключение');
     const types=[...state.stats.values()].flatMap(s=>s.servers || []),configured=types.length?types:(session.iceServers || []).map(s=>s.urls.split(':')[0]);
     const turn=configured.some(t=>t==='turn'||t==='turns');
     const external=samples.some(s=>s.localTypes?.includes('srflx'));
     const detail=configured.includes('stun')?(external?tr('Внешний адрес получен. '):tr('STUN настроен. Внешний адрес пока не виден в статистике. ')):'';
-    $('routeSummary').textContent=detail+(turn?tr('TURN настроен. Выбранный маршрут показан в отчёте ниже.'):tr('TURN не получен. Если прямое соединение недоступно, голосу и экрану нужен доступный ретранслятор или общая виртуальная сеть.'));
+    $('routeSummary').textContent=linkFallback?tr('LINK проверяет резервный медиаканал через установленное соединение профилей. Выбранный маршрут показан в отчёте ниже.'):
+      detail+(turn?tr('TURN настроен. Выбранный маршрут показан в отчёте ниже.'):tr('TURN не получен. Если прямое соединение недоступно, голосу и экрану нужен доступный ретранслятор или общая виртуальная сеть.'));
     $('showLinkExecutable').hidden=state.environment?.platform!=='win32';
     $('useStun').hidden=$('stunHint').hidden=!!settings.proxyOnly || !!settings.publicStun || configured.includes('stun');
   }
@@ -1635,7 +1644,7 @@ function bindUI() {
     if(!state.session?.internet && !state.session?.usePeerIce)return;
     if(state.session.internet && internet.account.status==='online')internet.account.probe();
     if(state.media)state.media.iceQuery=null;
-    for(const ep of state.media?.endpoints.values() || []){state.media.routeChanged(ep);}
+    for(const ep of state.media?.endpoints.values() || []){state.media.routeChanged(ep,'retry');}
     toast(tr('Повторяем подключение голосовой связи и экрана.'));
   };
   $('relayForm').addEventListener('submit',e=>{

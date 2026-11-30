@@ -123,6 +123,7 @@ async function main() {
   await fsp.cp(path.join(root, 'src'), path.join(applicationDirectory, 'src'), { recursive: true });
   require('./build-audio.cjs').buildAudio(path.join(applicationDirectory,'bin'),arch);
   require('./build-game.cjs').buildGame(path.join(applicationDirectory,'bin'),arch);
+  require('./build-peer-turn.cjs').buildPeerTurn(path.join(applicationDirectory,'bin'),arch);
   const testDirectory = path.join(applicationDirectory, 'tests');
   await fsp.mkdir(testDirectory);
   for (const name of ['qa-main.cjs', 'qa-preload.cjs', 'qa-media.html', 'qa-renderer.mjs', 'rtp-local.cjs', 'rtp-evidence.cjs']) {

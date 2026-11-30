@@ -6,7 +6,7 @@ export function routeProblem(samples, { publicStun, proxyOnly }) {
   const hostOnly = stalled.some(({ localTypes, remoteTypes }) => localTypes.length && remoteTypes.length &&
     [...localTypes, ...remoteTypes].every(type => type === 'host'));
   const offerStun = !proxyOnly && !publicStun && stalled.some(sample => !sample.servers.length);
-  const noRelay = stalled.some(sample => !sample.servers.some(type=>type==='turn'||type==='turns') &&
+  const noRelay = stalled.some(sample => !['preparing','ready','active'].includes(sample.linkRelayState) && !sample.servers.some(type=>type==='turn'||type==='turns') &&
     !sample.localTypes.includes('relay') && !sample.remoteTypes.includes('relay'));
   return { stalled: stalled.length > 0, hostOnly, offerStun, noRelay };
 }
@@ -65,10 +65,13 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
     if(sample.localTypes)lines.push(tr('Сервисы ICE: ')+([...new Set(sample.servers)].join(', ') || tr('не выданы'))+tr(' · локальные типы: ')+(sample.localTypes.join(', ')||tr('нет'))+tr(' · удалённые: ')+(sample.remoteTypes.join(', ')||tr('нет')),
       tr('Согласование ')+sample.sdpState+tr(' · удалённое описание ')+(sample.remoteSdp?tr('получено'):tr('ожидается'))+tr(' · канал данных ')+sample.chatState+tr(' · попыток восстановления ')+sample.attempts);
     if(sample.tcpFallback)lines.push(tr('Резервный режим: TURN по TCP/TLS'));
+    const linkRelay={preparing:tr('подготовка'),ready:tr('маршрут подготовлен'),active:tr('используется'),unavailable:tr('недоступен')};
+    if(linkRelay[sample.linkRelayState])lines.push(tr('Резервный канал LINK')+' · '+linkRelay[sample.linkRelayState]+' · '+tr('попыток')+' '+(sample.linkRelayAttempts||0));
+    if(sample.iceFailures || sample.iceTimeouts)lines.push(tr('Сбои ICE')+' '+(sample.iceFailures||0)+' · '+tr('истечения времени ожидания')+' '+(sample.iceTimeouts||0));
     if(routeProblem([sample],{publicStun:true,proxyOnly:false}).noRelay)
       lines.push(tr('Прямой медиамаршрут пока не установлен. TURN не настроен, кандидатов ретранслятора нет.'));
     if(sample.iceErrors?.length)lines.push(tr('Коды ошибок сбора ICE: ')+sample.iceErrors.join(', '));
-    lines.push(tr('Маршрут ')+(sample.candidateType==='relay'?'TURN':sample.candidateType?tr('прямой'):'—')+
+    lines.push(tr('Маршрут ')+(sample.linkRelayState==='active'?'LINK':sample.candidateType==='relay'?'TURN':sample.candidateType?tr('прямой'):'—')+
       tr(' · транспорт ')+(sample.protocol || '—')+(sample.relayProtocol?tr(' · до TURN ')+sample.relayProtocol:'')+
       tr(' · оценка доступной отдачи ')+metric(sample.available>0?sample.available/1e6:null,2)+tr(' Мбит/с'));
     if(sample.adaptiveHeight)lines.push(tr('Предел видео при адаптации · ')+sample.adaptiveHeight+'p / '+sample.adaptiveFps+' FPS'+(Number.isFinite(sample.adaptiveRate)?' / '+metric(sample.adaptiveRate/1e6,2)+tr(' Мбит/с'):''));

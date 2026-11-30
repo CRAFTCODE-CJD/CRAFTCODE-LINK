@@ -47,7 +47,7 @@ async function joinRecoveringGuest(options,connect=joinHost) {
     if(!active)throw Error(tr('Восстанавливаем соединение с создателем.'));
     return active;
   }
-  return {getInfo:()=>active?.getInfo()??info,sendChat:text=>connected().sendChat(text),
+  return {getInfo:()=>active?.getInfo()??info,getLinkWire:()=>active?.getLinkWire?.()??null,sendChat:text=>connected().sendChat(text),
     sendSignal:(peer,data)=>active?.sendSignal(peer,data),setPresence:value=>active?.setPresence(value),
     close:async()=>{stopped=true;generation++;clearTimeout(timer);
       if(active)await active.close();else attempt?.abort();}};

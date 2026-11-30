@@ -3,6 +3,7 @@ import {tr} from './locale.mjs';
 import { WatchBuffer } from './watch-buffer.mjs';
 import { LinkQuality, audioContinuity } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
+import { MediaRelayRoute, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
 import { videoSamples } from './video-stats.mjs';
 export const MAX_PARTICIPANTS = 8;
 export const ROLES = Object.freeze(['voice', 'screen', 'system']);
@@ -101,7 +102,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, refreshIce = null, signalingReady = () => true, peerFactory, screenOutputDelay = null }) {
+  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -109,6 +110,7 @@ export class RoomMedia {
     this.slots=session.internet ? 3 : MAX_PARTICIPANTS;
     this.sendSignal = sendSignal;
     this.refreshIce = refreshIce;
+    this.requestLinkRelay = requestLinkRelay;
     this.signalingReady = signalingReady;
     this.onTrack = onTrack;
     this.onChat = onChat;
@@ -343,6 +345,10 @@ export class RoomMedia {
     const pc = this.peerFactory(useIceServers ? this.session.iceServers || [] : []);
     const ep = { id, remoteSlot, pc, useIceServers, quality:new LinkQuality(), audioHistory:new Map(), createdAt:Date.now(), iceErrors:new Set(), queue: Promise.resolve(), encodingQueue: Promise.resolve(), candidates: [], candidateSet: new Set(), restartCount: 0, lastRestart: 0, recovery: false, videoHistory: new Map(), disconnectedTimer: null, connectionTimer: null };
     this.endpoints.set(id, ep);
+    if(this.requestLinkRelay && this.session.direct && !this.session.groupVoice && !this.session.internet && !this.session.relayOnly && useIceServers){
+      ep.linkRelay=new MediaRelayRoute({request:reason=>this.requestLinkRelay({peerId:id,reason}),
+        current:()=>!this.closed && this.endpoints.get(id)===ep});
+    }
     if(this.isHost && (this.session.internet||this.files))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
     if(!this.isHost)pc.ondatachannel=({channel})=>{
@@ -352,7 +358,9 @@ export class RoomMedia {
     pc.onicecandidate = e => {
       if (!e.candidate || this.closed) return;
       const candidate = e.candidate.toJSON();
-      this.emitSignal(id, { type: 'ice', candidate });
+      const mediaRelay=isMediaRelayCandidate(candidate.candidate);
+      if(mediaRelay && !ep.linkRelayActive)return;
+      this.emitSignal(id, { type: 'ice', candidate,...(mediaRelay?{mediaRelay:true}:{}) });
       const advertised = this.session.internet || (this.session.direct && !this.session.forwardPublic) ? null : this.isHost ? this.session.publicAddress : null;
       if (advertised) {
         const configured = forwardedCandidate(candidate, advertised, this.session.udpMin, this.session.udpMax);
@@ -403,10 +411,13 @@ export class RoomMedia {
       }
     };
     pc.oniceconnectionstatechange=()=>{
+      if(pc.iceConnectionState==='failed')ep.iceFailures=(ep.iceFailures||0)+1;
       if(['disconnected','failed'].includes(pc.iceConnectionState))this.scheduleRestart(ep,2500);
     };
     ep.connectionTimer = setTimeout(() => {
       if (!this.closed && pc.connectionState !== 'connected') {
+        ep.iceTimeouts=(ep.iceTimeouts||0)+1;
+        ep.recoveryReason='timeout';
         this.onState({ peerId: id, state: 'unreachable' });
         if(this.session.internet || this.session.direct || this.session.groupVoice)this.scheduleRestart(ep,200);
         else this.onError(tr('Управление комнатой работает, но медиа не соединяется. Проверьте UDP 45832–45863, брандмауэр и переадресацию портов у создателя.'));
@@ -556,7 +567,8 @@ export class RoomMedia {
     this.restoreCameraStreams(ep);
     await ep.pc.setLocalDescription(stereoDescription(await ep.pc.createOffer({ iceRestart: restart })));
     ep.round=(ep.round || 0)+1;
-    this.emitSignal(ep.id, { type: 'offer', sdp: ep.pc.localDescription.sdp, round:ep.round });
+    ep.offerRelay=!!ep.linkRelayActive;
+    this.emitSignal(ep.id, { type: 'offer', sdp: mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay), round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{}) });
   }
 
   recovered(ep) {
@@ -564,6 +576,7 @@ export class RoomMedia {
     ep.disconnectedTimer=null;
     ep.restartCount=0;ep.nextAttempt=0;
     ep.recovery=false;
+    ep.recoveryReason=null;
   }
 
   scheduleRestart(ep,delay) {
@@ -576,6 +589,11 @@ export class RoomMedia {
   }
 
   async updateIce(ep) {
+    if(ep.linkRelayActive && ep.linkRelay?.servers.length){
+      ep.pc.setConfiguration({...ep.pc.getConfiguration(),iceServers:ep.linkRelay.servers,iceTransportPolicy:'relay'});
+      ep.tcpFallback=false;
+      return;
+    }
     if(!this.refreshIce || !ep.useIceServers)return;
     // One provider query shared by all peers during a network transition.
     if(!this.iceQuery || Date.now()-this.iceQuery.time>10000){
@@ -605,11 +623,31 @@ export class RoomMedia {
     ep.probeTimer=setTimeout(()=>{ep.probeTimer=null;this.routeChanged(ep);},3500);
   }
 
-  routeChanged(ep){
+  routeChanged(ep,reason='network'){
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;
     clearTimeout(ep.probeTimer);ep.probeTimer=null;
     ep.freshOffer=true;ep.nextAttempt=0;ep.iceErrors.clear();this.iceQuery=null;
+    ep.recoveryReason=reason==='retry'?'retry':null;
+    if(reason==='retry' && ep.linkRelay)ep.linkRelay.nextAttempt=0;
     this.maybeRestart(ep);
+  }
+
+  async prepareLinkRelay(ep,reason){
+    if(!ep.linkRelay || this.closed || this.endpoints.get(ep.id)!==ep)return false;
+    // A STUN error alone is not evidence that the nominated media path failed.
+    if(!ep.linkRelayActive && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return false;
+    const servers=await ep.linkRelay.prepare(reason);
+    if(this.closed || this.endpoints.get(ep.id)!==ep)return false;
+    if(!servers.length){
+      if(ep.linkRelayActive){
+        ep.linkRelayActive=false;ep.freshOffer=true;
+      }
+      return false;
+    }
+    if(!ep.linkRelayActive && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return false;
+    if(!ep.linkRelayActive)ep.freshOffer=true;
+    ep.linkRelayActive=true;
+    return true;
   }
 
   maybeRestart(ep) {
@@ -627,6 +665,14 @@ export class RoomMedia {
     ep.nextAttempt=ep.lastRestart+interval;
     ep.queue=ep.queue.then(async()=>{
       if(this.closed || this.endpoints.get(ep.id)!==ep || !ep.recovery)return;
+      const failed=ep.pc.connectionState==='failed' || ep.pc.iceConnectionState==='failed';
+      const timedOut=Date.now()-ep.createdAt>=25000 || Date.now()-ep.recoveryStarted>=8000;
+      if(ep.linkRelayRequested || ep.linkRelayActive || failed || timedOut || ep.recoveryReason==='retry'){
+        const reason=ep.linkRelayRequested?'remote':ep.recoveryReason==='retry'?'retry':failed?'ice-failed':'timeout';
+        ep.recoveryReason=reason;
+        await this.prepareLinkRelay(ep,reason);
+        ep.linkRelayRequested=false;
+      }
       await this.updateIce(ep);
       if(this.closed || this.endpoints.get(ep.id)!==ep)return;
       if(this.isHost){
@@ -635,9 +681,9 @@ export class RoomMedia {
           if(ep.freshOffer || ep.restartCount%3===0){
             ep.freshOffer=false;
             await this.offer(ep,true);
-          }else this.emitSignal(ep.id,{type:'offer',sdp:ep.pc.localDescription.sdp,round:ep.round});
+          }else this.emitSignal(ep.id,{type:'offer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay),round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{})});
         } else if(ep.pc.signalingState==='stable'){ep.freshOffer=false;await this.offer(ep,true);}
-      } else {this.emitSignal(ep.id,{type:'restart',routeChanged:!!ep.freshOffer});ep.freshOffer=false;}
+      } else {this.emitSignal(ep.id,{type:'restart',routeChanged:!!ep.freshOffer,...(ep.linkRelayActive?{mediaRelay:true}:{})});ep.freshOffer=false;}
     }).catch(e=>{if(!this.closed)this.onError(e.message);});
     this.scheduleRestart(ep,interval);
   }
@@ -653,23 +699,28 @@ export class RoomMedia {
       if (data.type === 'view-height') { this.receiveViewHeight(ep,data.height); return; }
       if (data.type === 'offer' || data.type === 'answer') this.receiveViewHeight(ep,data.viewHeight);
       if (data.type === 'ice' && data.candidate && typeof data.candidate.candidate === 'string') {
+        if(isMediaRelayCandidate(data.candidate.candidate) &&
+          !(data.mediaRelay===true && ep.linkRelayActive && (ep.offerRelay || ep.remoteRelayAccepted)))return;
         const key = JSON.stringify(data.candidate);
         if (ep.candidateSet.has(key)) return;
         if(ep.candidateSet.size>=512)ep.candidateSet.delete(ep.candidateSet.values().next().value);
         ep.candidateSet.add(key);
-        if(!this.candidateMatches(ep,data.candidate)){
+        if(!this.candidateMatches(ep,data.candidate) || (isMediaRelayCandidate(data.candidate.candidate) && !ep.remoteRelayAccepted)){
           if(ep.candidates.length>=128)ep.candidates.shift();
           ep.candidates.push(data.candidate);
         }else await ep.pc.addIceCandidate(data.candidate);
       } else if (data.type === 'offer' && !this.isHost && typeof data.sdp === 'string') {
         if(Number.isSafeInteger(data.round) && data.round < (ep.remoteRound || 0))return;
         if(Number.isSafeInteger(data.round) && data.round===ep.remoteRound && ep.pc.localDescription?.type==='answer'){
-          this.emitSignal(from,{type:'answer',sdp:ep.pc.localDescription.sdp,round:data.round});
+          this.emitSignal(from,{type:'answer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.remoteRelayAccepted),round:data.round,...(ep.remoteRelayAccepted?{mediaRelay:true}:{})});
           return;
         }
-        if(ep.pc.remoteDescription)await this.updateIce(ep);
+        if(data.mediaRelay===true)await this.prepareLinkRelay(ep,'remote');
+        else if(ep.linkRelayActive){ep.linkRelayActive=false;ep.linkRelay?.reject();}
+        ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.linkRelayActive;
+        if(ep.pc.remoteDescription || ep.linkRelayActive)await this.updateIce(ep);
         if(this.closed || this.endpoints.get(ep.id)!==ep)return;
-        await ep.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+        await ep.pc.setRemoteDescription({ type: 'offer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
         const transceivers = ep.pc.getTransceivers();
         if (transceivers.length !== this.slots * ROLES.length && !(this.session.internet && transceivers.length===MAX_PARTICIPANTS*ROLES.length)) throw new Error(tr('Несовместимая версия структуры медиа'));
         for (let index = 0; index < transceivers.length; index++) {
@@ -686,19 +737,27 @@ export class RoomMedia {
         await ep.pc.setLocalDescription(stereoDescription(await ep.pc.createAnswer()));
         ep.answeredAt=Date.now();
         ep.remoteRound=Number.isSafeInteger(data.round)?data.round:undefined;
-        this.emitSignal(from, { type: 'answer', sdp: ep.pc.localDescription.sdp,round:ep.remoteRound });
+        this.emitSignal(from, { type: 'answer', sdp: mediaRelayDescription(ep.pc.localDescription.sdp,ep.remoteRelayAccepted),round:ep.remoteRound,...(ep.remoteRelayAccepted?{mediaRelay:true}:{}) });
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
       } else if (data.type === 'answer' && this.isHost && typeof data.sdp === 'string') {
         if (ep.pc.signalingState !== 'have-local-offer' || (data.round!==undefined && data.round!==ep.round)) return;
-        await ep.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+        ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.offerRelay && !!ep.linkRelayActive;
+        await ep.pc.setRemoteDescription({ type: 'answer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
+        if(ep.offerRelay && data.mediaRelay!==true){
+          // An old/unsupported counterpart keeps ordinary ICE. Do not trap the call on a local-only adapter.
+          ep.linkRelayActive=false;ep.linkRelay?.reject();
+          await this.updateIce(ep);await this.offer(ep,true);
+          return;
+        }
         if (ep.videoNegotiationPending) {
           ep.videoNegotiationPending = false;
           await this.offer(ep);
         }
       } else if (data.type === 'restart' && this.isHost) {
+        if(data.mediaRelay===true)ep.linkRelayRequested=true;
         if(data.routeChanged===true)this.routeChanged(ep);else this.maybeRestart(ep);
       }
     }).catch(e => { if (!this.closed) this.onError(`${tr("Медиа: ")}${e.message}`); });
@@ -714,6 +773,7 @@ export class RoomMedia {
 
   async flushCandidates(ep) {
     for (const candidate of ep.candidates.splice(0)) {
+      if(isMediaRelayCandidate(candidate.candidate) && !(ep.linkRelayActive && ep.remoteRelayAccepted))continue;
       if(this.candidateMatches(ep,candidate))await ep.pc.addIceCandidate(candidate);
     }
   }
@@ -769,6 +829,16 @@ export class RoomMedia {
   async applyEncodingNow(ep) {
     if (this.closed || !ep.pc.remoteDescription || ep.pc.signalingState !== 'stable') return;
     const transceivers = ep.pc.getTransceivers();
+    const activeTrack=(track,forwarded,role,peer)=>Boolean(track && track.readyState!=='ended' &&
+      (!forwarded || (!track.muted && (role==='voice' ? peer?.micMuted!==true : peer?.sharing!==false))));
+    // The LINK media lane has a bounded 4 MiB/s datagram budget. Leave headroom
+    // for audio, RTCP and framing, shared by every screen sent to this endpoint.
+    // Keep the ordinary route's quality and the existing congestion controller.
+    const screens=ep.linkRelayActive?transceivers.filter(({sender},index)=>{
+      const {role,slot}=trackIdentity(index);
+      return role==='screen' && activeTrack(sender.track,slot!==this.selfSlot,role,this.peers.find(p=>p.slot===slot));
+    }).length:0;
+    const relayVideoCeiling=ep.linkRelayActive?28000000/Math.max(1,screens):Infinity;
     for (let i = 0; i < transceivers.length; i++) {
       const { sender, currentDirection, direction } = transceivers[i];
       if(!sender.track && !['sendonly','sendrecv'].includes(currentDirection ?? direction))continue;
@@ -778,8 +848,7 @@ export class RoomMedia {
       const track=sender.track;
       // Local placeholder transceivers reserve audio/video bandwidth as soon as
       // DTLS connects. A forwarded receiver can also exist before it has media.
-      const active=Boolean(track && track.readyState!=='ended' &&
-        (!forwarded || (!track.muted && (role==='voice' ? peer?.micMuted!==true : peer?.sharing!==false))));
+      const active=activeTrack(track,forwarded,role,peer);
       const params = sender.getParameters();
       if (!params.encodings?.length) continue;
       const origin=forwarded ? this.endpoints.get(peer?.id)?.shareProfile : this;
@@ -787,7 +856,7 @@ export class RoomMedia {
       const ceiling=origin?.bitrate ?? 32000000;
       const wanted=active ? {
         active,
-        maxBitrate:role==='screen'?Math.min(ceiling,limits.bitrate):role==='system'?192000:64000,
+        maxBitrate:role==='screen'?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?192000:64000,
         priority:role==='voice'?'high':role==='screen' && limits.height?'low':'medium',
       } : {active};
       let changed=false;
@@ -850,7 +919,7 @@ export class RoomMedia {
           }
         }
       }
-      let protocol=null,relayProtocol=null,pairId=null;
+      let protocol=null,relayProtocol=null,pairId=null,linkRelaySelected=false;
       let localCandidates = 0, available = 0;
       const localTypes=new Set(),remoteTypes=new Set();
       report.forEach(s => {
@@ -868,6 +937,7 @@ export class RoomMedia {
           const types=[pair?.remoteCandidateId,pair?.localCandidateId].map(id=>report.get(id)?.candidateType);
           candidateType=types.includes('relay')?'relay':types[0] || '';
           const local=report.get(pair?.localCandidateId);
+          linkRelaySelected=!!ep.linkRelayActive && !!ep.linkRelay?.selected(local);
           protocol=['udp','tcp'].includes(local?.protocol)?local.protocol:null;
           relayProtocol=['udp','tcp','tls'].includes(local?.relayProtocol)?local.relayProtocol:null;
           available=pair?.availableOutgoingBitrate || 0;
@@ -907,7 +977,9 @@ export class RoomMedia {
         incomingMbps: seconds > 0 ? Math.max(0, (received - previous.received) * 8 / seconds / 1e6) : 0,
         candidateType, protocol, relayProtocol, available, video, videos, bitrateLimit:this.bitrate, fpsLimit:this.fps, localCandidates, inbound, sampledAt: new Date().toISOString(),
         audio:audio.samples,adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
-        tcpFallback:!!ep.tcpFallback,routeAge:Date.now()-ep.createdAt,iceErrors:[...(ep.iceErrors || [])],localTypes:[...localTypes],remoteTypes:[...remoteTypes],chatState:ep.channel?.readyState || '—',
+        tcpFallback:!!ep.tcpFallback,linkRelayState:linkRelaySelected?'active':ep.linkRelay?.state||'unsupported',
+        linkRelayAttempts:ep.linkRelay?.attempts||0,recoveryReason:ep.recoveryReason||null,iceFailures:ep.iceFailures||0,iceTimeouts:ep.iceTimeouts||0,
+        routeAge:Date.now()-ep.createdAt,iceErrors:[...(ep.iceErrors || [])],localTypes:[...localTypes],remoteTypes:[...remoteTypes],chatState:ep.channel?.readyState || '—',
         sdpState:ep.pc.signalingState,remoteSdp:Boolean(ep.pc.remoteDescription),attempts:ep.restartCount,
         servers:(ep.pc.getConfiguration().iceServers || []).flatMap(s=>[].concat(s.urls)).map(u=>u.split(':')[0]),
         iceState: ep.pc.iceConnectionState, gatheringState: ep.pc.iceGatheringState });
@@ -917,6 +989,7 @@ export class RoomMedia {
   async removeEndpoint(id, slot) {
     const ep = this.endpoints.get(id);
     if (ep) {
+      ep.linkRelay?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);
       clearTimeout(ep.connectionTimer);
@@ -945,6 +1018,7 @@ export class RoomMedia {
     clearInterval(this.statsTimer);
     this.watchBuffer.close();
     for (const ep of this.endpoints.values()) {
+      ep.linkRelay?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);
       clearTimeout(ep.connectionTimer);

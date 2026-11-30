@@ -27,6 +27,20 @@ async function run(){
         const {RelayClient}=ownRequire('./src/direct/relay-client.cjs');
         RelayClient.prototype.iceServers=async function(){globalThis.qaTurnRequests=(globalThis.qaTurnRequests||0)+1;return ${JSON.stringify(turn?.servers||[])};};
       }
+      if(process.env.LINK_QA_LINK_MEDIA==='1'){
+        const lanes=ownRequire('./src/direct/media-lane.cjs'),openLane=lanes.createMediaLane;
+        const turn=ownRequire('./src/media/peer-turn.cjs'),openTurn=turn.createPeerTurn;
+        globalThis.qaMediaBridges=[];globalThis.qaMediaLost=0;
+        turn.createPeerTurn=async function(opts){const bridge=await openTurn(opts);globalThis.qaMediaBridges.push(bridge);return bridge;};
+        lanes.createMediaLane=function(opts){
+          const lane=openLane(opts),send=lane.send;let n=0;
+          lane.send=packet=>{
+            if(globalThis.qaMediaLossEvery && ++n%globalThis.qaMediaLossEvery===0){globalThis.qaMediaLost++;return false;}
+            return send(packet);
+          };
+          return lane;
+        };
+      }
       if(process.env.LINK_QA_DM_ATTACHMENTS==='1'){
         const {PersonalAttachments}=ownRequire('./src/direct/personal-attachments.cjs');
         const block=PersonalAttachments.prototype.block;
@@ -72,7 +86,7 @@ async function run(){
         dialog.showMessageBox=async(_win,options)=>{globalThis.qaCameraPrompts.push(options);return {response:globalThis.qaCameraAllow?1:0};};
         app.on('browser-window-created',(_,win)=>{win.isVisible=()=>true;win.isMinimized=()=>false;});
       }
-      if(process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'||process.env.LINK_QA_MEDIA_ROUTE==='1'||process.env.LINK_QA_TURN==='1'){
+      if(process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'||process.env.LINK_QA_MEDIA_ROUTE==='1'||process.env.LINK_QA_TURN==='1'||process.env.LINK_QA_LINK_MEDIA==='1'){
         const {desktopCapturer,nativeImage}=require('electron');
         desktopCapturer.getSources=async()=>[{id:'screen:0:0',name:'Test screen',display_id:'0',thumbnail:nativeImage.createEmpty()}];
       }
@@ -111,7 +125,7 @@ async function run(){
       assert(address,'unknown isolated test profile');
       const base=path.join(temp,id); await fs.mkdir(base,{recursive:true});
       const app=await _electron.launch({executablePath:testRuntime(),
-        args:[launcher,'--mute-audio','--no-error-dialogs','--allow-loopback-in-peer-connection','--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream']),'--craftlink-profile='+id],
+        args:[launcher,'--mute-audio','--no-error-dialogs',...(process.env.LINK_QA_LINK_MEDIA==='1'?[]:['--allow-loopback-in-peer-connection']),'--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream']),'--craftlink-profile='+id],
         env:{...process.env,LINK_CHAT_TEST_DATA:base,LINK_CHAT_TEST_IP:address,XDG_CONFIG_HOME:base}});
       apps.add(app);
       if(process.env.LINK_QA_LIVE_CAMERA==='1')app.process().stderr?.on('data',chunk=>process.stderr.write(chunk));
@@ -183,6 +197,13 @@ async function run(){
     }
     if(process.env.LINK_QA_TURN==='1'){
       await require('./automatic-turn-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_LINK_MEDIA_ROOM==='1'){
+      assert.equal(process.env.LINK_QA_LINK_MEDIA,'1','room media QA requires the isolated bridge instrumentation');
+      await require('./link-media-room-desktop.cjs')({a,b,open,create});assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_LINK_MEDIA==='1'){
+      await require('./link-media-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
     }
     if(process.env.LINK_QA_HELP==='1'){
       await require('./help-desktop.cjs')({a,b});assert.deepEqual(errors,[]);return;

@@ -108,6 +108,37 @@ test('unused audio and video slots release their bandwidth and can resume withou
   }finally{room.close();}
 });
 
+test('LINK fallback shares its video budget between active screens without changing direct quality or audio',async()=>{
+  const room=new RoomMedia({session:{role:'host',selfId:'host'},sendSignal(){}});
+  room.bitrate=32000000;room.fps=60;
+  const source={id:'source',slot:1,sharing:true,micMuted:false};
+  room.peers=[{id:'host',slot:0},source];
+  const senders=Array.from({length:6},(_,index)=>{
+    let params={encodings:[{}]};
+    return {currentDirection:'sendonly',sender:{
+      track:{readyState:'live',kind:index%3===1?'video':'audio',muted:false,getSettings:()=>({height:1440})},
+      getParameters:()=>structuredClone(params),setParameters:async next=>{params=next;}
+    }};
+  });
+  const ep={linkRelayActive:true,quality:new LinkQuality(),pc:{remoteDescription:{},signalingState:'stable',getTransceivers:()=>senders}};
+  const encoding=index=>senders[index].sender.getParameters().encodings[0];
+  try{
+    await room.applyEncodingNow(ep);
+    assert.equal(encoding(1).maxBitrate,14000000);assert.equal(encoding(4).maxBitrate,14000000);
+    assert.equal(encoding(1).maxFramerate,60);assert.equal(encoding(1).scaleResolutionDownBy,1);
+    assert.equal(encoding(0).maxBitrate,64000);assert.equal(encoding(0).priority,'high');
+    assert.equal(encoding(2).maxBitrate,192000);
+    source.sharing=false;await room.applyEncodingNow(ep);
+    assert.equal(encoding(1).maxBitrate,28000000);assert.equal(encoding(4).active,false);
+    ep.linkRelayActive=false;source.sharing=true;await room.applyEncodingNow(ep);
+    assert.equal(encoding(1).maxBitrate,32000000);assert.equal(encoding(4).maxBitrate,32000000);
+    ep.linkRelayActive=true;
+    const weak={active:2,available:1.1e6,rttMs:45,video:[{sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08}]};
+    ep.quality.sample(weak);ep.quality.sample(weak);await room.applyEncodingNow(ep);
+    assert(encoding(1).maxBitrate<14000000,'ordinary congestion adaptation still applies');
+  }finally{room.close();}
+});
+
 test('interval stats detect a frozen receiver even if its last nominal frame rate remains 60',()=>{
   const stat={type:'inbound-rtp',mid:'1',kind:'video',id:'screen',framesPerSecond:60,framesDecoded:1800,bytesReceived:250000,timestamp:1000};
   const src=new Map([['screen',stat]]);

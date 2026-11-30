@@ -364,6 +364,7 @@ async function joinHost(options = {}) {
   }
   const session = Object.freeze({
     getInfo: () => clone(info),
+    getLinkWire: () => initialized && !closed && !socket.destroyed ? transport : null,
     sendSignal(peerId, data) {
       if (peerId !== 'host') throw protocolError(tr('Гость подключается к медиа через создателя комнаты.'));
       send({ type: 'signal', to: 'host', data: validateSignal(data) });

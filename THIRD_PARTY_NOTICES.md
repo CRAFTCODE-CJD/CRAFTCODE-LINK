@@ -10,6 +10,7 @@ CRAFTCODE LINK's room control, interface, audio controls and application integra
 | HyperDHT | 6.36.0 | Optional peer discovery, rendezvous and authenticated Noise streams | MIT, https://github.com/holepunchto/hyperdht |
 | @hyperswarm/secret-stream | 6.9.2 | Authenticated end-to-end Noise streams over the optional WebSocket fallback | Apache-2.0, https://github.com/holepunchto/hyperswarm-secret-stream |
 | ws | 8.23.1 | Bounded WebSocket transport for the fallback service | MIT, https://github.com/websockets/ws |
+| Pion TURN | v5.1.3 and locked modules in native/peer-turn/go.sum | Session-scoped local TURN adapter with an in-memory paired datagram backend | MIT and dependency notices in resources/app/bin/Peer-TURN-LICENSES.txt; https://github.com/pion/turn |
 | udx-native, sodium-native and transitive dependencies | Versions in package-lock.json | UDP transport and cryptography | Licenses in each bundled package |
 | selfsigned | 3.0.1 | Ephemeral room TLS certificate | MIT; https://github.com/jfromaniello/selfsigned |
 | node-forge | Exact lockfile resolution | Certificate implementation used by selfsigned | BSD-3-Clause or GPL-2.0; https://github.com/digitalbazaar/forge |

@@ -51,7 +51,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
         emit({type:'direct-updated'});
       },notice:text=>emit({type:'direct-notice',text}),
       incoming:kind=>{if(kind==='join')emit({type:'direct-join'});else {ring('call',{id:service?.pending?.id,name:service?.contact(service?.pending?.peer)?.name});emit({type:'direct-ring'});}},
-      busy,roomInfo:room,hostRoom:async (route,stillWanted,conversation)=>{
+      busy,roomInfo:room,roomToken,hostRoom:async (route,stillWanted,conversation)=>{
         const old=room();if(old?.role==='host'&&old.invite)return old;
         if(busy())throw Error(tr('Уже открыта другая комната.'));
         const options={name:service.profile.name,address:'127.0.0.1',bindAddress:'127.0.0.1',port:0};
@@ -93,6 +93,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
         if(strict)service.voiceChannels.close();
         service.strict=strict;service.dnd=dnd;
         if(strict){
+          service.peerMedia.close();
           service.game.invitations.clear();if(service.game.active)service.game.leave();
           service.cancel();service.reject();
           await Promise.all([service.profile && service.settings({dht:false,lan:''}),service.chats.files.clear()]);
@@ -139,6 +140,15 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     if(switching||paused&&!['state'].includes(op))throw Error(tr('Сначала войдите в профиль LINK.'));
     if(strict && (['take','join','call','request-room','host'].includes(op)||op==='settings'&&(raw.dht===true||raw.lan)))throw Error(tr('Строгий режим разрешает звонки через настроенный TURN в разделе Jabber.'));
     if(op==='state')return s.snapshot();
+    if(op==='media-relay-ice'){
+      if(!['ice-failed','timeout','retry','remote'].includes(raw.reason)||!require('../media/peer-turn.cjs').available())return [];
+      const token=roomToken(),owner=s.me?.id,initial=s.mediaRoute(raw.peerId);
+      const permitted=()=>!switching&&!paused&&!strict&&directRoom&&owner&&raw.owner===owner&&
+        owner===s.me?.id&&token&&roomToken()===token&&initial&&s.mediaRoute(raw.peerId)?.wire===initial.wire;
+      if(!permitted())return [];
+      const servers=await s.peerMedia.servers(raw.peerId);
+      return permitted()?servers:[];
+    }
     if(op==='relay-ice'){
       const token=roomToken(),owner=s.me?.id;
       const permitted=()=>!switching&&!paused&&!strict&&s.profile?.dht&&owner&&raw.owner===owner&&s.me?.id===owner&&
@@ -357,6 +367,6 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       await Promise.allSettled([...service.game.files.work]);
     },
     canOpenChat:(profile,id)=>!!(service?.me?.id===profile && !service.paused && service.chats.friend(id) && service.chats.summary(service.contact(id)).unread),
-    joinedPeer:(port,invite,id,address)=>service?.joinedPeer(port,invite,id,address),leftByChoice:(port,invite,address)=>service?.leftByChoice(port,invite,address),endGame:()=>{if(service){service.game.invitations.clear();service.game.leave();}},stop:()=>{discardVoice();discardSwitch();return service?.stop();},presence:()=>service?.announceRooms(),clear:preserve=>{if(voiceSwitch&&voiceSwitch!==preserve)discardVoice();if(staged && staged!==preserve)discardSwitch();directRoom=false;if(service){service.publishRoom=false;service.guestAppearance=null;service.audience={mode:'friends',ids:new Set()};service.announceRooms();service.grants.clear();service.returning.clear();service.tunnels.clear();}},get active(){return directRoom;}};
+    joinedPeer:(port,invite,id,address)=>service?.joinedPeer(port,invite,id,address),leftByChoice:(port,invite,address)=>service?.leftByChoice(port,invite,address),endGame:()=>{if(service){service.game.invitations.clear();service.game.leave();}},stop:()=>{discardVoice();discardSwitch();return service?.stop();},presence:()=>{service?.peerMedia.reconcile();service?.announceRooms();},clear:preserve=>{if(voiceSwitch&&voiceSwitch!==preserve)discardVoice();if(staged && staged!==preserve)discardSwitch();directRoom=false;if(service){const mediaClosed=service.peerMedia.close();service.publishRoom=false;service.guestAppearance=null;service.audience={mode:'friends',ids:new Set()};service.announceRooms();service.grants.clear();service.returning.clear();service.tunnels.clear();return mediaClosed;}},get active(){return directRoom;}};
 }
 module.exports={directIPC};

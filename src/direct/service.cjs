@@ -15,11 +15,13 @@ const {PersonalChats}=require('./personal-chats.cjs');
 const {GroupVoice}=require('../groups/voice.cjs');
 const {decodeInvite}=require('../core/invite.cjs');
 const {LIMITS}=require('../core/protocol.cjs');
+const {PeerMedia}=require('./peer-media.cjs');
+const {MediaKeys}=require('./media-keys.cjs');
 const uuid=v=>typeof v==='string' && /^[a-f0-9-]{36}$/.test(v);
 const roomDoor=v=>typeof v==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
 class DirectService {
-  constructor({store,gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,busy=()=>false,dhtFactory,nics=interfaces,relayOptions={}}){
-    Object.assign(this,{store,changed,incoming,notice,hostRoom,roomInfo,busy,nics});
+  constructor({store,gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,roomToken=()=>null,busy=()=>false,dhtFactory,nics=interfaces,relayOptions={}}){
+    Object.assign(this,{store,changed,incoming,notice,hostRoom,roomInfo,roomToken,busy,nics});
     this.profile=store.read();this.links=new Set();this.allSockets=new Set();this.near=new Map();this.requests=new Map((this.profile?.requests||[]).map(c=>[c.id,c]));
     this.grants=new Map();this.returning=new Map();this.tunnels=new Map();this.nextLookup=new Map();this.lastDial=new Map();this.lastRing=new Map();
     this.audience={mode:'friends',ids:new Set()};
@@ -39,6 +41,11 @@ class DirectService {
       hasDhtLinks:()=>[...this.allSockets].some(s=>s.contactRoute==='dht'&&!s.destroyed),
       attach:(...args)=>this.attach(...args),seen:(c,r)=>this.found(c,r),issue:msg=>{this.issue=msg;this.update();},changed:()=>this.update(),nics,dhtFactory});
     this.relayWait=new Map();
+    this.mediaKeys=new MediaKeys({resolve:(link,wire)=>this.mediaRouteForLink(link,wire)});
+    this.peerMedia=new PeerMedia({authorize:peer=>this.mediaRoute(peer),
+      getKey:(scope,options)=>this.mediaKeys.get(scope,options),
+      createLane:options=>require('./media-lane.cjs').createMediaLane(options),
+      createBridge:options=>require('../media/peer-turn.cjs').createPeerTurn(options)});
     this.relay=new RelayClient({...relayOptions,profile:()=>this.profile,
       enabled:()=>!!this.profile?.dht&&!this.strict&&!this.paused&&!this.hidden,
       mediaEnabled:()=>!!this.profile?.dht&&!this.strict&&!this.paused,
@@ -54,7 +61,7 @@ class DirectService {
     if(this.profile.lan&&this.network.canDiscover())this.network.startLan(this.profile.lan).catch(()=>{this.issue=tr('Выбранная сеть недоступна.');this.update();});
     this.lastScan=Date.now();this.timer=setInterval(()=>this.tick(),5000);this.timer.unref();this.tick();
   }
-  update(){if(this.dirty)return;this.dirty=setTimeout(()=>{this.dirty=null;this.changed();},90);}
+  update(){if(this.dirty)return;this.dirty=setTimeout(()=>{this.dirty=null;this.peerMedia.reconcile();this.changed();},90);}
   save(next){
     if(!next.dht)delete next.discoverySeeds;
     this.store.write(next);this.profile=next;this.me=publicCard(next);this.update();
@@ -176,6 +183,37 @@ class DirectService {
       }
     }
     return result;
+  }
+  // The renderer supplies only a room peer ID. Resolve it to the exact device
+  // and currently authenticated room-control wire here, never by name or IP.
+  mediaRoute(peer){
+    const room=this.roomInfo(),token=this.roomToken();
+    if(this.strict||this.paused||!this.profile?.dht||!this.me||!token||!room||room.groupVoice||
+      typeof peer!=='string'||peer===room.selfId||!room.peers?.some(p=>p.id===peer))return null;
+    let link,wire;
+    if(room.role==='host'&&this.publishRoom&&room.invite){
+      const tunnel=[...this.tunnels.values()].find(t=>t.peer===peer&&t.invite===room.invite&&!t.raw.destroyed);
+      const grant=tunnel&&this.grants.get(tunnel.device);
+      if(!tunnel||!grant?.joined||grant.id!==tunnel.id||grant.invite!==room.invite||grant.person!==tunnel.person)return null;
+      ({link,wire}=tunnel);
+      if(link?.card.id!==tunnel.person||link?.card.device!==tunnel.device)return null;
+    }else if(room.role==='guest'&&peer===room.hostId&&this.guestAppearance){
+      const guest=this.guestAppearance;
+      wire=token.getLinkWire?.();
+      link=wire&&this.linksTo(guest.person).find(l=>l.card.device===guest.device&&l.wire===wire);
+    }else return null;
+    if(!link||!wire||wire.destroyed||link.wire!==wire||!this.links.has(link)||link.socket.destroyed||
+      link.route!=='dht'||!link.mediaRelay||this.blocked(link.card.id)||
+      this.contact(link.card.id)?.state!=='friend'||!this.contact(link.card.id).devices.includes(link.card.device)||
+      !require('./media-lane.cjs').supportsMediaLane(link.socket))return null;
+    return {room:token,link,wire,role:room.role};
+  }
+  mediaRouteForLink(link,wireId){
+    if(!link?.wire||link.wire.wireId!==wireId)return null;
+    const room=this.roomInfo();if(!room)return null;
+    const peer=room.role==='host'?[...this.tunnels.values()].find(t=>t.link===link&&t.wire===link.wire)?.peer:room.hostId;
+    const scope=this.mediaRoute(peer);
+    return scope?.link===link&&scope.wire===link.wire?scope:null;
   }
   mixRoom(){
     const room=this.roomInfo();
@@ -466,7 +504,7 @@ class DirectService {
     if(this.out?.expires<now)this.cancel(tr('Друг не ответил.'));
     for(const [id,g] of this.grants)if(this.roomInfo()?.invite!==g.invite)this.grants.delete(id);else if(this.linksTo(g.person).some(l=>l.card.device===id && l.wire))g.until=now+150000;else if(g.until<now)this.grants.delete(id);
   }
-  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,fileChunks:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1};}
+  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,fileChunks:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
   message(l,m){
     const c=l.card,f=this.contact(c.id);
     if(this.strict||this.paused||!this.links.has(l)||l.socket.destroyed||this.blocked(c.id))return;
@@ -492,6 +530,7 @@ class DirectService {
     if((m.kind==='yes'||m.kind==='known') && (f?.state==='invited'||f?.state==='friend')){
       if(f.state==='invited')this.setFriend({...f,state:'friend'});
       l.roomPeople=m.roomPeople===1;
+      l.mediaRelay=m.mediaRelay===1;
       l.groupAppearance=m.groupAppearance===1;
       l.groupPalettes=l.groupAppearance&&m.groupPalettes===1;
       if(l.lanFiles!==(m.lanFiles===1)){l.lanFiles=m.lanFiles===1;this.update();}
@@ -521,6 +560,7 @@ class DirectService {
     if(m.kind==='no'&&f?.state==='invited'){this.forget(f.id);this.notice(tr('Заявка отклонена.'));return;}
     if(f?.state!=='friend')return;
     l.lastSeen=performance.now();
+    if(m.kind==='media-key'){this.mediaKeys.receive(l,m);return;}
     if(m.kind==='room-person'||m.kind==='room-people'){this.roomPeople.receive(l,m);return;}
     if(m.kind==='group-voice'){this.voiceChannels.receive(l,m);return;}
     if(m.kind==='group-file'){if(this.groups.fileAllowed(l))void this.groups.files?.receive(l,m).catch(()=>{});return;}
@@ -642,7 +682,7 @@ class DirectService {
       let localPort;
       raw.once('connect',()=>{
         if(wire.destroyed || this.grants.get(c.device)!==g){raw.destroy();return;}
-        localPort=raw.localPort;this.tunnels.set(localPort,{...g,device:c.device,route:l.route,raw});
+        localPort=raw.localPort;this.tunnels.set(localPort,{...g,device:c.device,route:l.route,raw,link:l,wire});
       });
       raw.once('close',()=>{if(this.tunnels.get(localPort)?.raw===raw)this.tunnels.delete(localPort);});
       const wire=l.makeWire(m.id);raw.on('error',()=>wire.destroy());wire.once('close',()=>raw.destroy());raw.once('close',()=>wire.destroy());wire.pipe(raw).pipe(wire);return;
@@ -748,6 +788,7 @@ class DirectService {
   }
   async stop(){
     this.lastRefresh=0;this.lastRouteChange=0;
+    const mediaClosed=this.peerMedia.close();
     this.relay.stop();this.relayWait.clear();
     this.flushSeen();
     this.voiceChannels.close();
@@ -756,7 +797,7 @@ class DirectService {
     this.game.invitations.clear();this.game.leave();const released=this.gameNet.stop();
     clearInterval(this.timer);this.timer=null;clearTimeout(this.dirty);this.dirty=null;
     for(const s of this.allSockets)s.destroy();
-    await Promise.all([this.network.stop(),released,files,groups,Promise.allSettled([...this.game.files.work])]);
+    await Promise.all([this.network.stop(),released,files,groups,mediaClosed,Promise.allSettled([...this.game.files.work])]);
   }
 }
 module.exports={DirectService};
