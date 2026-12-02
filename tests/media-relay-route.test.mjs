@@ -131,11 +131,13 @@ test('a failed local adapter returns to ordinary ICE and a manual retry can prep
   f.pc.connectionState='failed';f.pc.iceConnectionState='failed';
   f.media.maybeRestart(f.ep);await f.ep.queue;
   assert.equal(f.ep.linkRelayActive,true);
-  available=false;f.ep.lastRestart=0;f.media.routeChanged(f.ep,'retry');await f.ep.queue;
+  // Move both local timing guards back: manual retries retain the real minimum
+  // spacing between completed negotiations, even if a provider was slow.
+  available=false;f.ep.lastRestart=f.ep.lastRestartFinished=0;f.media.routeChanged(f.ep,'retry');await f.ep.queue;
   assert.equal(f.ep.linkRelayActive,false);assert.equal(f.ep.linkRelay.state,'unavailable');
   assert.deepEqual(f.ep.linkRelay.servers,[]);
   assert.deepEqual(f.configs.at(-1).iceServers,[stun]);assert.equal(f.signals.at(-1).data.mediaRelay,undefined);
-  available=true;f.ep.lastRestart=0;f.media.routeChanged(f.ep,'retry');await f.ep.queue;
+  available=true;f.ep.lastRestart=f.ep.lastRestartFinished=0;f.media.routeChanged(f.ep,'retry');await f.ep.queue;
   assert.equal(f.ep.linkRelayActive,true);assert.equal(calls,3);
   assert.equal(f.signals.at(-1).data.mediaRelay,true);
 });

@@ -157,6 +157,7 @@ async function main() {
     arch,
     electron: version,
     electronRuntimeSHA256: expectedHash,
+    integrity: await require('../src/install-integrity.cjs').buildIntegrityManifest(output),
     builtAt: new Date().toISOString(),
     signedByCRAFTCODE: false,
     updateChecks: 'Packaged Windows x64 only: public GitHub release metadata once a day by default after network policy is loaded; adjustable in Help / Updates. Relay-only mode suppresses all GitHub checks. Installer downloads require a user action.',
@@ -165,6 +166,7 @@ async function main() {
   };
   await fsp.writeFile(path.join(output, 'BUILD-INFO.json'), JSON.stringify(manifest, null, 2) + '\n');
   await verifyAppSource(path.join(root, 'src'), path.join(applicationDirectory, 'src'));
+  await require('./verify-windows-payload.cjs').verifyWindowsPayload(output,arch);
   process.stdout.write(`Portable application ready: ${output}\nRun CRAFTCODE-LINK.exe; Node.js is not required on the receiving computer.\n`);
 }
 

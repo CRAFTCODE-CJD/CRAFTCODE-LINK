@@ -7,6 +7,9 @@ const {readSeeds}=require('./discovery-seeds.cjs');
 const PORT=45864,GROUP='239.255.42.97';
 // Includes finding the peer, exchanging keys and HyperDHT's ~35s NAT probe.
 const DHT_DIAL_TIMEOUT=60000;
+// Merge bursts from adapter enumeration and NAT updates, without letting a
+// soft notification delay a confirmed binding replacement or a wakeup.
+const ROUTE_SETTLE_MS=1000,ROUTE_COOLDOWN_MS=12000;
 // Store a small, short-lived diagnosis, never raw errors, peer addresses or keys in UI reports.
 const DIAL_ISSUE_AGE=120000;
 const dialReason=code=>code==='HOLEPUNCH_DOUBLE_RANDOMIZED_NATS'?'double-nat':
@@ -17,6 +20,14 @@ const topic=id=>crypto.createHash('sha256').update('CRAFTCODE LINK friends v1:'+
 function interfaces(){
   let addresses;try{addresses=os.networkInterfaces();}catch{return [];}
   return Object.entries(addresses).flatMap(([name,entries])=>entries.filter(e=>e.family==='IPv4'&&!e.internal && !e.address.startsWith('169.254.')).map(e=>({name,address:e.address,netmask:e.netmask})));
+}
+function routeBindings(nics){
+  try{
+    // Keep virtual and user-selected LAN interfaces eligible. We cannot infer
+    // the actual internet route from an adapter's name, subnet or netmask.
+    // These identities stay in memory and are never exported to diagnostics.
+    return new Set(nics().map(n=>JSON.stringify([n.name,n.address,n.netmask])));
+  }catch{return new Set();}
 }
 const ipNum=s=>s.split('.').reduce((n,x)=>(n<<8)|Number(x),0)>>>0;
 function localTo(ip,nic){return (ipNum(ip)&ipNum(nic.netmask))===(ipNum(nic.address)&ipNum(nic.netmask));}
@@ -44,24 +55,27 @@ class Networks {
       if(!listening){
         const options={ephemeral:true,nodes:readSeeds(this.profile().discoverySeeds)?.nodes||[]};
         node=this.dht=this.dhtFactory?this.dhtFactory(options):new DHT(options);
-        // HyperDHT refreshes its own routing table. LINK also needs to replace
-        // pending contact searches and republish the profile on the new route.
-        const changedRoute=()=>{
-          if(this.dht!==node||!this.dhtListening||!this.canDiscover()||this.routeTimer)return;
-          this.routeTimer=setTimeout(()=>{
-            this.routeTimer=null;
-            if(this.dht===node&&this.canDiscover())this.routeChanged?.();
-          },1000);
-          this.routeTimer.unref();
+        // HyperDHT refreshes its own routing table. An unrelated adapter can
+        // appear while the existing route remains usable. Keep slow pending
+        // handshakes until there is stronger evidence that their path changed.
+        let bindings=routeBindings(this.nics);
+        const changedRoute=reason=>{
+          if(this.dht!==node||!this.dhtListening||!this.canDiscover()||!this.profile()?.dht)return;
+          const next=routeBindings(this.nics);
+          const replaced=bindings.size>0&&next.size>0&&![...next].some(key=>bindings.has(key));
+          // An empty enumeration can be transient. Retain the last known
+          // bindings so a following actual replacement is still recognized.
+          if(next.size)bindings=next;
+          this.queueRouteChange(node,{soft:reason!=='wakeup'&&!replaced,reason});
         };
-        node.on?.('network-change',changedRoute);
-        node.on?.('wakeup',changedRoute);
+        node.on?.('network-change',()=>changedRoute('interface'));
+        node.on?.('wakeup',()=>changedRoute('wakeup'));
         // A tunnel can change the observed public IP without adding an interface.
         // Port variation alone is normal on some NATs. Keep this address in memory.
         let publicHost=node.host;
         node.on?.('nat-update',host=>{
           if(!host)return;
-          if(publicHost&&host!==publicHost)changedRoute();
+          if(publicHost&&host!==publicHost)changedRoute('nat');
           publicHost=host;
         });
         this.server=node.createServer({shareLocalAddress:false},s=>{
@@ -84,8 +98,12 @@ class Networks {
       const failures=Math.min(5,(this.dhtFailures||0)+1);
       // A bound listener may have lost its route. Keep live calls/files, but
       // bootstrap a fresh node after repeated publication failures on an idle one.
-      if(!listening||(failures>=2&&!this.hasDhtLinks())){
-        clearTimeout(this.routeTimer);this.routeTimer=null;
+      // Publication and a pending handshake are separate. A few failed
+      // announcements alone need not kill a slow dial; bounded repeated
+      // failures still retire an idle/broken node even under pending traffic.
+      const pending=this.lookups.size||this.dialing.size;
+      if(!listening||(failures>=2&&!this.hasDhtLinks()&&(!pending||failures>=5))){
+        this.clearRouteChanges();
         this.cancelLookups();this.cancelDials();
         this.dht=null;this.server=null;this.dhtListening=false;
         if(node)await node.destroy({force:true}).catch(()=>{});
@@ -95,6 +113,47 @@ class Networks {
       this.dhtFailures=failures;
       this.dhtDue=Date.now()+Math.min(60000,5000*2**(this.dhtFailures-1));
     }finally{clearTimeout(timer);if(current()){this.cancelPublication=null;this.changed?.();}}
+  }
+  queueRouteChange(node,event){
+    // All callers belong to the current node. Retain hard severity and its
+    // reason when later soft notifications arrive during the debounce.
+    if(!this.pendingRoute||this.pendingRoute.soft)this.pendingRoute=event;
+    this.scheduleRouteChange(node);
+  }
+  routeChangeLive(node){return this.dht===node&&this.dhtListening&&this.canDiscover()&&this.profile()?.dht;}
+  scheduleRouteChange(node){
+    if(!this.routeChangeLive(node)||!this.pendingRoute||this.routeTimer)return;
+    if(this.routeCooldown&&(this.cooldownHard||this.pendingRoute.soft))return;
+    const timer=setTimeout(()=>{
+      if(this.routeTimer!==timer)return;
+      this.routeTimer=null;
+      if(!this.routeChangeLive(node))return this.clearRouteChanges();
+      const change=this.pendingRoute;this.pendingRoute=null;
+      if(!change)return;
+      this.coolRouteChanges(node,!change.soft);
+      this.routeChanged?.(change);
+    },ROUTE_SETTLE_MS);
+    this.routeTimer=timer;timer.unref();
+  }
+  coolRouteChanges(node,hard){
+    clearTimeout(this.routeCooldown);this.cooldownHard=hard;
+    const timer=setTimeout(()=>{
+      if(this.routeCooldown!==timer)return;
+      this.routeCooldown=null;this.cooldownHard=false;
+      if(!this.routeChangeLive(node))return this.clearRouteChanges();
+      this.scheduleRouteChange(node);
+    },ROUTE_COOLDOWN_MS);
+    this.routeCooldown=timer;timer.unref();
+  }
+  manualRouteRefresh(){
+    // The user's explicit retry already covers events waiting in the debounce.
+    // Do not cancel the fresh attempts again one second later.
+    this.clearRouteChanges();
+    if(this.routeChangeLive(this.dht))this.coolRouteChanges(this.dht,true);
+  }
+  clearRouteChanges(){
+    clearTimeout(this.routeTimer);clearTimeout(this.routeCooldown);
+    this.routeTimer=null;this.routeCooldown=null;this.pendingRoute=null;this.cooldownHard=false;
   }
   noise(s,expected,node=this.dht){
     s.on('error',()=>{});
@@ -182,7 +241,7 @@ class Networks {
   }
   stopDht(retain=[]){
     const old=this.dht,server=this.server;
-    clearTimeout(this.routeTimer);this.routeTimer=null;
+    this.clearRouteChanges();
     this.dialIssues.clear();
     this.cancelLookups();this.cancelDials();
     this.dhtEpoch=(this.dhtEpoch||0)+1;this.dhtAttempt=null;this.dhtDue=0;this.dhtFailures=0;this.dhtListening=false;

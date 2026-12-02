@@ -1,0 +1,83 @@
+'use strict';
+
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const {buildIntegrityManifest,verifyInstalledVersion,integrityComponentNames}=require('../src/install-integrity.cjs');
+
+async function fixture(t){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-version-fixture-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const runtime={installed:true,root,version:'1.2.3',platform:'win32',arch:'x64',electron:'45.2.3'};
+  const pkg={name:'craftcode-link',main:'src/entry.cjs',version:runtime.version};
+  for(const name of integrityComponentNames){
+    const file=path.join(root,name);
+    await fs.mkdir(path.dirname(file),{recursive:true});
+    await fs.writeFile(file,name==='resources/app/package.json'?JSON.stringify(pkg):'synthetic component '+name);
+  }
+  const metadata={application:'CRAFTCODE LINK',version:runtime.version,platform:runtime.platform,arch:runtime.arch,electron:runtime.electron,
+    integrity:await buildIntegrityManifest(root)};
+  const write=()=>fs.writeFile(path.join(root,'BUILD-INFO.json'),JSON.stringify(metadata));
+  await write();
+  return {root,runtime,pkg,metadata,write,verify:()=>verifyInstalledVersion(runtime)};
+}
+
+test('a complete version inventory verifies fixed packaged components only',async t=>{
+  const f=await fixture(t);
+  await fs.writeFile(path.join(f.root,'unrelated-private-note.txt'),'not examined');
+  assert.deepEqual(await f.verify(),{status:'ok',issues:[]});
+  assert.deepEqual(await verifyInstalledVersion({installed:false}),{status:'not-packaged',issues:[]});
+});
+
+test('stale BUILD-INFO, package metadata and runtime all report fixed issue codes',async t=>{
+  const f=await fixture(t);
+  f.metadata.version='1.2.2';f.metadata.electron='45.2.2';
+  await f.write();
+  f.pkg.version='1.2.1';
+  await fs.writeFile(path.join(f.root,'resources/app/package.json'),JSON.stringify(f.pkg));
+  const result=await f.verify();
+  assert.equal(result.status,'mismatch');
+  assert.deepEqual(new Set(result.issues),new Set(['build-version','build-runtime','package-version','package-metadata']));
+  assert(!JSON.stringify(result).includes(f.root));
+  assert(!JSON.stringify(result).includes('1.2.2'));
+});
+
+test('same-sized stale executable and damaged or missing native helpers are not accepted',async t=>{
+  const f=await fixture(t);
+  const exe=path.join(f.root,'CRAFTCODE-LINK.exe'),bin=path.join(f.root,'resources/app/bin');
+  const before=await fs.readFile(exe);before[0]^=1;await fs.writeFile(exe,before);
+  await fs.writeFile(path.join(bin,'link-peer-turn.exe'),'truncated');
+  await fs.unlink(path.join(bin,'link-audio.exe'));
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['app-executable','media-helper','audio-helper']});
+});
+
+test('untrusted inventory paths and unbounded expected lengths are never read',async t=>{
+  const f=await fixture(t);
+  delete f.metadata.integrity.files['CRAFTCODE-LINK.exe'];
+  f.metadata.integrity.files['../private-note.txt']={bytes:1,sha256:'0'.repeat(64)};
+  await f.write();
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['catalog-invalid']});
+  delete f.metadata.integrity.files['../private-note.txt'];
+  f.metadata.integrity.files['CRAFTCODE-LINK.exe']={bytes:Number.MAX_SAFE_INTEGER,sha256:'0'.repeat(64)};
+  await f.write();
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['catalog-invalid']});
+});
+
+test('missing and oversized build metadata report mismatch without exposing content',async t=>{
+  const f=await fixture(t);
+  const p=path.join(f.root,'BUILD-INFO.json');await fs.unlink(p);
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['build-info']});
+  await fs.writeFile(p,Buffer.alloc(64*1024+1));
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['build-info']});
+  assert.deepEqual(await verifyInstalledVersion({...f.runtime,root:path.join(f.root,'missing')}),{status:'unavailable',issues:['read-failed']});
+});
+
+test('linked component directory cannot masquerade as an installed helper',async t=>{
+  const f=await fixture(t);
+  const bin=path.join(f.root,'resources/app/bin'),original=path.join(f.root,'detached-fixture');
+  await fs.rename(bin,original);
+  await fs.symlink(original,bin,process.platform==='win32'?'junction':'dir');
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['media-helper','audio-helper','lan-helper','lan-driver']});
+});

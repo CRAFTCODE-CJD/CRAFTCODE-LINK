@@ -25,7 +25,8 @@ async function sample(){
   const audio=rows.find(s=>s.type==='inbound-rtp'&&s.mid==='0');
   const video=rows.find(s=>s.type==='inbound-rtp'&&s.mid==='1');
   return {state:pc.connectionState,ice:pc.iceConnectionState,local:local?.candidateType,remote:remote?.candidateType,
-    protocol:local?.relayProtocol,audio:audio?.bytesReceived||0,video:video?.bytesReceived||0,frames:video?.framesDecoded||0};
+    protocol:local?.relayProtocol,generation:pc.localDescription?.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1].trim(),
+    audio:audio?.bytesReceived||0,video:video?.bytesReceived||0,frames:video?.framesDecoded||0};
 }
 module.exports=async(host,guest)=>{
   for(const {page,app} of [host,guest]){
@@ -53,12 +54,22 @@ module.exports=async(host,guest)=>{
   assert(after.audio>before.audio&&after.video>before.video&&after.frames>before.frames);
   assert.deepEqual(await guest.page.evaluate(()=>window.craftlink.direct({op:'media-relay-ice',owner:'wrong-profile',peerId:'host',reason:'retry'})),[]);
   console.log('PASS LINK media recovery: nominated local and remote relay candidates, bidirectional decoded audio, received video bytes',after.video-before.video,'decoded frames',after.frames-before.frames);
+  // Both clients observe unrelated VPN-like adapter changes while their
+  // authenticated LINK path remains live. The active bridge must stay usable.
+  for(let i=0;i<3;i++){
+    await Promise.all([host,guest].map(({app})=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents
+      .send('craftlink:event',{type:'network-route-changed',added:1,removed:0,changed:0}))));await wait(400);
+  }
+  await wait(4500);const observed=await guest.page.evaluate(sample);
+  assert.equal(observed.generation,after.generation);assert(observed.audio>after.audio&&observed.frames>after.frames);
+  for(const {app} of [host,guest])assert.equal(await app.evaluate(()=>globalThis.qaMediaBridges.filter(b=>!b.stats().closed).length),1);
+  console.log('PASS active LINK fallback remains on the same ICE generation after both clients observe adapter changes');
   await guest.page.click('#networkHelpBtn');await guest.page.click('#helpConnectivity');
   const retry=guest.page.locator('#retryMedia');assert.equal(await retry.innerText(),'Резервное подключение');
   await retry.focus();await guest.page.keyboard.press('Enter');await guest.page.keyboard.press('Escape');
   await guest.page.waitForFunction(()=>window.qaPC?.connectionState==='connected',null,{timeout:40000});
   await wait(1800);const retried=await guest.page.evaluate(sample);
-  assert(retried.frames>after.frames&&retried.audio>after.audio);
+  assert(retried.frames>observed.frames&&retried.audio>observed.audio);
   console.log('PASS keyboard fallback action in call diagnostics preserves received voice and video');
   // Drop 1 in 25 datagrams in each direction, without altering any OS route.
   for(const {app} of [host,guest])await app.evaluate(()=>{globalThis.qaMediaLossEvery=25;});

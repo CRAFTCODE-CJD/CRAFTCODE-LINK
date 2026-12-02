@@ -122,6 +122,9 @@ func commit(p, base string) error {
 			return err
 		}
 	}
+	if err = verifyBuildInventory(s); err != nil {
+		return err
+	}
 	preserved, err := installationContents(p)
 	if err != nil {
 		return err
@@ -315,6 +318,9 @@ func main() {
 		}
 		if errors.Is(err, cleanupPending) {
 			os.Exit(4)
+		}
+		if errors.Is(err, inconsistentPayload) {
+			os.Exit(5)
 		}
 		os.Exit(1)
 	}

@@ -9,6 +9,7 @@
 !insertmacro MaintenanceText InstallFiles "Установка файлов программы в $INSTDIR…" "Installing application files in $INSTDIR…"
 !insertmacro MaintenanceText TryCleanupOnExit "Файлы программы установлены. Повторим очистку временной копии при закрытии мастера: $R9" "Application files installed. Setup will retry removing this temporary folder on exit: $R9"
 !insertmacro MaintenanceText InstallFilesFailed "Не удалось установить файлы программы в $INSTDIR (код $0).$\r$\n$1" "Could not install application files in $INSTDIR (code $0).$\r$\n$1"
+!insertmacro MaintenanceText InstallVersionFailed "Файлы программы не соответствуют версии установщика. Скачайте официальный установщик ещё раз; данные профиля не изменены." "The application files do not match this installer version. Download the official installer again; your profile data is unchanged."
 !insertmacro MaintenanceText RegisterVersion "Регистрация версии ${VERSION} в Windows…" "Registering version ${VERSION} with Windows…"
 !insertmacro MaintenanceText RegistryFailed "Windows не удалось записать сведения о версии ${VERSION} для текущего пользователя." "Windows could not register version ${VERSION} for the current user."
 !insertmacro MaintenanceText FinishedLog "Готово. Нажмите «Далее», когда закончите просмотр журнала." "Done. Choose Next when you finish reviewing the log."

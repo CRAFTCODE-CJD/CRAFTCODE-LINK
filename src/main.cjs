@@ -10,6 +10,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { joinRecoveringGuest }=require('./core/reconnect.cjs');
 const { startHost } = require('./core/session.cjs');
+const { InterfaceObserver } = require('./core/interface-observer.cjs');
 
 const { AccountProfile } = require('./friends/account-profile.cjs');
 const { providers, getProvider } = require('./renderer/providers.mjs');
@@ -131,16 +132,12 @@ function sendEvent(value) {
   }
 }
 
-// Compare only in memory. The renderer receives a change notification without any address.
-let lastInterfaces;
+// Capture the baseline at room entry, and report only aggregate changes.
+const interfaceObserver=new InterfaceObserver(()=>os.networkInterfaces());
 const interfaceTimer=setInterval(()=>{
-  if(!currentRoom){lastInterfaces=undefined;return;}
-  try {
-    const snapshot=Object.entries(os.networkInterfaces()).flatMap(([name,addresses])=>
-      (addresses||[]).filter(a=>!a.internal).map(a=>[name,a.family,a.address,a.netmask].join('/'))).sort().join('|');
-    if(lastInterfaces!==undefined && snapshot!==lastInterfaces)sendEvent({type:'network-route-changed'});
-    lastInterfaces=snapshot;
-  } catch { /* ICE state events remain available. */ }
+  if(!currentRoom){interfaceObserver.stop();return;}
+  const change=interfaceObserver.poll();
+  if(change)sendEvent({type:'network-route-changed',...change});
 },3000);
 interfaceTimer.unref();
 
@@ -160,6 +157,13 @@ function environmentInfo() {
     udpMax: UDP_MAX,
   };
 }
+let installationCheck;
+function installationInfo(){
+  if(!installationCheck)installationCheck=require('./install-integrity.cjs').verifyInstalledVersion({installed:app.isPackaged&&process.platform==='win32',
+    root:path.dirname(process.execPath),version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron})
+    .catch(()=>({status:'unavailable',issues:['read-failed']}));
+  return installationCheck;
+}
 
 async function closeRoom(preserveSwitch) {
   const shelfClosing=clearShelf();
@@ -176,6 +180,7 @@ async function closeRoom(preserveSwitch) {
   lastSources.clear();
   const room = currentRoom;
   currentRoom = null;
+  interfaceObserver.stop();
   direct?.presence();
   await Promise.all([shelfClosing,room?.close(),mediaClosing]);
 }
@@ -204,6 +209,7 @@ async function openRoom(kind, options, adoptGuest) {
       }
       if (event.type === 'closed') {
         currentRoom = null;
+        interfaceObserver.stop();
         clearShelf()?.catch(()=>{});clearCapture();
       }
       if(['roster','closed','network-reconnecting','network-rejoined'].includes(event.type))direct?.presence();
@@ -217,6 +223,7 @@ async function openRoom(kind, options, adoptGuest) {
       throw new Error(earlyClosed ? tr('Комната закрылась во время подключения.') : tr('Подключение отменено.'));
     }
     currentRoom = room;
+    interfaceObserver.start();
     direct?.presence();
     const info = room.getInfo();
     // Flush only after the invoke result is queued for the renderer. The UI also
@@ -225,7 +232,7 @@ async function openRoom(kind, options, adoptGuest) {
       if (generation !== roomGeneration || quitting) return;
       eventDeliveryReady = true;
       for (const event of queuedEvents) {
-        if (event.type === 'closed') {currentRoom = null;clearShelf()?.catch(()=>{});clearCapture();}
+        if (event.type === 'closed') {currentRoom = null;interfaceObserver.stop();clearShelf()?.catch(()=>{});clearCapture();}
         if(['roster','closed','network-reconnecting','network-rejoined'].includes(event.type))direct?.presence();
         sendEvent(event);
       }
@@ -375,6 +382,7 @@ function registerIPC() {
       mainWindow.webContents.setWebRTCIPHandlingPolicy(raw.proxyOnly === true ? 'disable_non_proxied_udp' : 'default_public_and_private_interfaces');
       internetRoom = true;
       currentRoom = { close: async () => {}, getInfo: () => ({ role:'internet' }) };
+      interfaceObserver.start();
       direct?.presence();
       return;
     }
@@ -390,7 +398,7 @@ function registerIPC() {
     if(choice.automatic===choice.applied||quitting)return;
     app.relaunch();app.quit();
   });
-  handle('environment', () => environmentInfo());
+  handle('environment', async () => ({...environmentInfo(),installation:await installationInfo()}));
   handle('recording-privacy', async action=>{
     if(process.platform!=='win32')return null;
     if(action==='status')return Object.fromEntries(['microphone','camera'].map(device=>[device,systemPreferences.getMediaAccessStatus(device)]));

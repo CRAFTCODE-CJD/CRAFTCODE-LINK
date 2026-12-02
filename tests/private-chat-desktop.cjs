@@ -115,6 +115,7 @@ async function run(){
       const DHT=ownRequire('hyperdht'),{Networks}=ownRequire('./src/direct/networks.cjs');
       const publish=Networks.prototype.publishDht;
       Networks.prototype.publishDht=function(epoch){
+        if(process.env.LINK_QA_MEDIA_ROUTE==='1')globalThis.qaNetworks=this;
         this.dhtFactory=()=>new DHT({bootstrap:${JSON.stringify(net.bootstrap)},host:process.env.LINK_CHAT_TEST_IP,firewalled:false,ephemeral:true});
         return publish.call(this,epoch);
       };

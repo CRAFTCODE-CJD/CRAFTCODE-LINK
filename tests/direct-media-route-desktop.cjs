@@ -22,9 +22,9 @@ async function sample() {
     track: document.querySelector('#remoteVideo').srcObject?.getVideoTracks()[0]?.id
   };
 }
-function networkChanged(client) {
-  return client.app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents
-    .send('craftlink:event', {type:'network-route-changed'}));
+function networkChanged(client,change={added:1,removed:0,changed:0}) {
+  return client.app.evaluate(({BrowserWindow},details) => BrowserWindow.getAllWindows()[0].webContents
+    .send('craftlink:event', {type:'network-route-changed',...details}),change);
 }
 module.exports = async (host, guest) => {
   const initial = await localNat();
@@ -52,17 +52,38 @@ module.exports = async (host, guest) => {
     const before = await guest.page.evaluate(sample);
     assert(before.frames>0 && before.audio>0 && before.track && before.generation && before.publicPort);
     assert(initial.stats().forwarded>0);
-    await networkChanged(guest);
-    await wait(4500); // The path probe times out after 3.5s if it did not reach the host.
+    // Simulate a burst of unrelated adapter notifications while both clients
+    // are still transmitting normally. No OS VPN/firewall changes are made.
+    for(let i=0;i<3;i++){await Promise.all([networkChanged(host),networkChanged(guest)]);await wait(400);}
+    // Exercise the real discovery-layer notification independently of the
+    // main-process interface hint, on the fixture's private HyperDHT node.
+    for(const {app} of [host,guest])await app.evaluate(()=>globalThis.qaNetworks.dht.emit('network-change'));
+    await wait(4500);
     const healthy = await guest.page.evaluate(sample);
     assert.equal(healthy.generation,before.generation,'a healthy direct call restarted ICE when another adapter appeared');
     assert(healthy.frames>before.frames && healthy.audio>before.audio);
-    console.log('PASS working direct-profile route survives adapter event with the same ICE generation, voice and decoded frames');
+    console.log('PASS working direct-profile route survives simultaneous adapter-event burst with the same ICE generation, voice and decoded frames');
 
+    // A transient interruption during interface settling must not churn ICE
+    // if the old mapping starts delivering packets again before probe expiry.
+    initial.shape({offline:true});await Promise.all([networkChanged(host),networkChanged(guest)]);
+    await wait(900);initial.shape(null);await wait(4500);
+    const transient=await guest.page.evaluate(sample);
+    assert.equal(transient.generation,healthy.generation,'brief adapter settling restarted healthy ICE');
+    assert(transient.audio>healthy.audio&&transient.frames>healthy.frames);
+    console.log('PASS brief simulated route interruption recovers without replacing ICE generation');
+
+    // The adapter can be visible and the first probe succeed well before its
+    // route actually changes. Retire the mapping 13s after the notification;
+    // do not send a second notification at the moment of failure.
+    await networkChanged(guest);
+    await wait(13000);
+    const beforeFailure=await guest.page.evaluate(sample);
+    assert.equal(beforeFailure.generation,transient.generation);
+    assert(beforeFailure.audio>transient.audio&&beforeFailure.frames>transient.frames);
     for (const {page} of [host,guest])await page.evaluate(port=>{window.qaStunPort=port;},changed.port);
     initial.shape({offline:true});
     const start = Date.now();
-    await networkChanged(guest);
     let next, progress;
     while(Date.now()-start<65000){
       const current=await guest.page.evaluate(sample);
@@ -79,7 +100,33 @@ module.exports = async (host, guest) => {
     const elapsed=Date.now()-start;
     await receivedVoice(guest.page,'0');
     await count(host.page,2);await count(guest.page,2);
-    console.log('PASS direct-profile call recovered through a new mapping, after',elapsed,'ms; new audio bytes',
+    console.log('PASS delayed route break after adapter notification recovered through new mapping after',elapsed,'ms; new audio bytes',
       progress.audio-next.audio,'decoded frames',progress.frames-next.frames,'old mapping dropped packets',initial.stats().dropped);
+
+    // Switch back to the original live route while the call is still open,
+    // modelling tunnel removal. Both clients get a removal event.
+    initial.shape(null);
+    for(const {page} of [host,guest])await page.evaluate(port=>{window.qaStunPort=port;},initial.port);
+    changed.shape({offline:true});const returnedAt=Date.now();
+    await Promise.all([networkChanged(host,{added:0,removed:1,changed:0}),networkChanged(guest,{added:0,removed:1,changed:0})]);
+    let returned,previous;
+    while(Date.now()-returnedAt<65000){
+      const current=await guest.page.evaluate(sample);
+      if(current.publicPort&&current.publicPort!==progress.publicPort&&current.generation!==progress.generation){
+        if(previous&&current.frames>previous.frames&&current.audio>previous.audio){returned=current;break;}
+        previous=current;
+      }
+      await wait(250);
+    }
+    assert(returned,'the direct call must recover when the simulated tunnel is removed');
+    assert.equal(returned.track,before.track);await receivedVoice(guest.page,'0');await count(host.page,2);await count(guest.page,2);
+    console.log('PASS simulated tunnel removal restores voice and decoded frames after',Date.now()-returnedAt,'ms');
+    await guest.page.click('#networkHelpBtn');await guest.page.click('#helpConnectivity');await guest.page.click('#technicalReport summary');
+    await guest.page.waitForFunction(()=>document.querySelector('#mediaDiagnostics')?.textContent.includes('Хронология связи'),null,{timeout:10000});
+    const report=await guest.page.locator('#mediaDiagnostics').innerText();
+    assert.match(report,/Изменились интерфейсы/);assert.match(report,/Мягкое обновление поиска LINK/);
+    assert.match(report,/Восстановление медиа начато/);
+    assert.doesNotMatch(report,/127\.0\.0\.1|192\.0\.2\.|credential|password|turn:/i);
+    console.log('PASS technical report contains bounded anonymized network timeline');
   } finally { changed?.close();initial.close(); }
 };

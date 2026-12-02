@@ -173,6 +173,10 @@ def verify_output(source, version, tracked, work, seven_zip):
     subprocess.run([seven_zip, 'x','-y', '-o'+str(extracted), str(installer)], check=True, stdout=subprocess.DEVNULL)
     if tree_hashes(extracted / '$R9') != payload:
         raise ValueError('NSIS embedded application differs from the portable archive.')
+    # Check the final embedded version inventory as well as equality with the
+    # portable bytes. Historical refs pre-dating the inventory remain buildable.
+    if (source / 'scripts/verify-windows-payload.cjs').is_file():
+        subprocess.run(['node','scripts/verify-windows-payload.cjs',str(extracted/'$R9'),'x64'],cwd=source,check=True)
     return assets
 
 

@@ -9,6 +9,11 @@ export const MAX_PARTICIPANTS = 8;
 export const ROLES = Object.freeze(['voice', 'screen', 'system']);
 export const UDP_MIN = 45832;
 export const UDP_MAX = 45863;
+// Interface notifications can precede Chromium's actual rebind by many seconds.
+// One bounded watch per endpoint coalesces repeated notifications and never forces
+// ICE restart while the selected path is demonstrably alive.
+const ROUTE_WATCH_INTERVAL=4000, ROUTE_WATCH_WINDOW=24000, ROUTE_WATCH_LIMIT=36000, ROUTE_PROBE_TIMEOUT=3500;
+const MIN_RESTART_INTERVAL=1500, ESTABLISHED_FALLBACK_AFTER=6000;
 
 export function trackIndex(slot, role) {
   const r = ROLES.indexOf(role);
@@ -102,7 +107,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null }) {
+  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -115,6 +120,7 @@ export class RoomMedia {
     this.onTrack = onTrack;
     this.onChat = onChat;
     this.onControl = onControl;
+    this.onRouteEvent = onRouteEvent;
     this.watchBuffer = new WatchBuffer(screenOutputDelay);
     this.videoSources = new Map();
     this.videoSourceChanged = videoSourceChanged;
@@ -310,19 +316,24 @@ export class RoomMedia {
         for (const peer of peers) {
           if (peer.id !== this.session.selfId && !this.endpoints.has(peer.id)) {
             const ep = this.createEndpoint(peer.id, peer.slot, this.session.direct ? peer.usePeerIce===true : this.session.usePeerIce);
-            const slots=this.session.internet && peer.mediaSlots===3 ? this.slots : MAX_PARTICIPANTS;
-            for (let slot = 0; slot < slots; slot++) {
-              for (const role of ROLES) {
-                const t = ep.pc.addTransceiver(role === 'screen' ? 'video' : 'audio', {
-                  direction: slot === peer.slot ? 'recvonly' : 'sendonly',
-                  ...(slot === peer.slot ? {} : {sendEncodings: [{active: false}]}),
-                  streams: slot !== peer.slot ? this.senderStreams(slot, role) : [],
-                });
-                const track = this.getTrack(slot, role);
-                if (slot !== peer.slot && track?.readyState === 'live') await t.sender.replaceTrack(track);
+            // A network hint can arrive while these tracks are being assembled.
+            // Negotiate the initial offer on the same endpoint queue as restarts.
+            ep.queue=ep.queue.then(async()=>{
+              const slots=this.session.internet && peer.mediaSlots===3 ? this.slots : MAX_PARTICIPANTS;
+              for (let slot = 0; slot < slots; slot++) {
+                for (const role of ROLES) {
+                  const t = ep.pc.addTransceiver(role === 'screen' ? 'video' : 'audio', {
+                    direction: slot === peer.slot ? 'recvonly' : 'sendonly',
+                    ...(slot === peer.slot ? {} : {sendEncodings: [{active: false}]}),
+                    streams: slot !== peer.slot ? this.senderStreams(slot, role) : [],
+                  });
+                  const track = this.getTrack(slot, role);
+                  if (slot !== peer.slot && track?.readyState === 'live') await t.sender.replaceTrack(track);
+                }
               }
-            }
-            await this.offer(ep);
+              await this.offer(ep);
+            }).catch(e=>{if(!this.closed)this.onError(`${tr("Не удалось подготовить соединение: ")}${e.message}`);});
+            await ep.queue;
           }
         }
         const sourceChanged = peers.some(peer => {
@@ -401,19 +412,14 @@ export class RoomMedia {
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState;
       this.onState({ peerId: id, state });
+      this.iceStateChanged(ep);
       if (state === 'connected') {
-        if(pc.signalingState==='stable')this.recovered(ep);
         clearTimeout(ep.connectionTimer);
         ep.advertisedHeight=undefined;this.publishViewHeights();this.publishShareProfile();
         this.applyEncoding(ep).catch(() => {});
-      } else if (state === 'failed' || state === 'disconnected') {
-        this.scheduleRestart(ep,state==='failed'?300:2500);
       }
     };
-    pc.oniceconnectionstatechange=()=>{
-      if(pc.iceConnectionState==='failed')ep.iceFailures=(ep.iceFailures||0)+1;
-      if(['disconnected','failed'].includes(pc.iceConnectionState))this.scheduleRestart(ep,2500);
-    };
+    pc.oniceconnectionstatechange=()=>this.iceStateChanged(ep);
     ep.connectionTimer = setTimeout(() => {
       if (!this.closed && pc.connectionState !== 'connected') {
         ep.iceTimeouts=(ep.iceTimeouts||0)+1;
@@ -452,7 +458,10 @@ export class RoomMedia {
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
           ep.remotePressureUntil=message.control.rough?Date.now()+6500:0;
         }else if(kind==='route-pong'){
-          if(nonce===ep.probeNonce){clearTimeout(ep.probeTimer);ep.probeTimer=null;}
+          if(ep.probeTimer && nonce===ep.probeNonce){
+            clearTimeout(ep.probeTimer);ep.probeTimer=null;ep.lastRouteProof=Date.now();
+            this.routeEvent(ep,'probe-ok');
+          }
         }else if(kind==='video-source'){
           this.receiveVideoSource(ep,message.control);
         }else if(kind==='video-sources'){
@@ -561,34 +570,86 @@ export class RoomMedia {
     Promise.resolve(this.sendSignal({ peerId, data })).catch(e => { if (!this.closed) this.onError(`${tr("Сигнализация: ")}${e.message}`); });
   }
 
-  async offer(ep, restart = false) {
+  async offer(ep, restart = false, current=()=>!this.closed&&this.endpoints.get(ep.id)===ep) {
     await ep.encodingQueue;
-    if (this.closed || ep.pc.signalingState === 'closed') return;
+    if (!current() || ep.pc.signalingState === 'closed') return;
     this.restoreCameraStreams(ep);
-    await ep.pc.setLocalDescription(stereoDescription(await ep.pc.createOffer({ iceRestart: restart })));
+    const description=stereoDescription(await ep.pc.createOffer({ iceRestart: restart }));
+    if(!current())return;
+    // Once setLocalDescription has begun, finish sending its offer to avoid
+    // stranding the peer in have-local-offer if recovery resolves during it.
+    await ep.pc.setLocalDescription(description);
+    if(this.closed||this.endpoints.get(ep.id)!==ep||ep.pc.signalingState==='closed')return;
     ep.round=(ep.round || 0)+1;
     ep.offerRelay=!!ep.linkRelayActive;
     this.emitSignal(ep.id, { type: 'offer', sdp: mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay), round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{}) });
+    if(restart)this.routeEvent(ep,'restart-offer',ep.routeReason);
+  }
+
+  routeEvent(ep,phase,reason){
+    // No SDP, public/local addresses, candidate IDs, packet contents or peer IDs.
+    if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+    try { this.onRouteEvent({phase,...(Number.isInteger(ep.remoteSlot)?{slot:ep.remoteSlot}:{}),...(reason?{reason}:{})}); } catch {}
+  }
+
+  routeHealth(ep){
+    const {connectionState,iceConnectionState}=ep.pc;
+    if(connectionState==='failed'||iceConnectionState==='failed')return 'failed';
+    if(connectionState==='disconnected'||iceConnectionState==='disconnected')return 'disconnected';
+    if(connectionState==='connected')return 'connected';
+    return 'checking';
+  }
+
+  iceStateChanged(ep){
+    if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+    const state=this.routeHealth(ep),before=ep.lastRouteState;
+    if(before===state)return; // Chromium emits both connection-state and ICE-state events.
+    ep.lastRouteState=state;
+    if(state==='connected'){
+      ep.connectedOnce=true;this.routeEvent(ep,'ice-connected');
+      if(ep.pc.signalingState==='stable')this.recovered(ep);
+    }else if(state==='failed'||state==='disconnected'){
+      ep.outageAt??=Date.now();ep.routeMediaPending=true;
+      this.routeEvent(ep,state==='failed'?'ice-failed':'ice-disconnected');
+      if(state==='failed'){
+        ep.iceFailures=(ep.iceFailures||0)+1;
+        // A newly confirmed ICE failure supersedes a slower disconnected retry.
+        // Do not accelerate every subsequent failed negotiation in the same outage.
+        if(ep.lastUrgentAt===undefined||Date.now()-ep.lastUrgentAt>=8000)ep.urgentRecovery=true;
+      }
+      this.scheduleRestart(ep,state==='failed'?300:2500);
+    }
   }
 
   recovered(ep) {
     clearTimeout(ep.disconnectedTimer);
-    ep.disconnectedTimer=null;
+    ep.disconnectedTimer=null;ep.restartDueAt=null;
+    if(ep.recovery||ep.outageAt!==undefined){
+      ep.recoveryEpoch=(ep.recoveryEpoch||0)+1;
+      this.routeEvent(ep,'restored',ep.routeReason);
+    }
     ep.restartCount=0;ep.nextAttempt=0;
     ep.recovery=false;
     ep.recoveryReason=null;
+    ep.freshOffer=false;ep.linkRelayRequested=false;
+    ep.routeReason=null;ep.outageAt=undefined;ep.urgentRecovery=false;ep.lastUrgentAt=undefined;
   }
 
   scheduleRestart(ep,delay) {
-    if(this.closed || this.endpoints.get(ep.id)!==ep || ep.disconnectedTimer)return;
+    if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+    const due=Date.now()+Math.max(0,delay);
+    if(ep.disconnectedTimer && ep.restartDueAt<=due)return;
+    clearTimeout(ep.disconnectedTimer);ep.restartDueAt=due;
     ep.disconnectedTimer=setTimeout(()=>{
-      ep.disconnectedTimer=null;
-      if(!ep.recovery && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return;
+      ep.disconnectedTimer=null;ep.restartDueAt=null;
+      if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+      if(!ep.recovery && this.routeHealth(ep)==='connected')return;
       this.maybeRestart(ep);
-    },delay);
+    },Math.max(0,delay));
   }
 
-  async updateIce(ep) {
+  async updateIce(ep,current=()=>!this.closed && this.endpoints.get(ep.id)===ep) {
+    if(!current())return;
     if(ep.linkRelayActive && ep.linkRelay?.servers.length){
       ep.pc.setConfiguration({...ep.pc.getConfiguration(),iceServers:ep.linkRelay.servers,iceTransportPolicy:'relay'});
       ep.tcpFallback=false;
@@ -600,7 +661,7 @@ export class RoomMedia {
       this.iceQuery={time:Date.now(),services:Promise.resolve().then(this.refreshIce).catch(()=>[])};
     }
     const servers=await this.iceQuery.services;
-    if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+    if(!current())return;
     const tcp=streamRelays(servers);
     // Pin a recovery attempt to advertised TCP/TLS relay transports. Retry the complete
     // permitted set on the following window if that path also fails.
@@ -614,31 +675,78 @@ export class RoomMedia {
 
   checkRoute(ep){
     if(this.closed || this.endpoints.get(ep.id)!==ep)return;
-    if(ep.pc.connectionState!=='connected' || ep.pc.signalingState!=='stable' || ep.recovery){
-      this.routeChanged(ep);return;
+    const now=Date.now();
+    if(ep.routeWatchTimer){
+      // Extend the window for related notifications, never indefinitely.
+      ep.routeWatchUntil=Math.min(ep.routeWatchLimit,Math.max(ep.routeWatchUntil,now+ROUTE_WATCH_WINDOW));
+      return;
     }
+    ep.routeWatchRounds=ROUTE_WATCH_LIMIT/ROUTE_WATCH_INTERVAL;
+    ep.routeWatchUntil=now+ROUTE_WATCH_WINDOW;ep.routeWatchLimit=now+ROUTE_WATCH_LIMIT;
+    ep.routeMediaPending=true;
+    this.routeEvent(ep,'network-hint');
+    const tick=()=>{
+      if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+      if(ep.routeWatchRounds--<=0||Date.now()>=ep.routeWatchUntil){ep.routeWatchTimer=null;this.routeEvent(ep,'observe-end');return;}
+      ep.routeWatchTimer=setTimeout(tick,ROUTE_WATCH_INTERVAL);
+      this.verifyRoute(ep);
+    };
+    tick();
+  }
+
+  verifyRoute(ep){
+    const health=this.routeHealth(ep);
+    if(health!=='connected'){
+      // Repeated observation ticks never reset a recovery cycle's retry budget.
+      if(!ep.recovery && !ep.restartWork)this.routeChanged(ep,'network');
+      return;
+    }
+    ep.connectedOnce=true;
     if(ep.probeTimer)return;
     ep.probeNonce=(ep.probeNonce || 0)+1;
-    if(!this.sendControl(ep.id,{kind:'route-ping',nonce:ep.probeNonce})){this.routeChanged(ep);return;}
-    ep.probeTimer=setTimeout(()=>{ep.probeTimer=null;this.routeChanged(ep);},3500);
+    if(!this.sendControl(ep.id,{kind:'route-ping',nonce:ep.probeNonce})){
+      // SCTP may be intentionally busy (e.g. active file transfer), absent in
+      // an older call, or still connecting. This alone is not a media failure.
+      this.routeEvent(ep,'probe-busy');return;
+    }
+    const started=Date.now();
+    this.routeEvent(ep,'probe-sent');
+    ep.probeTimer=setTimeout(()=>{
+      ep.probeTimer=null;
+      if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+      this.routeEvent(ep,'probe-missed');
+      // A loaded reliable data channel may delay a pong while WebRTC media or
+      // fresh consent responses continue. Trust measured incoming progress.
+      if(this.routeHealth(ep)==='connected' && (ep.lastRouteProof??-Infinity)>=started)return;
+      if(!ep.recovery&&!ep.restartWork)this.routeChanged(ep,'probe');
+    },ROUTE_PROBE_TIMEOUT);
   }
 
   routeChanged(ep,reason='network'){
+    if(this.closed||this.endpoints.get(ep.id)!==ep)return;
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;
+    ep.restartDueAt=null;
     clearTimeout(ep.probeTimer);ep.probeTimer=null;
-    ep.freshOffer=true;ep.nextAttempt=0;ep.iceErrors.clear();this.iceQuery=null;
-    ep.recoveryReason=reason==='retry'?'retry':null;
+    // A real first outage/manual retry can discard the previous backoff. A
+    // repeated local/remote network notification may not perpetually do so.
+    if(!ep.recovery || reason==='retry'){
+      ep.freshOffer=true;ep.nextAttempt=0;ep.iceErrors.clear();this.iceQuery=null;
+      ep.routeReason=reason;ep.recoveryReason=reason==='retry'?'retry':null;
+    }
+    ep.outageAt??=Date.now();ep.routeMediaPending=true;
     if(reason==='retry' && ep.linkRelay)ep.linkRelay.nextAttempt=0;
     this.maybeRestart(ep);
   }
 
-  async prepareLinkRelay(ep,reason){
-    if(!ep.linkRelay || this.closed || this.endpoints.get(ep.id)!==ep)return false;
+  async prepareLinkRelay(ep,reason,current=()=>!this.closed&&this.endpoints.get(ep.id)===ep){
+    if(!ep.linkRelay || !current())return false;
     // A STUN error alone is not evidence that the nominated media path failed.
     if(!ep.linkRelayActive && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return false;
+    this.routeEvent(ep,'bridge-preparing',reason);
     const servers=await ep.linkRelay.prepare(reason);
-    if(this.closed || this.endpoints.get(ep.id)!==ep)return false;
+    if(!current())return false;
     if(!servers.length){
+      this.routeEvent(ep,'bridge-unavailable',reason);
       if(ep.linkRelayActive){
         ep.linkRelayActive=false;ep.freshOffer=true;
       }
@@ -647,45 +755,83 @@ export class RoomMedia {
     if(!ep.linkRelayActive && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return false;
     if(!ep.linkRelayActive)ep.freshOffer=true;
     ep.linkRelayActive=true;
+    this.routeEvent(ep,'bridge-ready',reason);
     return true;
   }
 
   maybeRestart(ep) {
     if(this.closed || this.endpoints.get(ep.id)!==ep || ep.pc.signalingState==='closed')return;
-    if(!ep.recovery)ep.recoveryStarted=Date.now();
-    ep.recovery=true;
-    const wait=Math.max(ep.lastRestart+1500,ep.nextAttempt || 0)-Date.now();
+    if(!ep.recovery){
+      ep.recoveryEpoch=(ep.recoveryEpoch||0)+1;
+      ep.recoveryStarted=Date.now();ep.outageAt??=ep.recoveryStarted;
+      ep.routeMediaPending=true;ep.recovery=true;
+      ep.routeReason??=ep.connectedOnce?'outage':'initial';
+    }
+    // At most one restart operation (queued or running) per endpoint. Network
+    // hints do not append duplicate offers behind a slow ICE provider request.
+    if(ep.restartWork)return;
+    const earliest=()=>Math.max((ep.lastRestart||0)+MIN_RESTART_INTERVAL,
+      ep.lastRestartFinished===undefined?0:ep.lastRestartFinished+MIN_RESTART_INTERVAL,
+      ep.urgentRecovery?0:(ep.nextAttempt||0));
+    const wait=earliest()-Date.now();
     if(wait>0){this.scheduleRestart(ep,wait);return;}
     if(!this.signalingReady()){this.scheduleRestart(ep,2000);return;}
-    ep.lastRestart=Date.now();
-    ep.restartCount++;
-    // Give an answered ICE generation time to nominate a pair, even if both peers request retries.
-    const checking=ep.pc.signalingState==='stable' && ep.pc.remoteDescription && ep.pc.connectionState!=='connected';
-    const interval=checking?Math.min(60000,12000*Math.pow(2,Math.min(ep.restartCount-1,3))):Math.min(15000,3000*Math.pow(2,Math.min(ep.restartCount-1,3)));
-    ep.nextAttempt=ep.lastRestart+interval;
+    const work={epoch:ep.recoveryEpoch};ep.restartWork=work;
+    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.recovery&&ep.recoveryEpoch===work.epoch;
+    clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;ep.restartDueAt=null;
     ep.queue=ep.queue.then(async()=>{
-      if(this.closed || this.endpoints.get(ep.id)!==ep || !ep.recovery)return;
-      const failed=ep.pc.connectionState==='failed' || ep.pc.iceConnectionState==='failed';
-      const timedOut=Date.now()-ep.createdAt>=25000 || Date.now()-ep.recoveryStarted>=8000;
+      if(!current())return;
+      if(!this.signalingReady()){ep.nextAttempt=Date.now()+2000;return;}
+      ep.lastRestart=Date.now();ep.restartCount++;
+      if(ep.urgentRecovery){ep.urgentRecovery=false;ep.lastUrgentAt=ep.lastRestart;}
+      this.routeEvent(ep,'restart-start',ep.routeReason);
+      // Initial ICE gathering needs time; an established call can check a
+      // fresh route sooner. Later attempts back off, including network storms.
+      const checking=ep.pc.signalingState==='stable' && ep.pc.remoteDescription && this.routeHealth(ep)!=='connected';
+      const established=!!ep.connectedOnce;
+      const interval=checking?(established&&ep.restartCount===1?ESTABLISHED_FALLBACK_AFTER:Math.min(60000,12000*Math.pow(2,Math.min(ep.restartCount-1,3)))):
+        Math.min(15000,3000*Math.pow(2,Math.min(ep.restartCount-1,3)));
+      ep.nextAttempt=ep.lastRestart+interval;
+      const failed=this.routeHealth(ep)==='failed';
+      // A call having existed 25 seconds is not a 25-second outage. Start the
+      // timeout from the first detected failure, unless it has never connected.
+      const timedOut=established?Date.now()-ep.outageAt>=ESTABLISHED_FALLBACK_AFTER:
+        Date.now()-ep.createdAt>=25000 || Date.now()-ep.recoveryStarted>=8000;
       if(ep.linkRelayRequested || ep.linkRelayActive || failed || timedOut || ep.recoveryReason==='retry'){
         const reason=ep.linkRelayRequested?'remote':ep.recoveryReason==='retry'?'retry':failed?'ice-failed':'timeout';
         ep.recoveryReason=reason;
-        await this.prepareLinkRelay(ep,reason);
+        await this.prepareLinkRelay(ep,reason,current);
+        if(!current())return;
         ep.linkRelayRequested=false;
       }
-      await this.updateIce(ep);
-      if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+      await this.updateIce(ep,current);
+      if(!current())return;
       if(this.isHost){
         if(ep.pc.signalingState==='have-local-offer'){
           // The offer or answer may have been lost while signaling was offline.
           if(ep.freshOffer || ep.restartCount%3===0){
             ep.freshOffer=false;
-            await this.offer(ep,true);
-          }else this.emitSignal(ep.id,{type:'offer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay),round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{})});
-        } else if(ep.pc.signalingState==='stable'){ep.freshOffer=false;await this.offer(ep,true);}
-      } else {this.emitSignal(ep.id,{type:'restart',routeChanged:!!ep.freshOffer,...(ep.linkRelayActive?{mediaRelay:true}:{})});ep.freshOffer=false;}
-    }).catch(e=>{if(!this.closed)this.onError(e.message);});
-    this.scheduleRestart(ep,interval);
+            await this.offer(ep,true,current);
+          }else{
+            this.emitSignal(ep.id,{type:'offer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay),round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{})});
+            this.routeEvent(ep,'restart-offer',ep.routeReason);
+          }
+        } else if(ep.pc.signalingState==='stable'){ep.freshOffer=false;await this.offer(ep,true,current);}
+      } else {
+        this.emitSignal(ep.id,{type:'restart',routeChanged:!!ep.freshOffer,...(ep.linkRelayActive?{mediaRelay:true}:{})});ep.freshOffer=false;
+        this.routeEvent(ep,'restart-request',ep.routeReason);
+      }
+    }).catch(e=>{if(!this.closed)this.onError(e.message);}).finally(()=>{
+      if(ep.restartWork!==work)return;
+      ep.restartWork=null;
+      if(!this.closed&&this.endpoints.get(ep.id)===ep&&ep.recovery){
+        // The provider/offer may have taken longer than its ordinary interval.
+        // Throttle actual negotiation completion too, not only queued starts.
+        // Retrying while signaling is offline must retain its separate delay.
+        if(work.epoch===ep.recoveryEpoch)ep.lastRestartFinished=Date.now();
+        this.scheduleRestart(ep,Math.max(0,earliest()-Date.now()));
+      }
+    });
   }
 
   async acceptSignal(from, data) {
@@ -715,6 +861,9 @@ export class RoomMedia {
           this.emitSignal(from,{type:'answer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.remoteRelayAccepted),round:data.round,...(ep.remoteRelayAccepted?{mediaRelay:true}:{})});
           return;
         }
+        const oldUfrag=ep.pc.remoteDescription?.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1]?.trim();
+        const nextUfrag=data.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1]?.trim();
+        const restarting=ep.recovery||!!(ep.connectedOnce&&oldUfrag&&nextUfrag&&oldUfrag!==nextUfrag);
         if(data.mediaRelay===true)await this.prepareLinkRelay(ep,'remote');
         else if(ep.linkRelayActive){ep.linkRelayActive=false;ep.linkRelay?.reject();}
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.linkRelayActive;
@@ -738,12 +887,14 @@ export class RoomMedia {
         ep.answeredAt=Date.now();
         ep.remoteRound=Number.isSafeInteger(data.round)?data.round:undefined;
         this.emitSignal(from, { type: 'answer', sdp: mediaRelayDescription(ep.pc.localDescription.sdp,ep.remoteRelayAccepted),round:ep.remoteRound,...(ep.remoteRelayAccepted?{mediaRelay:true}:{}) });
+        if(restarting)this.routeEvent(ep,'restart-answer',ep.routeReason||'remote');
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
       } else if (data.type === 'answer' && this.isHost && typeof data.sdp === 'string') {
         if (ep.pc.signalingState !== 'have-local-offer' || (data.round!==undefined && data.round!==ep.round)) return;
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.offerRelay && !!ep.linkRelayActive;
         await ep.pc.setRemoteDescription({ type: 'answer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
+        if(ep.recovery)this.routeEvent(ep,'restart-answer',ep.routeReason);
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
         if(ep.offerRelay && data.mediaRelay!==true){
@@ -758,7 +909,11 @@ export class RoomMedia {
         }
       } else if (data.type === 'restart' && this.isHost) {
         if(data.mediaRelay===true)ep.linkRelayRequested=true;
-        if(data.routeChanged===true)this.routeChanged(ep);else this.maybeRestart(ep);
+        if(data.routeChanged===true)this.routeChanged(ep,'remote');
+        else{
+          if(!ep.recovery)ep.routeReason='remote';
+          this.maybeRestart(ep);
+        }
       }
     }).catch(e => { if (!this.closed) this.onError(`${tr("Медиа: ")}${e.message}`); });
     return ep.queue;
@@ -903,7 +1058,7 @@ export class RoomMedia {
       this.restoreFileChannel(ep);
       const report = await ep.pc.getStats();
       if (this.closed || this.endpoints.get(ep.id) !== ep) continue;
-      let sent = 0, received = 0, rtt = null, candidateType = '', timestamp = 0;
+      let sent = 0, received = 0, framesDecoded=0, routePair=null, rtt = null, candidateType = '', timestamp = 0;
       const {samples:video,next}=videoSamples(report,ep.videoHistory);
       ep.videoHistory=next;
       const videos=video.filter(v=>v.direction==='in');
@@ -928,11 +1083,12 @@ export class RoomMedia {
         if (s.type === 'outbound-rtp') { sent += s.bytesSent || 0; timestamp = Math.max(timestamp, s.timestamp); }
         if (s.type === 'inbound-rtp') {
           received += s.bytesReceived || 0;
+          if(s.kind==='video')framesDecoded+=s.framesDecoded||0;
           timestamp = Math.max(timestamp, s.timestamp);
         }
         if (s.type === 'transport' && s.selectedCandidatePairId) {
           const pair = report.get(s.selectedCandidatePairId);
-          if (pair) pairId=s.selectedCandidatePairId;
+          if (pair){pairId=s.selectedCandidatePairId;routePair=pair;}
           rtt = pair?.currentRoundTripTime ?? null;
           const types=[pair?.remoteCandidateId,pair?.localCandidateId].map(id=>report.get(id)?.candidateType);
           candidateType=types.includes('relay')?'relay':types[0] || '';
@@ -943,9 +1099,11 @@ export class RoomMedia {
           available=pair?.availableOutgoingBitrate || 0;
         }
       });
+      this.recordRouteProgress(ep,{pairId,received,framesDecoded,pair:routePair,linkRelaySelected});
       if(ep.recovery && ep.pc.signalingState==='stable' && ep.pc.connectionState==='connected' &&
           ['connected','completed'].includes(ep.pc.iceConnectionState) &&
-          Date.now()-ep.lastRestart>1800 && (this.isHost || ep.answeredAt>=ep.recoveryStarted))this.recovered(ep);
+          Date.now()-ep.lastRestart>1800 && (ep.lastRouteProof??-Infinity)>=ep.lastRestart &&
+          (this.isHost || ep.answeredAt>=ep.recoveryStarted))this.recovered(ep);
       const senders=ep.pc.getTransceivers();
       const audio=audioContinuity(report,ep.audioHistory || new Map(),new Map(senders.filter(t=>!this.watchBuffer.applied.get(t.receiver)).map(t=>[t.mid,t.receiver])));
       ep.audioHistory=audio.next;
@@ -986,12 +1144,30 @@ export class RoomMedia {
     }
   }
 
+  recordRouteProgress(ep,{pairId,received,framesDecoded,pair,linkRelaySelected}){
+    // Keep only counters and an opaque selected-pair key in memory; no address
+    // or RTCStatsReport escapes this method. Outbound bytes alone do not prove
+    // a working path because they may be queued locally.
+    const now=Date.now(),old=ep.routeSample;
+    const bytes=Number.isFinite(pair?.bytesReceived)?pair.bytesReceived:0;
+    const responses=Number.isFinite(pair?.responsesReceived)?pair.responsesReceived:0;
+    const mediaProgress=!!old&&(received>old.received||framesDecoded>old.framesDecoded);
+    const transportProgress=!!old && !!pairId && old.pairId===pairId &&
+      (bytes>old.bytes||responses>old.responses);
+    ep.routeSample={pairId,received,framesDecoded,bytes,responses};
+    if(mediaProgress||transportProgress)ep.lastRouteProof=now;
+    if(mediaProgress&&ep.routeMediaPending){ep.routeMediaPending=false;this.routeEvent(ep,'media-progress');}
+    if(linkRelaySelected&&!ep.bridgeSelected)this.routeEvent(ep,'bridge-selected');
+    ep.bridgeSelected=!!linkRelaySelected;
+    if(this.routeHealth(ep)==='connected')ep.connectedOnce=true;
+  }
+
   async removeEndpoint(id, slot) {
     const ep = this.endpoints.get(id);
     if (ep) {
       ep.linkRelay?.close();
       ep.trackEvents?.abort();
-      clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);
+      clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
       clearTimeout(ep.videoSourceRetry);
       this.files?.detach?.(id);ep.pc.ondatachannel=null;
@@ -1020,7 +1196,7 @@ export class RoomMedia {
     for (const ep of this.endpoints.values()) {
       ep.linkRelay?.close();
       ep.trackEvents?.abort();
-      clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);
+      clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
       clearTimeout(ep.videoSourceRetry);
       ep.pc.ontrack = ep.pc.onicecandidate = ep.pc.onicecandidateerror = ep.pc.onconnectionstatechange = ep.pc.oniceconnectionstatechange = null;

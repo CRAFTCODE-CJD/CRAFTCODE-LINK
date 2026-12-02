@@ -23,6 +23,10 @@ except ValueError as error:
 metadata = json.loads((payload / 'BUILD-INFO.json').read_text(encoding='utf-8'))
 if (metadata['version'], metadata['platform'], metadata['arch']) != (version,'win32','x64'):
     raise SystemExit('Build the matching portable x64 payload first.')
+# Check the fixed component inventory against the actual bytes before any
+# installer is produced. Run this from the source checkout, never from the
+# prospective payload (which could contain stale application code).
+subprocess.run(['node', 'scripts/verify-windows-payload.cjs', str(payload), 'x64'],cwd=root,check=True)
 files = {}
 for file in sorted(payload.rglob('*')):
     if file.is_symlink():
@@ -49,6 +53,13 @@ with tempfile.TemporaryDirectory(prefix='craftcode-setup-') as temp:
     native = work / 'care'
     shutil.copytree(root / 'installer/care', native)
     (native / 'payload.txt').write_text(''.join(f'{r.as_posix()}\n' for r in files),encoding='utf-8')
+    # care validates staged bytes against this immutable build inventory; it
+    # does not trust a manifest read from a possibly incomplete install.
+    inventory = {name: record for name, record in metadata['integrity']['files'].items()}
+    build_info = payload / 'BUILD-INFO.json'
+    with build_info.open('rb') as stream:
+        inventory['BUILD-INFO.json'] = {'bytes': build_info.stat().st_size, 'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+    (native / 'build-inventory.json').write_text(json.dumps(inventory, sort_keys=True),encoding='utf-8')
     (native / 'size.go').write_text(f'package main\nconst requiredBytes uint64 = {required_kib * 1024}\n')
     exe = work / 'care.exe'
     environment = dict(os.environ, GOOS='windows', GOARCH='amd64', CGO_ENABLED='0', GOTOOLCHAIN='local', GOPROXY='off')

@@ -59,6 +59,9 @@ func repair(p, base string) error {
 	if err != nil {
 		return err
 	}
+	if err = verifyBuildInventory(s); err != nil {
+		return err
+	}
 	names, err := paths()
 	if err != nil {
 		return err
@@ -103,6 +106,9 @@ func repair(p, base string) error {
 			break
 		}
 		item.installed = true
+	}
+	if err == nil {
+		err = verifyBuildInventory(p)
 	}
 	if err != nil {
 		if restoreErr := rollback(items); restoreErr != nil {

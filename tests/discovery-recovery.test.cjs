@@ -4,9 +4,9 @@ const assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events');
 const {DirectService}=require('../src/direct/service.cjs');
 const {seed}=require('../src/direct/identity.cjs');
-function fixture(make) {
+function fixture(make,nics=()=>[]) {
   let profile={root:seed(),device:seed(),name:'Test',friends:[],lan:'',dht:true};
-  return new DirectService({store:{read:()=>profile,write:p=>{profile=p;}},nics:()=>[],dhtFactory:make});
+  return new DirectService({store:{read:()=>profile,write:p=>{profile=p;}},nics,dhtFactory:make});
 }
 function dht(listen,announce) {
   const server={listening:true,relayAddresses:[],listen};
@@ -164,6 +164,159 @@ test('network changes automatically refresh pending contacts even outside a call
   assert.equal(published,2);assert(!service.network.dht);
   await service.settings({dht:true});await service.network.dhtAttempt;
   old.emit('network-change');t.mock.timers.tick(1200);assert.equal(published,3);
+});
+// Test notifications account for the difference between an adapter appearing
+// and actually losing all previously known bindings. No OS changes or VPN are
+// needed; use the documented example networks for the injected NIC snapshots.
+const qaNic=(name,address,netmask='255.255.255.0')=>({name,address,netmask});
+function routeFixture(nics,{publication=()=>replies()}={}){
+  const sockets=[],queries=[],nodes=[];let published=0,retired=0;
+  const service=fixture(()=>{
+    const node=Object.assign(new EventEmitter(),dht(async()=>{},()=>{published++;return publication();}),{
+      host:'198.51.100.1',
+      async destroy(){retired++;},
+      lookup(){
+        let release;const result=new Promise(resolve=>{release=resolve;});
+        const query={destroyed:false,release,destroy(){this.destroyed=true;release({peers:[]});},
+          async *[Symbol.asyncIterator](){yield await result;}};
+        queries.push(query);return query;
+      },
+      connect(){
+        const socket=new EventEmitter();socket.destroy=()=>{if(!socket.destroyed){socket.destroyed=true;socket.emit('close');}};
+        sockets.push(socket);return socket;
+      }
+    });nodes.push(node);return node;
+  },nics);
+  return {service,sockets,queries,nodes,published:()=>published,retired:()=>retired};
+}
+test('adding or removing a VPN-like binding preserves active handshakes, lookup results, backoff and live streams',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const physical=qaNic('Primary QA','192.0.2.2'),virtual=qaNic('Game VPN QA','198.51.100.2','255.255.255.252');let nics=[physical];
+  const {service:s,sockets,queries,nodes,published}=routeFixture(()=>nics);
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const id=seed(),device=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();
+  const pending=sockets[0],query=queries[0],lastDial=s.lastDial.get('dht'+device),nextLookup=s.nextLookup.get(id);
+  const relayLookup=performance.now()+12000;s.relay.lookups.set(id,relayLookup);
+  const current=new EventEmitter();current.contactRoute='dht';current.destroy=()=>{current.destroyed=true;};s.allSockets.add(current);
+  s.network.recordDialIssue(device,id,'CANNOT_HOLEPUNCH');
+  nics=[physical,virtual];nodes[0].emit('network-change');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),2);assert.equal(s.snapshot().lastRouteChangeKind,'soft');
+  assert.equal(s.snapshot().lastRouteChangeReason,'interface');assert.equal(s.snapshot().routeEventRevision,1);
+  assert(!current.destroyed);assert(!pending.destroyed);assert.equal(sockets.length,1);assert(!query.destroyed);
+  assert.equal(s.lastDial.get('dht'+device),lastDial);assert.equal(s.nextLookup.get(id),nextLookup);
+  assert.equal(s.relay.lookups.get(id),relayLookup);assert.equal(s.network.connectionIssue(id),'nat');
+  // The pending pre-notification query can still discover a device after it.
+  query.release({peers:[{publicKey:Buffer.alloc(32,9)}]});await turn();assert.equal(sockets.length,2);
+  nics=[physical];nodes[0].emit('network-change');t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),2,'another adapter event is coalesced during the cooldown');
+  t.mock.timers.tick(12000);await s.network.dhtAttempt;t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),3);assert.equal(s.snapshot().lastRouteChangeKind,'soft');assert.equal(s.snapshot().routeEventRevision,2);
+  assert(!pending.destroyed);assert(!current.destroyed);
+});
+test('a late soft notification cannot reset the original deadline of a slow pending dial',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const physical=qaNic('QA ethernet','192.0.2.2');let nics=[physical];
+  const {service:s,sockets,nodes}=routeFixture(()=>nics);t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const device=seed(),id=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();
+  const original=sockets[0];t.mock.timers.tick(50000);
+  nics=[physical,qaNic('Virtual QA','203.0.113.2')];nodes[0].emit('network-change');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;assert(!original.destroyed);assert.equal(s.network.dialing.get(device),original);
+  t.mock.timers.tick(8800);assert(original.destroyed);assert.equal(s.network.dialing.size,0);
+  assert.equal(s.network.connectionIssue(id),'timeout');
+});
+test('public endpoint changes preserve attempts, port variation is ignored, and event storms are bounded',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {service:s,sockets,nodes,published}=routeFixture(()=>[qaNic('Primary QA','192.0.2.2')]);
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const device=seed(),id=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();
+  const node=nodes[0],original=sockets[0];
+  node.emit('nat-update','198.51.100.1',12345);node.emit('nat-update','198.51.100.1',23456);
+  t.mock.timers.tick(1200);assert.equal(published(),1);
+  node.emit('nat-update','198.51.100.2',23456);t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),2);assert.equal(s.snapshot().lastRouteChangeReason,'nat');assert.equal(s.snapshot().lastRouteChangeKind,'soft');
+  for(let i=0;i<10;i++){
+    node.emit('network-change');node.emit('nat-update',i%2?'198.51.100.2':'198.51.100.3',12345);
+    t.mock.timers.tick(1000);await s.network.dhtAttempt;
+  }
+  assert.equal(published(),2);assert(!original.destroyed);
+  t.mock.timers.tick(4000);await s.network.dhtAttempt;t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),3);assert(!original.destroyed);
+});
+test('actual binding replacement and wakeup bypass a soft cooldown and take priority in a mixed burst',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const physical=qaNic('Primary QA','192.0.2.2');let nics=[physical];
+  const {service:s,sockets,queries,nodes,published}=routeFixture(()=>nics);t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const device=seed(),id=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();
+  const original=sockets[0],node=nodes[0],query=queries[0];
+  nics=[physical,qaNic('Virtual QA','198.51.100.3')];node.emit('network-change');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;assert.equal(s.snapshot().lastRouteChangeKind,'soft');
+  nics=[];node.emit('network-change');
+  nics=[qaNic('Another connection QA','203.0.113.2')];node.emit('network-change');
+  node.emit('nat-update','198.51.100.2',10000);t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),3);assert.equal(s.snapshot().lastRouteChangeKind,'hard');assert.equal(s.snapshot().lastRouteChangeReason,'interface');
+  assert(original.destroyed);assert(query.destroyed);assert.equal(sockets.length,2);
+  const second=sockets[1];node.emit('network-change');node.emit('wakeup');node.emit('nat-update','198.51.100.3',10000);
+  t.mock.timers.tick(1200);assert(!second.destroyed,'a hard storm cannot repeatedly cancel attempts immediately');
+  t.mock.timers.tick(12000);await s.network.dhtAttempt;t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(s.snapshot().lastRouteChangeKind,'hard');assert.equal(s.snapshot().lastRouteChangeReason,'wakeup');assert(second.destroyed);
+  assert.equal(s.snapshot().lastContactRefresh,0);
+});
+test('explicit retry covers a queued automatic refresh without cancelling its newly started dials again',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {service:s,sockets,nodes,published}=routeFixture(()=>[qaNic('Primary QA','192.0.2.2')]);
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const device=seed(),id=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();
+  nodes[0].emit('wakeup');s.refreshContacts();await s.network.dhtAttempt;
+  assert.equal(published(),2);assert.equal(sockets.length,2);assert(sockets[0].destroyed);assert(!sockets[1].destroyed);
+  nodes[0].emit('network-change');t.mock.timers.tick(1200);assert.equal(published(),2);assert(!sockets[1].destroyed);
+  t.mock.timers.tick(12000);await s.network.dhtAttempt;t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),3);assert(!sockets[1].destroyed);assert.equal(s.snapshot().lastRouteChangeKind,'soft');
+});
+test('publication failures do not cancel pending dials prematurely, but repeated failure still rebuilds a broken node',async t=>{
+  let healthy=true;
+  const {service:s,sockets,retired}=routeFixture(()=>[qaNic('QA adapters','192.0.2.2')],{publication:()=>({...replies(),closestNodes:healthy?[{}]:[]})});
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const device=seed(),id=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();const original=sockets[0];
+  healthy=false;s.refreshContacts(true,{soft:true});await s.network.dhtAttempt;
+  assert.equal(s.network.discovery,'retry');assert(!original.destroyed);
+  const due=s.network.dhtDue;s.refreshContacts(true,{soft:true});assert.equal(s.network.dhtDue,due);assert(!s.network.dhtAttempt);
+  for(let i=2;i<=5;i++){
+    s.network.dhtDue=Date.now()-1;s.tick();await s.network.dhtAttempt;
+    assert.equal(retired(),i===5?1:0);assert.equal(!!original.destroyed,i===5);
+  }
+  assert.equal(s.network.discovery,'retry');assert.equal(s.network.dht,null);
+});
+test('an explicitly selected virtual LAN is kept selectable and rebinds only when its own binding changes',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const physical=qaNic('Primary QA','192.0.2.2'),virtual=qaNic('Game VPN QA','198.51.100.2','255.255.255.252');
+  let nics=[physical,virtual];const {service:s,nodes}=routeFixture(()=>nics);
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const binds=[];s.network.startLan=async name=>{binds.push(name);s.network.nic=nics.find(n=>n.name===name)||null;};
+  await s.settings({lan:virtual.name});assert.equal(s.snapshot().lan,virtual.name);assert(s.snapshot().nics.some(n=>n.name===virtual.name));
+  const lanSocket=new EventEmitter();lanSocket.contactRoute='lan';lanSocket.destroy=()=>{lanSocket.destroyed=true;};s.allSockets.add(lanSocket);
+  nics=[physical,virtual,qaNic('Unrelated QA','203.0.113.2')];nodes[0].emit('network-change');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;assert.deepEqual(binds,[virtual.name]);assert(!lanSocket.destroyed);
+  nics=[physical,{...virtual,address:'198.51.100.6'}];nodes[0].emit('network-change');
+  t.mock.timers.tick(13000);await s.network.dhtAttempt;t.mock.timers.tick(1200);await s.network.dhtAttempt;await turn();
+  assert.deepEqual(binds,[virtual.name,virtual.name]);assert(lanSocket.destroyed);assert.equal(s.snapshot().lan,virtual.name);
+});
+test('privacy changes and discovery disable invalidate queued and cooldown route work',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {service:s,nodes,published}=routeFixture(()=>[qaNic('QA','192.0.2.2')]);t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const first=nodes[0];first.emit('network-change');t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  first.emit('network-change');s.setPrivacy(s.me.id,{...s.snapshot().privacy,status:'invisible'});
+  t.mock.timers.tick(15000);assert.equal(published(),2);assert(!s.network.dht);
+  s.setPrivacy(s.me.id,{...s.snapshot().privacy,status:'online'});await s.network.dhtAttempt;
+  const second=nodes[1];second.emit('wakeup');await s.settings({dht:false});t.mock.timers.tick(15000);assert.equal(published(),3);assert(!s.network.dht);
+  first.emit('network-change');second.emit('nat-update','198.51.100.2',10000);t.mock.timers.tick(15000);assert.equal(published(),3);
+});
+test('strict mode and paused profiles suppress already queued automatic route notifications',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {service:s,nodes,published}=routeFixture(()=>[qaNic('QA','192.0.2.2')]);t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const node=nodes[0];node.emit('wakeup');s.strict=true;t.mock.timers.tick(1200);assert.equal(published(),1);
+  s.strict=false;node.emit('network-change');s.paused=true;t.mock.timers.tick(1200);assert.equal(published(),1);
+  s.paused=false;t.mock.timers.tick(30000);assert.equal(published(),1);assert.equal(s.snapshot().routeEventRevision,0);
 });
 test('room recovery can seek an internet route to the same device while its LAN link still looks connected',async t=>{
   const service=fixture(()=>dht(async()=>{},replies));

@@ -630,6 +630,9 @@ Section "CRAFTCODE LINK" Main
   StrCpy $StageCommitted 1
   DetailPrint "$(TryCleanupOnExit)"
   DetailPrint "$1"
+ ${ElseIf} $0 == 5
+  StrCpy $InstallProblem "$(InstallVersionFailed)"
+  Goto installFailed
  ${ElseIf} $0 != 0
   StrCpy $InstallProblem "$(InstallFilesFailed)"
   Goto installFailed

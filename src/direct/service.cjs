@@ -37,7 +37,7 @@ class DirectService {
     this.gameNet=new GameNetwork(this.game,()=>this.update());
     this.network=new Networks({profile:()=>this.profile,canDiscover:()=>!!this.profile&&!this.strict&&!this.paused&&!this.hidden,
       rememberNodes:replies=>this.rememberDiscoveryNodes(replies),
-      routeChanged:()=>this.refreshContacts(true),
+      routeChanged:change=>this.refreshContacts(true,change),
       hasDhtLinks:()=>[...this.allSockets].some(s=>s.contactRoute==='dht'&&!s.destroyed),
       attach:(...args)=>this.attach(...args),seen:(c,r)=>this.found(c,r),issue:msg=>{this.issue=msg;this.update();},changed:()=>this.update(),nics,dhtFactory});
     this.relayWait=new Map();
@@ -340,7 +340,7 @@ class DirectService {
     const room=this.publishRoom && this.roomInfo(),scope=room?.role==='host'&&room.invite?roomTag(room.invite):null;
     const admitted=scope?[...new Set([...this.returning.values()].filter(r=>r.invite===room.invite).map(r=>r.person))]:[];
     return {groups:this.groups.snapshot(),mixRoom:this.mixRoom(),roomContacts:this.roomContacts(),roomPeople:this.roomPeople.snapshot(),game:{...this.game.state(),returns:this.gameReturns(),network:this.gameNet.status(),launcher:require('../game/launcher.cjs').launcherState(this.profile)},audience:{mode:this.audience.mode,ids:[...this.audience.ids],scope,admitted},me:{name:this.profile.name,id:this.me.id,device:this.me.device,avatar:this.profile.avatar?.pixels||null,cardStyle:publicStyle(this.profile.cardStyle)},dht:this.profile.dht,discovery:this.network.discovery||'off',lanReady:!!this.network.nic,lan:this.profile.lan,nics:this.nics(),
-      relay:{configured:!!this.relay.endpoints.length,state:this.relay.state},lastContactRefresh:this.lastRefresh||0,lastRouteChange:this.lastRouteChange||0,privacy:privacyOf(this.profile.privacy),friends:this.profile.friends.map(map),chatStorage:this.chats.footprint(),near:[...this.near.values()].map(({card})=>({id:card.id,name:card.name})).filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i),
+      relay:{configured:!!this.relay.endpoints.length,state:this.relay.state},lastContactRefresh:this.lastRefresh||0,lastRouteChange:this.lastRouteChange||0,lastRouteChangeKind:this.lastRouteChangeKind||null,lastRouteChangeReason:this.lastRouteChangeReason||null,routeEventRevision:this.routeEventRevision||0,privacy:privacyOf(this.profile.privacy),friends:this.profile.friends.map(map),chatStorage:this.chats.footprint(),near:[...this.near.values()].map(({card})=>({id:card.id,name:card.name})).filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i),
       blocked:this.profile.blocked||[],requests:[...this.requests.values()].map(c=>({id:c.id,name:c.name})),issue:this.issue||'',
       incoming:this.pending && {id:this.pending.id,peer:this.pending.peer,key:this.pending.localKey??=randomUUID(),mode:this.pending.admit?"admit":this.pending.switchCall?"switch":"call",resuming:!!this.pending.resume,roomInvitation:!!this.pending.roomInvitation,taken:!!this.pending.taken,unavailable:!this.pendingLive(this.pending)||!!this.pending.door && !this.roomsFor(this.pending.peer).some(r=>r.door===this.pending.door && r.device===this.pending.device && r.count<LIMITS.participants),name:this.contact(this.pending.peer)?.name},
       outgoing:this.out && {id:this.out.id,peer:this.out.peer,resuming:!!this.out.resume,mode:this.out.door?'admit':this.out.hostInvite?'invite':'call',name:this.contact(this.out.peer)?.name}};
@@ -461,13 +461,30 @@ class DirectService {
     this.nextLookup.set(f.id,Date.now()+60000);
     this.network.lookup(f.id,dial).catch(()=>{});
   }
-  refreshContacts(routeChanged=false){
+  refreshContacts(routeChanged=false,{soft=false,reason='interface'}={}){
     if(this.hidden||this.strict||this.paused||!this.profile)return;
     const now=Date.now();
-    if(routeChanged)this.lastRouteChange=now;
+    if(routeChanged){
+      // Only a bounded, local notification, never raw address/interface data.
+      if(!this.profile.dht)return;
+      this.lastRouteChange=now;this.lastRouteChangeKind=soft?'soft':'hard';
+      this.lastRouteChangeReason=['interface','nat','wakeup'].includes(reason)?reason:'interface';
+      this.routeEventRevision=(this.routeEventRevision||0)+1;
+    }
     else{
       if(now-(this.lastRefresh||0)<5000)return;
       this.lastRefresh=now;
+      this.network.manualRouteRefresh();
+    }
+    if(routeChanged&&soft){
+      // Reannounce a healthy discovery endpoint, without bypassing a failed
+      // publication's retry delay or resetting active contact/relay attempts.
+      this.network.startDht(this.network.discovery==='ready');
+      if(this.profile.lan){
+        const current=this.nics().find(n=>n.name===this.profile.lan),previous=this.network.nic;
+        if(current?.address!==previous?.address||current?.netmask!==previous?.netmask)this.lastScan=0;
+      }
+      this.tick();this.update();return;
     }
     this.network.cancelLookups();this.network.cancelDials();this.network.dialIssues.clear();this.nextLookup.clear();this.lastDial.clear();this.lastScan=0;
     if(this.profile.dht)this.network.startDht(true);
@@ -787,7 +804,7 @@ class DirectService {
     try{this.store.write(this.profile);}catch{this.issue=tr('Не удалось сохранить профиль.');this.update();}
   }
   async stop(){
-    this.lastRefresh=0;this.lastRouteChange=0;
+    this.lastRefresh=0;this.lastRouteChange=0;this.lastRouteChangeKind=null;this.lastRouteChangeReason=null;this.routeEventRevision=0;
     const mediaClosed=this.peerMedia.close();
     this.relay.stop();this.relayWait.clear();
     this.flushSeen();

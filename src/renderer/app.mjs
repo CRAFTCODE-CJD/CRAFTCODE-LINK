@@ -26,7 +26,8 @@ import { internetPanel } from './internet-panel.mjs';
 import { removeDisplayAudio, openProtectedAudio } from './capture.mjs';
 import {cameraCapture,cameraError} from './camera-capture.mjs';
 import {callPictureInPicture} from './camera-call-layout.mjs';
-import { roomReport, routeProblem } from './diagnostics.mjs';
+import { roomReport, routeProblem, installationMessage } from './diagnostics.mjs';
+import {NetworkJournal} from './network-journal.mjs';
 
 const $ = id => document.getElementById(id);
 import {language,localizeStatic} from './locale.mjs';
@@ -55,7 +56,7 @@ const state = {
   ready: false, queuedEvents: [], micMuted: true, deafened: false, sharing: false, shareTitle: '', captureKind:'screen', videoPair:'',
   sourceListRequest:0, sourceChoice:null, captureAbort:null, protectedSound:null, withSound:false, audioLost:false, screenStream: null, pendingScreenStream: null, sourceType: 'screen', sources: [], selectedPeerId: null,
   connectionStates: new Map(), stats: new Map(), captureBusy: false, micBusy: false,
-  roomEpoch: 0, captureEpoch: 0, errorTimes: new Map(),
+  roomEpoch: 0, captureEpoch: 0, errorTimes: new Map(),routeTimeline:null,routeRevision:0,
 };
 let eventQueue = Promise.resolve();
 function enqueueEvent(event) {
@@ -140,7 +141,7 @@ function showMicProcessing(input) {
 }
 function voiceRoomReport() {
   const input = mic.stream?.getAudioTracks()[0];
-  return roomReport({...state, micInput: input?.readyState === 'live' ? input.getSettings() : null, micGain: settings.micGain,
+  return roomReport({...state,routeTimeline:state.routeTimeline?.snapshot(), micInput: input?.readyState === 'live' ? input.getSettings() : null, micGain: settings.micGain,
     outputLatency: mixer.context?.state === 'running' ? mixer.context.outputLatency : null});
 }
 
@@ -274,12 +275,14 @@ function peerIceScope(info,epoch=state.roomEpoch){
     !direct.raw()?.paused && (!state.session || state.session===info)};
 }
 async function prepareMedia(info){
+    const timeline=state.routeTimeline;
     const iceScope=peerIceScope(info);
     const scope=await api.files({op:'open',label:info.peers.find(p=>p.slot===0)?.name||'LINK'});
     const shelf=new RoomFiles(info,opts=>api.files({...opts,scope}),()=>{if(state.media?.files===shelf){for(const p of state.peers)shelf.names.set(p.id,p.name);shelf.render($('shelfItems'));shelf.render($('chatMessages'),true);$('emptyChat').hidden=!!$('chatMessages').childElementCount;}},errorToast);
     shelf.scope=scope;shelf.view=(id,v)=>composer.view(shelf,id,v);
     const media=state.media = new RoomMedia({
       screenOutputDelay:id=>mixer.screenOutputDelay(id),
+      onRouteEvent:event=>{if(state.routeTimeline===timeline&&state.session===info)timeline?.add(event);},
       videoSourceChanged:()=>{renderStage();renderParticipants();},
       files:shelf,rightsChanged:()=>{
         if(state.media!==media)return;
@@ -369,6 +372,8 @@ async function connectRoom(friend) {
     }
     if(epoch!==state.roomEpoch)return;
     state.session = info;
+    state.routeTimeline=new NetworkJournal();state.routeTimeline.add({phase:'room-start'});
+    state.routeRevision=direct.raw()?.routeEventRevision||0;
     if (!friend && internet?.account.status !== 'online') settings.name = name;
     if (!friend && info.role === 'host') { settings.address = $('addressInput').value.trim(); settings.port = Number($('portInput').value); }
     saveSettings();
@@ -444,6 +449,7 @@ async function handleEvent(event) {
     await syncRemoteAudio();
     renderAll();
   } else if(event.type==='network-reconnecting'){
+    if(!state.controlLost)state.routeTimeline?.add({phase:'control-lost',reason:event.timedOut===true?'timeout':'outage'});
     state.lastCallRecovery={lost:Date.now(),timedOut:event.timedOut===true};
     cameraPreview.stop();
     if(state.captureKind==='camera'&&(state.sharing||state.captureBusy))await stopCapture();
@@ -474,6 +480,7 @@ async function handleEvent(event) {
     const previousSession=state.session,epoch=state.roomEpoch;
     if(info.direct||info.groupVoice)info.iceServers=await internet.peerServices(info.usePeerIce,peerIceScope(previousSession,epoch));
     if(epoch!==state.roomEpoch || state.session!==previousSession)return;
+    state.routeTimeline?.add({phase:'control-restored'});
     state.controlLost=false;state.session=info;state.peers=info.peers;
     soundMenu.prune(new Set());
     await prepareMedia(info);
@@ -484,6 +491,7 @@ async function handleEvent(event) {
     }
     if(state.session===info){await sendPresence();startSavedMic();renderAll();}
   } else if(event.type==='network-route-changed'){
+    state.routeTimeline?.add({phase:'interfaces',added:event.added,removed:event.removed,changed:event.changed});
     if(state.session.internet)internet.account.probe();
     for(const ep of state.media?.endpoints.values() || [])state.media.checkRoute(ep);
   } else if (event.type === 'internet-restart') {
@@ -525,6 +533,7 @@ async function disconnectRoom(notify = true, nativeAlreadyClosed = false) {
   state.shareTitle = '';
   state.micMuted = true;
   state.deafened = false;
+  if(state.session)state.routeTimeline?.add({phase:'room-end'});
   state.session = null;
   state.peers = [];
   portraits.sync();
@@ -1556,6 +1565,8 @@ function help(network=false){
   $('helpCopyCard').textContent=tr(jabber?'Скопировать адрес':'Скопировать мою карточку');
   $('helpAddCard').textContent=tr(jabber?'Ввести адрес друга':'Вставить карточку друга');
   $('helpTopics').hidden=network;$('helpNetwork').hidden=!network;$('technicalReport').open=false;
+  const installation=installationMessage(state.environment?.installation);
+  $('installationStatus').hidden=!installation;$('installationStatus').textContent=installation;
   $('networkTitle').textContent=network?tr('Диагностика связи'):tr('Справка LINK');
   showDialog('networkDialog');if(network)renderStatistics();
 }
@@ -1837,7 +1848,18 @@ async function init() {
     if(state.session?.direct && state.session.role==='host')drawAudience();
     const local=direct.active(),account=internet.account,jabber=account.status!=='signed-out'&&!!account.id;
     const owner=micProfile();
-    if(owner!==state.recoveryOwner){state.lastCallRecovery=null;state.recoveryOwner=owner;}
+    if(owner!==state.recoveryOwner){state.lastCallRecovery=null;state.recoveryOwner=owner;state.routeTimeline=null;state.routeRevision=0;}
+    const discovery=direct.raw();
+    if((state.session?.direct||state.session?.groupVoice)&&state.routeTimeline&&Number.isSafeInteger(discovery?.routeEventRevision)&&
+      discovery.routeEventRevision!==state.routeRevision){
+      state.routeRevision=discovery.routeEventRevision;
+      if(['soft','hard'].includes(discovery.lastRouteChangeKind)){
+        state.routeTimeline.add({phase:'dht-refresh-'+discovery.lastRouteChangeKind,reason:discovery.lastRouteChangeReason});
+        // A public-route change may arrive without any new NIC. Probe the
+        // current media route too; the per-endpoint observer coalesces hints.
+        for(const ep of state.media?.endpoints.values()||[])state.media.checkRoute(ep);
+      }
+    }
     if (roomMic.pending && roomMic.pending.owner !== owner) roomMic.pending=null;
     if ((micRequest || mic.outputTrack) && captureOwner !== owner) revokeRoomMic();
     drawMicPreference();
@@ -1931,6 +1953,7 @@ async function init() {
   if(!direct.active())await internet.start();
   identityChanged();
   state.environment = await api.environment();
+  if(state.environment.installation?.status==='mismatch')toast(installationMessage(state.environment.installation),true);
   const windows=state.environment.platform==='win32';
   $('captureBorderInfo').hidden=!windows;
   const supported=windows && Number(state.environment.osRelease.split('.')[2])>=20348;

@@ -50,6 +50,12 @@ with tempfile.TemporaryDirectory(prefix='craftcode-maintenance-test-') as temp:
         build = work / 'source'
         shutil.copytree(root / 'installer/care', build)
         (build / 'payload.txt').write_text('\n'.join(names)+'\n', encoding='utf-8')
+        build_info = fresh / 'BUILD-INFO.json'
+        build_manifest = json.loads(build_info.read_text(encoding='utf-8'))
+        if 'integrity' in build_manifest:
+            inventory = dict(build_manifest['integrity']['files'])
+            inventory['BUILD-INFO.json'] = {'bytes':build_info.stat().st_size, 'sha256':digest(build_info)}
+            (build / 'build-inventory.json').write_text(json.dumps(inventory), encoding='utf-8')
         subprocess.run(['go','build','-trimpath','-buildvcs=false','-o',str(helper),'.'],cwd=build,check=True)
     if not (fresh / 'Uninstall.exe').exists():
         # NSIS creates this file at install time; some extractors cannot reconstruct it.
@@ -95,6 +101,22 @@ with tempfile.TemporaryDirectory(prefix='craftcode-maintenance-test-') as temp:
     login.write_bytes(b'private-setting')
     (installed/'CRAFTCODE-LINK.exe').write_bytes(b'damaged executable')
     (installed/'Uninstall.exe').unlink(missing_ok=True)
+
+    # A complete-looking stage with just one stale version file must not
+    # replace the existing installation. No registry or real profile is used.
+    if 'integrity' in json.loads((fresh/'BUILD-INFO.json').read_text(encoding='utf-8')):
+        old_metadata = digest(installed/'BUILD-INFO.json')
+        base = run('repair-stage',installed)
+        stage = installed.parent/base
+        shutil.copytree(fresh,stage,dirs_exist_ok=True)
+        (stage/'BUILD-INFO.json').write_text('{"version":"0.0.0"}',encoding='utf-8')
+        refused = subprocess.run([str(helper),'repair',str(installed),base],capture_output=True)
+        assert refused.returncode == 5 and digest(installed/'BUILD-INFO.json') == old_metadata, 'Accepted a mismatched stage or changed the old installation'
+        assert personal.read_bytes()==b'keep' and login.read_bytes()==b'private-setting'
+        run('discard',installed,base)
+        (installed/'BUILD-INFO.json').write_text('{"version":"0.0.0"}',encoding='utf-8')
+        (installed/'resources/app/bin/link-peer-turn.exe').write_bytes(b'damaged media helper')
+        print('PASS version inventory rejects stale staged metadata before changing installed files; repair will restore mismatched installed metadata/helper.')
 
     for _ in range(2):
         base = run('repair-stage',installed)

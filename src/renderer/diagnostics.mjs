@@ -1,4 +1,17 @@
 import {tr} from './locale.mjs';
+import {journalLines} from './network-journal.mjs';
+
+const INSTALL_STATUS={ok:'Важные компоненты установки согласованы',mismatch:'Компоненты установки не совпадают. Восстановите приложение официальным установщиком.',
+  unavailable:'Не удалось проверить компоненты установки. Проверьте установку перед обращением в поддержку.'};
+const INSTALL_ISSUES={'build-info':'сведения о сборке','build-version':'версия сборки','build-runtime':'версия среды выполнения',
+  'package-version':'версия приложения','catalog-invalid':'список компонентов','app-executable':'исполняемый файл','application-source':'файлы приложения',
+  'media-helper':'помощник медиа','audio-helper':'помощник звука','lan-helper':'помощник игровой LAN','lan-driver':'драйвер игровой LAN',
+  'read-failed':'чтение компонентов','package-metadata':'метаданные приложения'};
+export function installationMessage(installation){
+  if(!installation||typeof installation.status!=='string'||!Object.hasOwn(INSTALL_STATUS,installation.status))return '';
+  const issues=Array.isArray(installation.issues)?[...new Set(installation.issues.filter(issue=>typeof issue==='string'&&Object.hasOwn(INSTALL_ISSUES,issue)))].map(issue=>tr(INSTALL_ISSUES[issue])):[];
+  return tr(INSTALL_STATUS[installation.status])+(issues.length?' · '+issues.join(', '):'');
+}
 export function routeProblem(samples, { publicStun, proxyOnly }) {
   const stalled = samples.filter(sample => sample.remoteSdp && !sample.candidateType &&
     sample.state !== 'connected' && sample.routeAge >= 12000 &&
@@ -11,7 +24,7 @@ export function routeProblem(samples, { publicStun, proxyOnly }) {
   return { stalled: stalled.length > 0, hostOnly, offerStun, noRelay };
 }
 
-export function roomReport({ media, selectedPeerId, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery }) {
+export function roomReport({ media, selectedPeerId, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery, routeTimeline }) {
   const audio = protectedSound?.track?.readyState === 'live';
   const localSlot = peers.find(p => p.id === session?.selfId)?.slot;
   const lines = [
@@ -22,11 +35,14 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
     tr('Мой экран ') + (screenStream ? tr('включён') : tr('выключен')) + tr(' · системный звук ') +
       (audio ? tr('WASAPI, процессы звонка исключены') : audioLost ? tr('недоступен, только изображение') : tr('выключен')),
   ];
+  const consistency=installationMessage(environment.installation);
+  if(consistency)lines.push(tr('Проверка установки')+' · '+consistency);
   if(lastCallRecovery){
     const cause=lastCallRecovery.timedOut?tr('Нет ответа от создателя комнаты'):tr('Канал связи с комнатой прервался');
     lines.push(cause+' · '+new Date(lastCallRecovery.lost).toISOString());
     if(lastCallRecovery.restored)lines.push(tr('Связь с комнатой восстановлена')+' · '+new Date(lastCallRecovery.restored).toISOString());
   }
+  lines.push(...journalLines(routeTimeline));
   const timing=protectedSound?.timing;
   if(audio && Number.isFinite(timing?.peakQueueMs)){
     lines.push(tr('Очередь звука перед отправкой, пик за секунду')+' · '+timing.peakQueueMs+tr(' мс'));

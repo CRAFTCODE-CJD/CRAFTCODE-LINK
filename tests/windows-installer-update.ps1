@@ -39,7 +39,15 @@ function Check-Install($expected) {
         throw "Incorrect registered installation: expected $expected in $dir."
     }
     $package = Get-Content -LiteralPath (Join-Path $dir 'resources\app\package.json') -Raw | ConvertFrom-Json
-    if ($package.version -ne $expected) { throw 'Installed payload and registered version disagree.' }
+    $build = Get-Content -LiteralPath (Join-Path $dir 'BUILD-INFO.json') -Raw | ConvertFrom-Json
+    $binaryVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+    if ($package.version -ne $expected -or $build.version -ne $expected -or ([version]$binaryVersion).ToString(3) -ne $expected) {
+        throw 'Installed executable, BUILD-INFO, package and registered version disagree.'
+    }
+    if ($expected -eq $current) {
+        node (Join-Path $PSScriptRoot '../scripts/verify-windows-payload.cjs') $dir 'x64'
+        if ($LASTEXITCODE -ne 0) { throw 'The verified version inventory does not match the installed files.' }
+    }
 }
 function Wait-MaintenanceClosed {
     $deadline = [DateTime]::UtcNow.AddMinutes(4)
@@ -117,6 +125,10 @@ if ([IO.File]::ReadAllText($sentinel) -ne $token) { throw 'Update lost the profi
 
 $readme = Join-Path $dir 'FIRST_START_RU.txt'
 $hash = (Get-FileHash -LiteralPath $readme).Hash
+$buildInfo = Join-Path $dir 'BUILD-INFO.json'
+$buildHash = (Get-FileHash -LiteralPath $buildInfo).Hash
+$relayHelper = Join-Path $dir 'resources/app/bin/link-peer-turn.exe'
+$relayHash = (Get-FileHash -LiteralPath $relayHelper).Hash
 $entry = Get-ItemProperty -LiteralPath $key
 $uninstaller = Join-Path $dir 'Uninstall.exe'
 if ($entry.ModifyPath -ne ('"' + $uninstaller + '" /REPAIR')) { throw 'Windows Apps does not point to the installed repair command.' }
@@ -136,6 +148,12 @@ if ($LASTEXITCODE -ne 0 -or $active.HasExited -or [IO.File]::ReadAllText($sentin
     throw 'Cancelling the maintenance dialog did not preserve the running client and profile.'
 }
 Remove-Item -LiteralPath $readme
+# Simulate an interrupted/manual update that left stale metadata and a damaged
+# helper. Only the isolated, explicitly disposable account is used by this test.
+$damagedBuild = Get-Content -LiteralPath $buildInfo -Raw | ConvertFrom-Json
+$damagedBuild.version = '0.0.0'
+$damagedBuild | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $buildInfo -Encoding utf8
+[IO.File]::WriteAllBytes($relayHelper, [byte[]](0, 1, 2))
 python $ui $uninstaller repair
 if ($LASTEXITCODE -ne 0) { throw 'Could not restore the program through the Windows maintenance dialog.' }
 # NSIS runs the uninstaller from a temporary copy. Wait for its repair worker.
@@ -146,8 +164,9 @@ do {
 } until ([DateTime]::UtcNow -ge $deadline)
 Wait-MaintenanceClosed
 Check-Install $current
-if ((Get-FileHash -LiteralPath $readme).Hash -ne $hash -or [IO.File]::ReadAllText($sentinel) -ne $token) { throw 'Repair failed.' }
-'PASS registered Windows repair restored original bytes and retained the profile.'
+if ((Get-FileHash -LiteralPath $readme).Hash -ne $hash -or (Get-FileHash -LiteralPath $buildInfo).Hash -ne $buildHash -or
+    (Get-FileHash -LiteralPath $relayHelper).Hash -ne $relayHash -or [IO.File]::ReadAllText($sentinel) -ne $token) { throw 'Repair failed.' }
+'PASS registered Windows repair restored original application/version/helper bytes and retained the profile.'
 Run-Setup $uninstaller '/S'
 # The uninstaller re-launches a temporary copy and may return before its worker finishes.
 for ($i=0; $i -lt 1200 -and (Test-Path -LiteralPath $key); $i++) { Start-Sleep -Milliseconds 100 }

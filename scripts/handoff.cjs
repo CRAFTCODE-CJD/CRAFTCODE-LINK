@@ -47,6 +47,7 @@ function zip(file, cwd, item) {
   await verifyPayloadPrivacy(portable);
   await verifySourcePrivacy(sourceInputs.map(name=>path.join(root,name)));
   await require('./package-win.cjs').verifyAppSource(path.join(root, 'src'), path.join(portable, 'resources', 'app', 'src'));
+  await require('./verify-windows-payload.cjs').verifyWindowsPayload(portable,'x64');
   if (installerRelease) await fs.mkdir(bundle);
   else await fs.cp(portable, bundle, { recursive: true });
   const source = path.join(bundle, 'SOURCE');

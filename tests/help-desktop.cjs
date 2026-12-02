@@ -39,12 +39,15 @@ module.exports=async({a,b})=>{
     assert(articleText.includes(expected));
     assert(articleText.includes('28'));
     assert(articleText.includes(expected.includes('ПК')?'Резервное подключение':'Fallback connection'));
+    assert(articleText.includes(expected.includes('ПК')?'Хронология связи':'Connection timeline'));
+    assert(articleText.includes(expected.includes('ПК')?'важных компонентов установки':'critical installation components'));
     await client.page.click('#helpConnectivity');
     const diagnostics=client.page.locator('#connectionFriendHelp');
     await diagnostics.locator('summary').click();
     const diagnosis=await diagnostics.innerText();
     assert(diagnosis.includes(expected));
     assert(diagnosis.includes(expected.includes('ПК')?'обычные комнаты LINK':'ordinary LINK rooms'));
+    assert(diagnosis.includes(expected.includes('ПК')?'Хронология связи':'Connection timeline'));
     await client.page.click('#helpHome');
   }
   await checkDiscoveryHelp(a,'«Обновить связь» на обоих ПК');
