@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -20,6 +21,9 @@ var (
 	activate      = syscall.NewLazyDLL("mmdevapi.dll").NewProc("ActivateAudioInterfaceAsync")
 	createEvent   = kernel32.NewProc("CreateEventW")
 	setEvent      = kernel32.NewProc("SetEvent")
+	avrt          = syscall.NewLazyDLL("avrt.dll")
+	setMMCSS      = avrt.NewProc("AvSetMmThreadCharacteristicsW")
+	revertMMCSS   = avrt.NewProc("AvRevertMmThreadCharacteristics")
 	iidAudio      = syscall.GUID{Data1: 0x1cb9ad4c, Data2: 0xdbfa, Data3: 0x4c32, Data4: [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
 	iidCapture    = syscall.GUID{Data1: 0xc8adbd64, Data2: 0xe71e, Data3: 0x48a0, Data4: [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
 	iidCompletion = syscall.GUID{Data1: 0x41d949ab, Data2: 0x9862, Data3: 0x444a, Data4: [8]byte{0x80, 0xf6, 0xc2, 0x61, 0x33, 0x4d, 0xa5, 0xeb}}
@@ -76,6 +80,18 @@ func event() (syscall.Handle, error) {
 	}
 	return syscall.Handle(h), nil
 }
+
+// Best effort, scoped to the locked capture thread only (no OS-wide changes).
+func enableCaptureMMCSS() uintptr {
+	if setMMCSS.Find() != nil || revertMMCSS.Find() != nil {
+		return 0
+	}
+	task, _ := syscall.UTF16PtrFromString("Audio")
+	var index uint32
+	handle, _, _ := setMMCSS.Call(uintptr(unsafe.Pointer(task)), uintptr(unsafe.Pointer(&index)))
+	return handle
+}
+
 func capture() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -165,10 +181,37 @@ func capture() error {
 		return err
 	}
 	defer client.call(11)
+	stats := captureStats{}
+	if task := enableCaptureMMCSS(); task != 0 {
+		stats.mmcssActive = 1
+		defer revertMMCSS.Call(task)
+	}
 	if _, err = os.Stdout.Write([]byte("CCPCM01\n")); err != nil {
 		return err
 	}
+	// Observability must not stall capture if a consumer stops draining stderr.
+	// Only one in-flight and one pending fixed-format numerical snapshot exist.
+	reports := make(chan string, 1)
+	defer close(reports)
+	go func() {
+		for report := range reports {
+			if _, err := io.WriteString(os.Stderr, report); err != nil {
+				return
+			}
+		}
+	}()
+	nextReport := time.Now()
+	reportDue := func(now time.Time) {
+		if !now.Before(nextReport) {
+			nextReport = now.Add(time.Second)
+			select {
+			case reports <- stats.report():
+			default:
+			}
+		}
+	}
 	var size, frames, packetFlags uint32
+	var position, qpc uint64
 	var data *byte
 	for {
 		status, err = syscall.WaitForSingleObject(available, 500)
@@ -185,7 +228,8 @@ func capture() error {
 			if size == 0 {
 				break
 			}
-			if err := check("GetBuffer", reader.call(3, uintptr(unsafe.Pointer(&data)), uintptr(unsafe.Pointer(&frames)), uintptr(unsafe.Pointer(&packetFlags)), 0, 0)); err != nil {
+			data, frames, packetFlags, position, qpc = nil, 0, 0, 0, 0
+			if err := check("GetBuffer", reader.call(3, uintptr(unsafe.Pointer(&data)), uintptr(unsafe.Pointer(&frames)), uintptr(unsafe.Pointer(&packetFlags)), uintptr(unsafe.Pointer(&position)), uintptr(unsafe.Pointer(&qpc)))); err != nil {
 				return err
 			}
 			if frames > 48000 {
@@ -193,16 +237,25 @@ func capture() error {
 				return errors.New("unexpected packet length")
 			}
 			block := make([]byte, int(frames)*4)
-			if packetFlags&2 == 0 && data != nil {
+			if packetFlags&bufferSilent == 0 && data != nil {
 				copy(block, unsafe.Slice(data, len(block)))
 			}
 			if err := check("ReleaseBuffer", reader.call(4, uintptr(frames))); err != nil {
 				return err
 			}
+			if frames == 0 {
+				break
+			}
+			stats.recordPacket(packetFlags, frames, position, qpc)
+			writeStarted := time.Now()
 			if _, err = os.Stdout.Write(block); err != nil {
 				return err
 			}
+			now := time.Now()
+			stats.recordWrite(now.Sub(writeStarted))
+			reportDue(now)
 		}
+		reportDue(time.Now())
 	}
 }
 func main() {
@@ -219,7 +272,8 @@ func main() {
 	// Parent death closes stdin even if its audio stream is completely silent.
 	go func() { io.Copy(io.Discard, os.Stdin); os.Exit(0) }()
 	if err := capture(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		// The desktop consumes scoped counters only; capture errors can include
+		// platform details and must not enter the session diagnostics stream.
 		os.Exit(1)
 	}
 }

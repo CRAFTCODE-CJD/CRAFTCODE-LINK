@@ -10,9 +10,27 @@ const signature=Buffer.from('CCPCM01\n');
 const frameBytes=4, maxBytes=1440*frameBytes,maxPendingBytes=3840*frameBytes;
 const stopped=()=>new Error(tr('Защищённый захват звука остановлен.'));
 
+// stderr is never surfaced verbatim. The helper's optional, versioned
+// diagnostic channel carries a fixed whitelist of cumulative counters only.
+const reportFields=['mmcssActive','packetCount','discontinuityCount','timestampErrorCount',
+  'positionSamples','positionGapFrames','clockSamples','clockBackstepCount','writePeakUs','slowWriteCount'];
+const maxDiagnosticLine=192;
+function nativeReport(line, previous) {
+  if(!/^CCPCMSTAT1(?: [0-9]{1,16}){10}$/.test(line))return null;
+  const values=line.slice(11).split(' ').map(Number);
+  if(values.length!==reportFields.length||!values.every(Number.isSafeInteger))return null;
+  const report=Object.fromEntries(reportFields.map((field,i)=>[field,values[i]]));
+  if(report.mmcssActive>1||report.discontinuityCount>report.packetCount||report.timestampErrorCount>report.packetCount||
+    report.positionSamples>report.packetCount||report.clockSamples>report.packetCount||
+    report.clockBackstepCount>report.clockSamples||(!report.positionSamples&&report.positionGapFrames)||
+    report.slowWriteCount>report.packetCount)return null;
+  if(previous&&(previous.mmcssActive!==report.mmcssActive||reportFields.some(key=>report[key]<previous[key])))return null;
+  return report;
+}
+
 class ProtectedAudio {
   constructor(launch = () => spawn(path.join(__dirname,'..','bin','link-audio.exe'),[],{
-    shell:false, windowsHide:true, stdio:['pipe','pipe','ignore'],
+    shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'],
   })) {
     this.launch=launch;
     this.current=null;
@@ -27,6 +45,22 @@ class ProtectedAudio {
       const end=()=>{if(this.current===s)this.stop(token);};
       s.timer=setTimeout(end,5500);
       child.on('error',end);child.once('exit',end);child.stdout.on('error',end);child.stdin.on('error',end);
+      // Old helpers emit only the CCPCM01 stream and remain compatible.
+      // Over-long or malformed stderr lines are discarded, not buffered or
+      // logged. No diagnostics may be associated with a replacement session.
+      if(child.stderr){
+        const line=Buffer.alloc(maxDiagnosticLine);let size=0,overflow=false;
+        child.stderr.on('error',()=>{});
+        child.stderr.on('data',data=>{
+          if(this.current!==s)return;
+          for(const byte of data){
+            if(byte===10){
+              if(!overflow){const report=nativeReport(line.toString('latin1',0,size),s.wasapi);if(report)s.wasapi=report;}
+              size=0;overflow=false;
+            }else if(!overflow){if(size<line.length)line[size++]=byte;else overflow=true;}
+          }
+        });
+      }
       child.stdout.on('data',data=>{
         if(this.current!==s)return;
         if(!s.ready) {
@@ -69,6 +103,7 @@ class ProtectedAudio {
     // Piggyback on an ordinary scoped read. No capture contents are retained
     // for diagnostics and no periodic extra IPC request is needed.
     const timing={peakFrames:s.peakFrames,discardedFrames:s.discardedFrames};
+    if(s.wasapi)timing.wasapi={...s.wasapi};
     s.peakFrames=Math.floor(s.buffer.length/frameBytes);
     return {bytes,timing};
   }

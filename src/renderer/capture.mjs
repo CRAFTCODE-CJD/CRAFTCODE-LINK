@@ -53,6 +53,7 @@ export async function openProtectedAudio(api, token, signal, onFailed, volume = 
           timing.reservoirTargetMs=data.reservoirTargetMs;
           timing.nativePeakQueueMs=Math.round(packet.timing.peakFrames/48);
           timing.nativeDroppedMs=Math.round(packet.timing.discardedFrames/48);
+          if(packet.timing.wasapi)timing.wasapi=packet.timing.wasapi;
         }
         const block=report?packet.bytes:packet;
         if(!closed){const bytes=new Uint8Array(block);processor.port.postMessage(bytes,[bytes.buffer]);}

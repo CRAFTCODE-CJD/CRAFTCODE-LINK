@@ -51,6 +51,15 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
     if(Number.isFinite(timing.underrunMs))lines.push(tr('Заполнение без новых PCM за трансляцию')+' · '+timing.underrunMs+tr(' мс'));
     if(Number.isFinite(timing.nativePeakQueueMs)&&Number.isFinite(timing.nativeDroppedMs))lines.push(tr('Очередь помощника захвата, пик за секунду')+' · '+timing.nativePeakQueueMs+tr(' мс')+' · '+tr('пропущено при переполнении')+' '+timing.nativeDroppedMs+tr(' мс'));
     if(Number.isFinite(timing.clockCorrectionPpm))lines.push(tr('Плавная коррекция темпа захвата')+' · '+Math.round(timing.clockCorrectionPpm)+' ppm');
+    const w=timing.wasapi,valid=v=>Number.isSafeInteger(v)&&v>=0;
+    if(w&&[0,1].includes(w.mmcssActive)&&[w.packetCount,w.discontinuityCount,w.timestampErrorCount,
+      w.positionSamples,w.positionGapFrames,w.clockSamples,w.clockBackstepCount,w.writePeakUs,w.slowWriteCount].every(valid)){
+      lines.push(tr('Планировщик звука Windows (MMCSS)')+' · '+tr(w.mmcssActive?'включён':'недоступен'));
+      lines.push(tr('Сигналы разрывов WASAPI')+' · '+w.discontinuityCount+' · '+tr('ошибок меток времени')+' '+w.timestampErrorCount+' · '+tr('пакетов захвата')+' '+w.packetCount);
+      lines.push(tr('Позиция захвата')+' · '+(w.positionSamples>0?tr('проверено переходов')+' '+w.positionSamples+' · '+tr('суммарный положительный разрыв позиции')+' '+Math.round(w.positionGapFrames/48)+tr(' мс'):tr('нет данных')));
+      lines.push(tr('Часы захвата (QPC)')+' · '+(w.clockSamples>0?tr('проверено переходов')+' '+w.clockSamples+' · '+tr('обратных скачков')+' '+w.clockBackstepCount:tr('нет данных')));
+      lines.push(tr('Запись PCM в канал помощника')+' · '+tr('пиковое ожидание за трансляцию')+' '+(w.writePeakUs/1000).toFixed(1)+tr(' мс')+' · '+tr('записей от 10 мс')+' '+w.slowWriteCount);
+    }
   }
   if (micInput) {
     const flag = v => typeof v === 'boolean' ? (v ? tr('включён') : tr('выключен')) : tr('нет данных');

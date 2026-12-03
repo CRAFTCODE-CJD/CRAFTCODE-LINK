@@ -188,3 +188,25 @@ test('capture diagnostics separate worklet starvation duration from helper and w
   assert.match(report,/Очередь помощника захвата, пик за секунду · 30 мс · пропущено при переполнении 18 мс/);
   assert.match(report,/Плавная коррекция темпа захвата · -920 ppm/);
 });
+
+test('capture diagnostics expose optional aggregated WASAPI counters without inventing timestamps',()=>{
+  const timing={peakQueueMs:30,underruns:0,droppedMs:0,wasapi:{mmcssActive:1,packetCount:234,
+    discontinuityCount:2,timestampErrorCount:1,positionSamples:230,positionGapFrames:960,
+    clockSamples:231,clockBackstepCount:1,writePeakUs:12750,slowWriteCount:3}};
+  const state={environment:{},session:{role:'host',selfId:'h'},peers:[{id:'h',slot:0}],stats:new Map(),
+    protectedSound:{track:{readyState:'live'},timing}};
+  const report=roomReport(state);
+  assert.match(report,/Планировщик звука Windows \(MMCSS\) · включён/);
+  assert.match(report,/Сигналы разрывов WASAPI · 2 · ошибок меток времени 1 · пакетов захвата 234/);
+  assert.match(report,/Позиция захвата · проверено переходов 230 · суммарный положительный разрыв позиции 20 мс/);
+  assert.match(report,/Часы захвата \(QPC\) · проверено переходов 231 · обратных скачков 1/);
+  assert.match(report,/Запись PCM в канал помощника · пиковое ожидание за трансляцию 12.8 мс · записей от 10 мс 3/);
+  timing.wasapi.positionSamples=0;timing.wasapi.clockSamples=0;timing.wasapi.mmcssActive=0;
+  assert.match(roomReport(state),/Планировщик звука Windows \(MMCSS\) · недоступен/);
+  assert.match(roomReport(state),/Позиция захвата · нет данных/);
+  assert.match(roomReport(state),/Часы захвата \(QPC\) · нет данных/);
+  timing.wasapi.packetCount='invalid';
+  assert.doesNotMatch(roomReport(state),/Сигналы разрывов WASAPI|MMCSS|QPC|канал помощника/);
+  delete timing.wasapi;
+  assert.doesNotMatch(roomReport(state),/Сигналы разрывов WASAPI|MMCSS|QPC|канал помощника/);
+});

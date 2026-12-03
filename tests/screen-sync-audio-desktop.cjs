@@ -6,6 +6,8 @@
 // Optionally select the same 720p30 profile and numeric VIDEO_CAP (in Mbps)
 // in both clients' UI for an independent matched network comparison.
 // LINK_QA_AUDIO_NETWORK_MBPS=1.6 (0.25..5 private-fixture cap only).
+// For sparse-video recovery: LINK_QA_AUDIO_PHASE_SECONDS=25,
+// LINK_QA_AUDIO_PHASES=moving-clear,weak,static-recovered,resume-motion
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),net=require('node:net');
 const {setTimeout:wait}=require('node:timers/promises');
@@ -31,11 +33,16 @@ const phases=[
   {name:'clock-slow',pcm:{driftPpm:-2000}},
   {name:'moving-clear',moving:true},
   {name:'weak',moving:true,network:{mbps:networkMbps,latencyMs:45,ordered:true}},
-  {name:'recovered',moving:true}
+  {name:'recovered',moving:true},
+  // Explicit-only fixture: suppress real canvas redraws, not just animation.
+  // This exercises synchronized audio under a nearly idle screen source after
+  // congestion, without replacing tracks or changing the receiver's timings.
+  {name:'static-recovered',cadenceMs:1000,optional:true},
+  {name:'resume-motion',moving:true,optional:true}
 ];
 const requested=process.env.LINK_QA_AUDIO_PHASES?.split(',');
 assert(!requested||requested.every(name=>phases.some(p=>p.name===name)),'Invalid phase selection');
-const selected=phases.filter(p=>!requested||requested.includes(p.name));
+const selected=phases.filter(p=>requested?requested.includes(p.name):!p.optional);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'link-screen-audio-')),apps=[];
 
 async function open(label,nat){
@@ -139,8 +146,10 @@ function installPicture(){
       brush.fillStyle=`hsl(${random()%360} 55% 45%)`;
       brush.fillRect(random()%256,random()%160,3+random()%30,3+random()%26);
     }
-    const pattern=ctx.createPattern(tile,'repeat');let frame=0;
+    const pattern=ctx.createPattern(tile,'repeat');let frame=0,lastDraw=0;
+    window.qaVideoDraws=0;
     const draw=()=>{
+      lastDraw=performance.now();window.qaVideoDraws++;
       ctx.fillStyle=pattern;ctx.fillRect(0,0,c.width,c.height);
       if(window.qaMovingVideo)for(let i=0;i<24;i++){
         ctx.fillStyle=i%2?'#194459':'#a3833a';
@@ -151,7 +160,10 @@ function installPicture(){
       frame++;
     };
     draw();const stream=c.captureStream(30),track=stream.getVideoTracks()[0];
-    const timer=setInterval(()=>track.readyState==='live'?draw():clearInterval(timer),33);
+    const timer=setInterval(()=>{
+      if(track.readyState!=='live'){clearInterval(timer);return;}
+      if(!window.qaVideoCadenceMs||performance.now()-lastDraw>=window.qaVideoCadenceMs)draw();
+    },33);
     return stream;
   };
 }
@@ -167,10 +179,12 @@ async function inbound(){
     'concealedSamples','silentConcealedSamples','concealmentEvents','insertedSamplesForDeceleration','removedSamplesForAcceleration',
     'jitterBufferDelay','jitterBufferTargetDelay','jitterBufferMinimumDelay','jitterBufferEmittedCount','packetsDiscarded','jitter'];
   const transport=rows.find(r=>r.type==='transport'&&r.selectedCandidatePairId),pair=report.get(transport?.selectedCandidatePairId);
+  const receiverTarget=mid=>pc.getTransceivers().find(t=>t.mid===mid)?.receiver.jitterBufferTarget??null;
   return {state:pc.connectionState,voice:compact('0',audio),system:compact('2',audio),
-    video:compact('1',['bytesReceived','framesDecoded','frameWidth','frameHeight','packetsLost','freezeCount','totalFreezesDuration']),
+    video:compact('1',['bytesReceived','framesDecoded','frameWidth','frameHeight','packetsLost','freezeCount','totalFreezesDuration',
+      'jitterBufferDelay','jitterBufferTargetDelay','jitterBufferMinimumDelay','jitterBufferEmittedCount']),
     pair:pair?.id,route:report.get(pair?.remoteCandidateId)?.candidateType||null,rttMs:Number.isFinite(pair?.currentRoundTripTime)?pair.currentRoundTripTime*1000:null,
-    receiverTargetMs:pc.getTransceivers().find(t=>t.mid==='2')?.receiver.jitterBufferTarget??null};
+    receiverTargetMs:receiverTarget('2'),videoReceiverTargetMs:receiverTarget('1')};
 }
 
 async function outbound(){
@@ -235,12 +249,15 @@ function tapDelta(before,after){
 }
 function timedSummary(before,after){
   const elapsed=(after.at-before.at)/1000,voice=audioDelta(before.rx.voice,after.rx.voice,elapsed),system=audioDelta(before.rx.system,after.rx.system,elapsed);
+  const emitted=delta(before.rx.video,after.rx.video,'jitterBufferEmittedCount');
+  const videoBuffer=key=>{const d=delta(before.rx.video,after.rx.video,key);return emitted>0&&d!==null?rounded(1000*d/emitted):null;};
   const compact=row=>({concealmentPercent:row.nonSilentConcealmentPercent,acceleratedMsPerSecond:row.acceleratedMsPerSecond,
-    slowedMsPerSecond:row.slowedMsPerSecond,meanBufferMs:row.meanBufferMs,meanMinimumBufferMs:row.meanMinimumBufferMs,
+    slowedMsPerSecond:row.slowedMsPerSecond,meanBufferMs:row.meanBufferMs,meanTargetBufferMs:row.meanTargetBufferMs,meanMinimumBufferMs:row.meanMinimumBufferMs,
     lostPackets:row.lostPackets,discardedPackets:row.discardedPackets,bytes:row.bytes});
   return {elapsedSeconds:rounded(elapsed),voice:compact(voice),system:compact(system),
     measuredPCM:{sender:tapDelta(before.sender.taps.sender,after.sender.taps.sender),viewer:tapDelta(before.viewer.taps.system,after.viewer.taps.system)},
-    video:{width:after.rx.video.frameWidth,height:after.rx.video.frameHeight,fps:rounded(delta(before.rx.video,after.rx.video,'framesDecoded')/elapsed)},
+    video:{width:after.rx.video.frameWidth,height:after.rx.video.frameHeight,fps:rounded(delta(before.rx.video,after.rx.video,'framesDecoded')/elapsed),
+      meanBufferMs:videoBuffer('jitterBufferDelay'),meanTargetBufferMs:videoBuffer('jitterBufferTargetDelay'),meanMinimumBufferMs:videoBuffer('jitterBufferMinimumDelay')},
     finalCaps:{videoBitrate:after.tx.screen.maxBitrate,videoFps:after.tx.screen.maxFramerate,systemBitrate:after.tx.system.maxBitrate,
       systemPriority:after.tx.system.priority,availableOutgoingBitrate:after.tx.availableOutgoingBitrate}};
 }
@@ -283,7 +300,9 @@ async function run(nat){
     phaseSeconds:seconds,phases:selected.map(p=>p.name),continuousSource:true,clockStressPpm:2000,videoCapMbps:videoCap??null,networkMbps}));
 
   for(const phase of selected){
-    await host.evaluate(moving=>{window.qaMovingVideo=!!moving;},phase.moving);
+    const drawsBefore=await host.evaluate(({moving,cadenceMs})=>{
+      window.qaMovingVideo=!!moving;window.qaVideoCadenceMs=cadenceMs||0;return window.qaVideoDraws;
+    },phase);
     const nativeBefore=await app.evaluate((_electron,config)=>globalThis.qaConfigurePCM(config),phase.pcm||{});
     nat.shape(phase.network||null);const netBefore=nat.stats();
     await Promise.all([host.evaluate(()=>qaPCMReset()),g.evaluate(()=>qaPCMReset())]);
@@ -296,8 +315,8 @@ async function run(nat){
       samples.push(rx);txSamples.push(tx);timed.push({at:Date.now(),rx,tx,sender,viewer});
     }
     const end=Date.now(),after=samples.at(-1),elapsed=(end-start)/1000;
-    const [nativeAfter,sender,viewer,picture,heard]=await Promise.all([app.evaluate(()=>globalThis.qaPCMState()),
-      host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),host.evaluate(()=>qaPulseEvents()),g.evaluate(()=>qaPulseEvents())]);
+    const [nativeAfter,sender,viewer,picture,heard,drawsAfter]=await Promise.all([app.evaluate(()=>globalThis.qaPCMState()),
+      host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),host.evaluate(()=>qaPulseEvents()),g.evaluate(()=>qaPulseEvents()),host.evaluate(()=>window.qaVideoDraws)]);
     const netAfter=nat.stats(),voice=audioDelta(before.voice,after.voice,elapsed),system=audioDelta(before.system,after.system,elapsed);
     const progress=role=>samples.slice(1).filter((row,i)=>row[role]?.bytesReceived>samples[i][role]?.bytesReceived&&
       row[role]?.totalSamplesReceived>samples[i][role]?.totalSamplesReceived).length;
@@ -320,18 +339,29 @@ async function run(nat){
     }
     const frames=delta(before.video,after.video,'framesDecoded');
     const marker=compareEvents({...picture,...heard},start+1000,end-1000);
-    const result={phase:phase.name,elapsedSeconds:rounded(elapsed),configuration:{pcm:nativeAfter.config,network:phase.network||null,moving:!!phase.moving},
+    const result={phase:phase.name,elapsedSeconds:rounded(elapsed),configuration:{pcm:nativeAfter.config,network:phase.network||null,moving:!!phase.moving,cadenceMs:phase.cadenceMs??33},
       pcm,measuredAudio:{sender:sender.taps,viewer:viewer.taps},voice:{...voice,advancingWindows:progress('voice')},
-      system:{...system,advancingWindows:progress('system')},totalWindows:samples.length-1,video:{frames,decodedFps:rounded(frames/elapsed),
+      system:{...system,advancingWindows:progress('system')},totalWindows:samples.length-1,video:{frames,decodedFps:rounded(frames/elapsed),draws:drawsAfter-drawsBefore,drawFps:rounded((drawsAfter-drawsBefore)/elapsed),
         width:after.video.frameWidth,height:after.video.frameHeight,bytes:delta(before.video,after.video,'bytesReceived')},
       rttMs:rounded(after.rttMs),maxJitterMs:{system:rounded(1000*Math.max(...samples.map(s=>s.system?.jitter||0))),voice:rounded(1000*Math.max(...samples.map(s=>s.voice?.jitter||0)))},
-      receiverTargetMs:after.receiverTargetMs,network:{forwarded:netAfter.forwarded-netBefore.forwarded,dropped:netAfter.dropped-netBefore.dropped},
+      receiverTargetMs:after.receiverTargetMs,videoReceiverTargetMs:after.videoReceiverTargetMs,network:{forwarded:netAfter.forwarded-netBefore.forwarded,dropped:netAfter.dropped-netBefore.dropped},
       marker:{outputPictureMinusAudio:marker.outputPictureMinusAudio,sourcePictureMinusAudio:marker.sourcePictureMinusAudio,receivedPictureMinusAudio:marker.receivedPictureMinusAudio}};
     result.senderTransport=outboundSummary(txSamples,elapsed);
     if(elapsed>=20){
       const last=timed.at(-1),firstEight=timed.find(s=>s.at-start>=8000),tailStart=timed.find(s=>s.at>=last.at-12000);
       result.early=timedSummary(timed[0],firstEight);result.tail=timedSummary(tailStart,last);
       result.marker.tailOutputPictureMinusAudio=compareEvents({...picture,...heard},tailStart.at,last.at-1000).outputPictureMinusAudio;
+    }
+    if(selected.some(p=>p.name==='static-recovered')){
+      // Report per-window cumulative-counter deltas to distinguish a sustained
+      // native play-out delay from an average containing an earlier spike.
+      // Pulse markers during 1 Hz redraws are not reliable A/V offset samples.
+      result.systemTimeline=timed.slice(1).map((next,i)=>{
+        const row=timedSummary(timed[i],next);
+        return {atSeconds:rounded((next.at-start)/1000),...row.system,videoFps:row.video.fps,
+          videoBufferMs:row.video.meanBufferMs,videoTargetBufferMs:row.video.meanTargetBufferMs,videoMinimumBufferMs:row.video.meanMinimumBufferMs,
+          receiverTargetMs:next.rx.receiverTargetMs,videoReceiverTargetMs:next.rx.videoReceiverTargetMs};
+      });
     }
     console.log('PCM PHASE '+JSON.stringify(result));
     assert.equal(after.state,'connected');assert(frames>0&&voice.bytes>0&&voice.samples>0&&system.bytes>0&&system.samples>0,'Media did not reach receivers');
@@ -342,6 +372,8 @@ async function run(nat){
     if(phase.name==='ipc')assert(pcm.delayedReads>0&&pcm.injectedReadDelayMs>0,'IPC disturbance not exercised');
     if(phase.name==='burst')assert(pcm.peakBlockMs>=40,'Native capture batch not exercised');
     if(phase.network)assert(result.network.dropped>0,'Weak network did not induce packet loss');
+    if(phase.name==='static-recovered')assert(result.video.drawFps>=.7&&result.video.drawFps<=1.3&&
+      result.video.decodedFps<=2,'The 1 FPS screen fixture did not exercise low real frame cadence');
     if(phase.name==='clear')assert(marker.outputPictureMinusAudio.n>=2,'Missing independent timing markers');
   }
   console.log('PASS isolated continuous PCM, real audio samples, media counters and injected disturbances (compare phase metrics to judge quality)');

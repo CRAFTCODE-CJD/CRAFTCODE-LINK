@@ -9,6 +9,32 @@ const maxPendingFrames=3840,burstThresholdFrames=1440,stepFrames=480;
 // interpolation step keeps normal long streams from accumulating or losing
 // a whole packet. This is bounded ±0.3%, not burst playback after a stall.
 const maxCorrection=.003,clampCorrection=(value,limit)=>Math.max(-limit,Math.min(limit,value));
+// Small, band-limited fractional-delay filter for the near-unity capture clock
+// adjustment. Linear interpolation noticeably attenuates upper audio frequencies
+// as its fractional position varies. Use a precomputed 16-tap Lanczos kernel
+// (7 samples of history, current sample and up to 8 samples ahead), normalized
+// for DC gain and first moment. A dense phase table plus a small fractional
+// residual preserves the source clock without generating filter tables on
+// the audio thread (or interpolating a table coefficient on every tap).
+const delayTaps=16,delayPhases=1024,delayHistory=8;
+const sinc=x=>x===0?1:Math.sin(Math.PI*x)/(Math.PI*x);
+const delayKernel=new Float64Array((delayPhases+1)*delayTaps);
+for(let p=0;p<=delayPhases;p++){
+  const frac=p/delayPhases,base=p*delayTaps;
+  if(p===0||p===delayPhases){delayKernel[base+7+(p===delayPhases?1:0)]=1;continue;}
+  let sum=0,moment=0;
+  for(let i=0;i<delayTaps;i++){
+    const x=i-7-frac,weight=sinc(x)*sinc(x/8);
+    delayKernel[base+i]=weight;sum+=weight;
+  }
+  for(let i=0;i<delayTaps;i++){
+    delayKernel[base+i]/=sum;moment+=(i-7)*delayKernel[base+i];
+  }
+  // Unity DC and exact response to a linear ramp. The correction goes into
+  // the two nearest taps and does not change the total coefficient sum.
+  const error=frac-moment;
+  delayKernel[base+7]-=error;delayKernel[base+8]+=error;
+}
 class StreamPCM extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -21,6 +47,7 @@ class StreamPCM extends AudioWorkletProcessor {
     this.burstFrames=0;this.lastInputFrame=0;
     this.fade=0;this.tail=0;this.lastLeft=0;this.lastRight=0;
     this.fromLeft=0;this.fromRight=0;
+    this.history=new Int16Array(delayHistory*2);
     this.resetClock();
     this.port.onmessage=({data})=>{
       this.waiting=false;
@@ -87,7 +114,8 @@ class StreamPCM extends AudioWorkletProcessor {
     // clock controller has drained the extra delay and a normal packet fits.
     if(this.capFrames>desired && this.size/2+stepFrames<=desired)this.capFrames=desired;
   }
-  resetClock(){this.phase=0;this.correction=0;this.stableFrames=0;this.clockFrames=0;this.queueIntegral=0;}
+  resetClock(){this.phase=0;this.correction=0;this.stableFrames=0;this.clockFrames=0;this.queueIntegral=0;
+    this.historyHead=0;this.historyCount=0;}
   observeClock(frames){
     this.stableFrames=Math.min(48000*3,this.stableFrames+frames);
     this.clockFrames+=frames;this.queueIntegral+=this.size/2*frames;
@@ -124,21 +152,55 @@ class StreamPCM extends AudioWorkletProcessor {
     const step=1+this.correction;
     let frames=0,phase=this.phase,head=this.head,size=this.size;
     const samples=this.samples,capacity=samples.length;
+    const history=this.history;
+    let historyHead=this.historyHead,historyCount=this.historyCount;
     for(;this.playing && frames<left.length && size>=2;frames++){
       const nextPhase=phase+step,consumed=nextPhase>=2?2:nextPhase>=1?1:0;
       if(consumed*2>size || phase>0&&size<4)break;
       const blend=this.fade?this.fade--/128:0;
       let a=samples[head],b=samples[head+1];
       if(phase){
-        const next=head+2===capacity?0:head+2;
-        a+=(samples[next]-a)*phase;b+=(samples[next+1]-b)*phase;
+        if(historyCount>=7&&size>=18){
+          const index=(phase*delayPhases+.5)|0,base=index*delayTaps;
+          const residual=phase-index/delayPhases;
+          a=0;b=0;
+          let past=(historyHead+2)&15;
+          for(let j=0;j<7;j++){
+            const c=delayKernel[base+j];
+            a+=c*history[past];b+=c*history[past+1];past=(past+2)&15;
+          }
+          let cursor=head;
+          for(let j=7;j<delayTaps;j++){
+            const c=delayKernel[base+j];
+            a+=c*samples[cursor];b+=c*samples[cursor+1];cursor+=2;if(cursor===capacity)cursor=0;
+          }
+          const next=head+2===capacity?0:head+2;
+          // Exact first moment for the sub-table residual (<0.0005 sample).
+          // Its tiny linear term keeps fractional timing accurate, without
+          // compromising the band-limited main part of the interpolation.
+          a+=residual*(samples[next]-samples[head]);b+=residual*(samples[next+1]-samples[head+1]);
+        }else{
+          // Don't add latency waiting for FIR history or lookahead at the
+          // beginning/end of a capture buffer; stale history is never read.
+          const next=head+2===capacity?0:head+2;
+          a+=(samples[next]-a)*phase;b+=(samples[next+1]-b)*phase;
+        }
       }
       left[frames]=this.fromLeft*blend+a*(1-blend)/32768;
       right[frames]=this.fromRight*blend+b*(1-blend)/32768;
       phase=nextPhase-consumed;
+      // Copy only input frames actually consumed; the unconsumed ring can be
+      // overwritten by a fresh native block, so keep fixed independent history.
+      let cursor=head;
+      for(let j=0;j<consumed;j++){
+        history[historyHead]=samples[cursor];history[historyHead+1]=samples[cursor+1];
+        historyHead=(historyHead+2)&15;cursor+=2;if(cursor===capacity)cursor=0;
+      }
+      historyCount+=consumed;if(historyCount>delayHistory)historyCount=delayHistory;
       head+=consumed*2;if(head>=capacity)head-=capacity;size-=consumed*2;
     }
     this.phase=phase;this.head=head;this.size=size;
+    this.historyHead=historyHead;this.historyCount=historyCount;
     if(frames){this.lastLeft=left[frames-1];this.lastRight=right[frames-1];}
     if(this.playing && frames<left.length){this.playing=false;this.tail=128;this.underruns++;this.notePressure('lastShortage');this.resetClock();}
     // Count only frames after startup, not legitimate zero-valued source PCM.
