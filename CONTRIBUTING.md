@@ -10,6 +10,8 @@ Preserve the separation between a media room and Game LAN. Validate peer input a
 
 Whenever a screen, control label or user flow changes, check the affected Help articles, first steps and embedded examples in the same change. Update both languages, captions and hints. Re-record any affected tutorial and its poster using demonstration profiles when the shown screen or action sequence changes. Verify the instructions through the application and play each updated video. Describe the updated materials in the pull request, or explain why the existing materials remain accurate. [Help maintenance and verification](docs/HELP_AND_FIRST_RUN_RU.md)
 
+Keep the public README and its Russian counterpart aligned with the shipped features, documented limits and test evidence. Review the referenced screenshots and GIFs when the depicted screens or steps change; capture replacements only from isolated demonstration profiles and remove identifying content and metadata before publication. Do not copy screenshots or reports from actual user profiles.
+
 Test network changes with temporary profiles and test peers. State whether a result used actual received bytes, decoded media or a completed game match. Mark unavailable checks as BLOCKED or NOT TESTED. The local Windows integration scenarios are described in WINDOWS_TEST_RU.md and QA_REPORT.md.
 
 The `Check Windows source` workflow runs syntax, contract and native-helper tests on pull requests. Packaged installation, physical media devices and a multi-PC game session have additional checks in the release guide. [Release guide](docs/GITHUB_RELEASE_RU.md)
