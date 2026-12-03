@@ -3,7 +3,7 @@ const {tr}=require('./native-language.cjs');
 
 // This process is the only place with filesystem/network privileges. The local
 // renderer gets a small capability API through preload.cjs, never Node or IPC.
-const { app, BrowserWindow, Tray, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, session, safeStorage, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Tray, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, session, safeStorage, shell, systemPreferences, powerMonitor } = require('electron');
 const { attachTray, reveal } = require('./tray.cjs');
 const os = require('node:os');
 const path = require('node:path');
@@ -140,6 +140,19 @@ const interfaceTimer=setInterval(()=>{
   if(change)sendEvent({type:'network-route-changed',...change});
 },3000);
 interfaceTimer.unref();
+
+let lastSystemResume=0;
+function systemResumed(){
+  if(quitting)return;
+  const now=Date.now(),elapsed=now-lastSystemResume;
+  if(elapsed>=0&&elapsed<1500)return;
+  lastSystemResume=now;
+  // Discovery still observes the profile's existing network/privacy policy.
+  try {direct?.resumeNetwork();} catch { /* The active media room still checks its own path. */ }
+  if(!currentRoom)return;
+  const change=interfaceObserver.poll()||{added:0,removed:0,changed:0};
+  sendEvent({type:'network-route-changed',...change,reason:'wakeup'});
+}
 
 function environmentInfo() {
   const platform = os.platform();
@@ -672,13 +685,14 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   accountProfile = new AccountProfile(app.getPath('userData'), safeStorage);
   registerIPC();
+  powerMonitor.on('resume',systemResumed);
   await createWindow();
 }).catch((error) => {
   dialog.showErrorBox(tr('CRAFTCODE LINK: ошибка запуска'), String(error?.message || error));
   app.quit();
 });
 
-app.on('will-quit', () => trayController?.destroy());
+app.on('will-quit', () => {powerMonitor.removeListener('resume',systemResumed);trayController?.destroy();});
 app.on('window-all-closed', () => app.quit());
 let releasedForQuit=false;
 app.on('before-quit', event => {

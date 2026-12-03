@@ -41,7 +41,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
         const friend=service?.contact(event.id);
         const incoming=event.incoming===true && friend?.state==='friend' && !service.blocked(event.id) && !service.dnd && !service.paused;
         const win=window();
-        emit(incoming?{...event,profile:service.me.id,background:!win?.isVisible()||!win.isFocused()||win.isMinimized()}:{type:event.type,id:event.id});
+        emit(incoming?{...event,profile:service.me.id,background:!win?.isVisible()||!win.isFocused()||win.isMinimized()}:{type:event.type,id:event.id,...(event.cleared?{cleared:true,profile:service.me?.id}:{})});
         if(incoming){
           ring('message',{id:friend.id,profile:service.me.id,name:friend.name});
         }else if(!event.id || !friend || !service.chats.summary(friend).unread)clearChatNotice?.(event.id);
@@ -159,7 +159,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     }
     if(op==='create'){s.create(raw.name);return s.snapshot();}
     if(!s.profile && op!=='import')throw Error(tr('Создайте профиль или перенесите его с другого ПК.'));
-    if(raw.owner!==undefined && ['add','forget','block','answer','cancel-request','unblock'].includes(op) && raw.owner!==s.me?.id)
+    if(raw.owner!==undefined && ['add','forget','block','answer','cancel-request','unblock','refresh'].includes(op) && raw.owner!==s.me?.id)
       throw Error(tr('Профиль изменился.'));
     if(typeof op==='string' && op.startsWith('chat-')){
       const win=window();return chatCommand(s,raw,op!=='chat-read'||!!(win?.isVisible()&&win.isFocused()&&!win.isMinimized()));
@@ -357,6 +357,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       throw Error(tr('Некорректная команда.'));
     },
     allowsPublicLookup:()=>policyReady && !strict,
+    resumeNetwork:()=>service?.resumeNetwork(),
     get camera(){return service?.chats.files.camera;},
     lanCamera,
     updateBlocker,

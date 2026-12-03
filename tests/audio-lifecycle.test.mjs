@@ -122,6 +122,28 @@ test('voice/system, users and master deafen remain independent', async t => {
   await mixer.close();
 });
 
+test('playback ceilings change on existing and future sources without replacing capture, gain or the fixed master bus', async t => {
+  const context=fakeAudio(t),mixer=new AudioMixer();
+  const voice={kind:'audio',enabled:true},system={kind:'audio',enabled:true};
+  await mixer.attach('first','voice',voice);await mixer.attach('first','system',system);
+  const before=mixer.sources.get('first:voice');
+  assert.equal(before.limiter.getCeiling(),-9);assert.equal(mixer.sources.get('first:system').limiter.getCeiling(),-3);
+  mixer.setSetting('first','voice',{volume:35});
+  mixer.setOutputCeilings({voice:-18,system:-12});
+  assert.equal(mixer.sources.get('first:voice'),before);assert.equal(before.gain.gain.value,.35);
+  assert.equal(before.limiter.getCeiling(),-18);assert.equal(mixer.sources.get('first:system').limiter.getCeiling(),-12);
+  assert.equal(mixer.output.getCeiling(),-3);assert.equal(context.created(),2);
+  await mixer.attach('second','voice',{kind:'audio'});
+  assert.equal(mixer.sources.get('second:voice').limiter.getCeiling(),-18);
+  assert.equal(voice.enabled&&system.enabled,true);
+  await mixer.close();assert.equal(context.activeSources.size,0);
+  await mixer.attach('new-room','system',{kind:'audio'});
+  assert.equal(mixer.sources.get('new-room:system').limiter.getCeiling(),-12);
+  mixer.setOutputCeilings({voice:'-12',system:100});
+  assert.equal(mixer.sources.get('new-room:system').limiter.getCeiling(),-3);
+  await mixer.close();
+});
+
 test('a removed output device cannot block joining the next room', async t => {
   fakeAudio(t);
   let unplugged = false;

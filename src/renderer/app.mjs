@@ -20,6 +20,7 @@ import {bitrateChoice, streamProfile} from './stream-profile.mjs';
 import { RoomMedia, ROLES } from './peer.mjs';
 import {RoomMicrophoneChoice} from './room-microphone.mjs';
 import { AudioMixer, Microphone, volumeLimit } from './audio.mjs';
+import {bindAudioOutputControls} from './audio-output-controls.mjs';
 
 import { directPanel } from './direct-panel.mjs';
 import { internetPanel } from './internet-panel.mjs';
@@ -491,7 +492,9 @@ async function handleEvent(event) {
     }
     if(state.session===info){await sendPresence();startSavedMic();renderAll();}
   } else if(event.type==='network-route-changed'){
-    state.routeTimeline?.add({phase:'interfaces',added:event.added,removed:event.removed,changed:event.changed});
+    if(event.reason==='wakeup')state.routeTimeline?.add({phase:'system-resume'});
+    if(event.reason!=='wakeup'||event.added||event.removed||event.changed)
+      state.routeTimeline?.add({phase:'interfaces',added:event.added,removed:event.removed,changed:event.changed});
     if(state.session.internet)internet.account.probe();
     for(const ep of state.media?.endpoints.values() || [])state.media.checkRoute(ep);
   } else if (event.type === 'internet-restart') {
@@ -1808,6 +1811,7 @@ async function init() {
     return;
   }
   localizeStatic(document);
+  bindAudioOutputControls({mixer,storage:localStorage,voice:$('voiceOutputCeiling'),stream:$('streamOutputCeiling'),reset:$('resetOutputCeilings')});
   const refreshAppearance=bindProfileAppearance({$,api,direct:()=>direct,onError:errorToast});
   const welcome=bindProfileWelcome({$,storage:localStorage,openProfile:()=>openSettings('profile'),openGuide:()=>$('helpTutorial').click(),flush:()=>api.flushLocalPreferences?.().catch(errorToast)});
   bindUI();

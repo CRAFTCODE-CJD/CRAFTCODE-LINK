@@ -461,6 +461,16 @@ class DirectService {
     this.nextLookup.set(f.id,Date.now()+60000);
     this.network.lookup(f.id,dial).catch(()=>{});
   }
+  resumeNetwork(){
+    if(!this.profile||this.hidden||this.strict||this.paused)return;
+    if(this.profile.dht){
+      if(!this.network.notifyResume())this.refreshContacts(true,{soft:false,reason:'wakeup'});
+    }else if(this.profile.lan){
+      // A LAN-only profile may need a fresh scan even when no IPv4 interface
+      // changed. Retain the configured interface and all live authenticated links.
+      this.lastScan=0;this.tick();this.update();
+    }
+  }
   refreshContacts(routeChanged=false,{soft=false,reason='interface'}={}){
     if(this.hidden||this.strict||this.paused||!this.profile)return;
     const now=Date.now();

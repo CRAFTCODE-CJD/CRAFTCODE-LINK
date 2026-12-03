@@ -8,6 +8,7 @@ import {bindAttachmentDraft} from './attachment-draft.mjs';
 import {chatAttachments,downloadCleanupOption} from './chat-attachments.mjs';
 import {appendChatText} from './chat-glyphs.mjs';
 import {identityVerification} from './identity-verification.mjs';
+import {conversationSearch} from './conversation-search.mjs';
 
 const clock = new Intl.DateTimeFormat(language, {hour:'2-digit', minute:'2-digit'});
 const day = new Intl.DateTimeFormat(language, {day:'numeric', month:'short'});
@@ -21,9 +22,10 @@ function label(tag, style, value) {
 }
 
 export function privateChats({$,direct,api,state,composer,confirmAction,onError,openGroup,openList,selected:onSelected,messageCue}) {
-  let owner=null, selected=null, visible=false, contacts=[], sequence=0, readThrough=null;
+  let owner=null, ownerDevice=null, selected=null, visible=false, contacts=[], sequence=0, readThrough=null;
   let latest=[], listKey='', readRequest=null, loadError=false, loading=false;
-  let cursors=[null], hasMore=false;
+  let historyView={}, hasMore=false, hasLater=false, searchHit=null, pendingJump=null;
+  function resetHistory(view={}){historyView=view;searchHit=pendingJump=null;}
   let clearingFiles=null;
   const drafts=new Map();
   const attachments=chatAttachments({scope:fileScope,refresh:()=>load(),onError});
@@ -41,7 +43,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       {type:'dm',id:selected,profile:owner,key:owner+'/'+selected}:null,
     async publish(target,file,caption){
       const sent=await api.offerSelectedFile(target,file,caption);
-      if(visible && target.profile===owner && target.id===selected){cursors=[null];await load('end');}
+      if(visible && target.profile===owner && target.id===selected){resetHistory();await load('end');}
       return sent;
     }});
   const chat=createChatView({log,input,scroll,form:$('dmForm'),send:$('dmSend'),
@@ -52,7 +54,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       const id=selected, person=owner;
       if(!friend() || !visible)return false;
       await request('chat-send',{id,text,clientId});
-      if(id===selected && owner===person){cursors=[null];await load();}
+      if(id===selected && owner===person){resetHistory();await load();}
       return true;
     }});
   const emoji=$('dmEmoji');
@@ -64,12 +66,12 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       api:({op,id:messageId,requestId})=>doFile(op,messageId?{messageId}:{requestId}),
       async sendClip(kind,bytes){
         if(!current() || $('strictProxy').checked)throw Error(tr('Профиль LINK изменился. Откройте диалог снова.'));
-        await doFile('clip',{kind,bytes});if(current()){cursors=[null];await load('end');}
+        await doFile('clip',{kind,bytes});if(current()){resetHistory();await load('end');}
       }};
   }
   const dmRecord=bindChatTools({$,prefix:'dm',form:$('dmForm'),input,onError,
     record:kind=>{const scope=fileScope();if(scope.current())return composer.record(kind,scope);},
-    async offer(){const scope=fileScope();if(scope.current()&&await scope.doFile('offer')&&scope.current()){cursors=[null];await load('end');}}
+    async offer(){const scope=fileScope();if(scope.current()&&await scope.doFile('offer')&&scope.current()){resetHistory();await load('end');}}
   });
   let backgroundChat=null;
   function markRead() {
@@ -91,6 +93,19 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   let wide=false,wideProfile=true,narrowProfile=false,sharedKey='';
   const profile=$('dmProfile'),profileToggle=$('dmProfileToggle'),conversation=$('dmConversation');
   const closeProfile=$('dmCloseProfile'),thread=conversation.querySelector('.dm-thread-body');
+  function searchScope(){
+    const data=direct.raw(),contact=friend();
+    return visible&&owner&&contact&&direct.active()&&data.me?.id===owner&&data.me?.device===ownerDevice&&
+      data.friends.some(c=>c.id===selected&&c.state==='friend')&&!data.blocked?.some(c=>c.id===selected)?
+      {profileId:owner,device:ownerDevice,id:selected,name:contact.name}:null;
+  }
+  const search=conversationSearch({conversation,before:$('dmCall'),api,
+    scope:searchScope,
+    async jump(id,scope){
+      const active=searchScope();
+      if(!active||scope.profileId!==active.profileId||scope.device!==active.device||scope.id!==active.id)return;
+      resetHistory({around:id});searchHit=pendingJump=id;loading=true;showInfo();await load();
+    }});
   function profileLayout(){
     const focused=document.activeElement;
     const hadProfileFocus=profile.contains(focused);
@@ -145,6 +160,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   function showInfo() {
     validateAttachment();
     security.sync();
+    search.sync();
     const c=friend();
     $('dmConversation').hidden=!c; $('dmIdle').hidden=!!c;
     $('messagesPage').classList.toggle('has-dialog',!!c);
@@ -188,8 +204,9 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     $('dmNotice').textContent=tr(note); $('dmNotice').hidden=!note;
     $('dmRetry').hidden=!loadError;
     $('dmEarlier').hidden=!hasMore || loadError || loading;
-    $('dmPast').hidden=cursors.length<2;
-    $('dmLatest').hidden=cursors.length<3;
+    $('dmPast').hidden=!hasLater;
+    $('dmLater').disabled=loading;
+    $('dmLatest').disabled=loading;
     $('dmClear').disabled=clearingFiles?.owner===owner || loading || (!loadError && !latest.length && !c.chat?.downloads);
     chat.setEnabled(!loadError && !loading && !strict);
   }
@@ -197,16 +214,30 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const id=selected, revision=++sequence;
     if(!id || !visible)return;
     try {
-      const before=cursors.at(-1);
-      const history=await request('chat-history',before?{id,before}:{id});
+      const history=await request('chat-history',{id,profileDevice:ownerDevice,...historyView});
       if(revision!==sequence || selected!==id || !visible)return;
+      if(historyView.around&&history.found===false){
+        const wanted=pendingJump;
+        resetHistory();loading=true;
+        if(wanted)onError(Error(language==='en'?'This message is no longer available on this PC.':'Этого сообщения больше нет на этом ПК.'));
+        return load('end');
+      }
       latest=history.messages;
       hasMore=history.hasMore===true;
+      hasLater=history.hasLater===true;
       chat.replace(latest.map(m=>({id:m.id,text:m.attachment?.clip==='voice'?tr('Голосовое сообщение'):m.attachment?.clip==='circle'?tr('Видеосообщение'):m.text,attachment:m.attachment,time:m.time,own:m.direction==='out',
         status:m.direction==='out'?m.status:null})));
       attachments.reconcile();loadError=false; loading=false; showInfo();
       if(position==='end')scroll.scrollTop=scroll.scrollHeight;
       if(position==='start')scroll.scrollTop=0;
+      for(const row of log.querySelectorAll('.dm-search-hit'))row.classList.remove('dm-search-hit');
+      if(searchHit){
+        const row=[...log.children].find(el=>el.dataset.id===searchHit);
+        if(row){
+          row.classList.add('dm-search-hit');
+          if(pendingJump){row.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});row.focus({preventScroll:true});pendingJump=null;}
+        }
+      }
       markRead();
     } catch(error) {
       if(revision!==sequence)return;
@@ -216,10 +247,11 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   function select(id,focus=true) {
     if(id && !contacts.some(c=>c.id===id))return;
     if(selected!==id) {
+      search.close();
       attachments.clear();composer?.clearFor('dm');$('dmAttach').open=false;
       const previous=chat.reset(drafts.get(id));
       if(selected && friend() && previous)drafts.set(selected,previous); else drafts.delete(selected);
-      selected=id; sequence++; latest=[]; cursors=[null]; hasMore=false; readThrough=readRequest=null; loadError=false; loading=!!id;
+      selected=id; sequence++; latest=[]; resetHistory(); hasMore=hasLater=false; readThrough=readRequest=null; loadError=false; loading=!!id;
       sharedKey='';narrowProfile=false;
       $('dmActions').open=false; emoji.open=false;
     }
@@ -267,14 +299,16 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   }
   function sync(isVisible) {
     const data=direct.raw(), nextOwner=direct.active()?data.me.id:null;
+    const nextDevice=nextOwner?data.me.device:null;
+    const ownerChanged=nextOwner!==owner||nextDevice!==ownerDevice;
     const fresh=nextOwner?data.friends.filter(c=>c.state==='friend'):[];
     const entering=!visible && isVisible;
-    if((visible && !isVisible) || nextOwner!==owner){if(nextOwner!==owner)attachments.clear();else attachments.close();composer?.clearFor('dm');}
+    if((visible && !isVisible) || ownerChanged){search.close();if(ownerChanged)attachments.clear();else attachments.close();composer?.clearFor('dm');}
     else if($('strictProxy').checked)composer?.clearFor('dm',true);
     visible=isVisible;
-    if(owner!==nextOwner){
+    if(ownerChanged){
       backgroundChat=null;
-      owner=nextOwner; selected=null; latest=[]; cursors=[null]; hasMore=false; sequence++; readThrough=readRequest=null; loadError=loading=false;
+      owner=nextOwner;ownerDevice=nextDevice; selected=null; latest=[]; resetHistory(); hasMore=hasLater=false; sequence++; readThrough=readRequest=null; loadError=loading=false;
       drafts.clear(); chat.reset(); $('dmSearch').value=''; listKey='';
       $('dmStorage').open=$('dmActions').open=emoji.open=false;
       $('dmList').replaceChildren(); $('dmTitle').textContent='';paintAvatar($('dmAvatar'),'',null);
@@ -310,6 +344,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const {option,checkbox}=downloadCleanupOption('dmClearDownloads',all);
     if(!person || !await confirmAction(title,detail,title,true,option))return;
     if(owner!==person || (!all && selected!==id))return;
+    search.close();
     attachments.close();
     const operation={owner:person};
     if(checkbox.checked){clearingFiles=operation;sync(visible);}
@@ -318,7 +353,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     finally{if(clearingFiles===operation){clearingFiles=null;sync(visible);}}
     if(owner!==person)return;
     if(all)drafts.clear();else drafts.delete(id);
-    if(all || selected===id){sequence++; chat.reset(); latest=[]; cursors=[null]; hasMore=false; readThrough=null;}
+    if(all || selected===id){sequence++; chat.reset(); latest=[]; resetHistory(); hasMore=hasLater=false; readThrough=null;}
     await direct.sync(); if(visible && selected)await load();
     if(result?.failed)onError(tr('Часть загрузок удалить не удалось. Закройте открытые файлы и повторите очистку.'));
     else if(result?.kept)onError(tr('Изменённые файлы и вложения, используемые в других чатах, сохранены.'));
@@ -334,13 +369,13 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   $('dmBack').onclick=()=>{select(null,false);openList?.();};
   $('dmEarlier').onclick=()=>{
     if(!hasMore || !latest.length || loading)return;
-    cursors.push(latest[0].id); loading=true; showInfo(); void load('end');
+    resetHistory({before:latest[0].id}); loading=true; showInfo(); void load('end');
   };
   $('dmLater').onclick=()=>{
-    if(cursors.length<2 || loading)return;
-    cursors.pop(); loading=true; showInfo(); void load('start');
+    if(!hasLater || !latest.length || loading)return;
+    resetHistory({after:latest.at(-1).id}); loading=true; showInfo(); void load('start');
   };
-  $('dmLatest').onclick=()=>{cursors=[null]; loading=true; showInfo(); void load('end');};
+  $('dmLatest').onclick=()=>{resetHistory(); loading=true; showInfo(); void load('end');};
   $('dmSearch').oninput=drawList;
   $('dmRetry').onclick=()=>void load();
   scroll.addEventListener('scroll',markRead,{passive:true});
@@ -350,9 +385,15 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     menu.addEventListener('keydown',e=>{if(e.key==='Escape' && menu.open){e.stopPropagation();menu.open=false;menu.querySelector('summary').focus();}});
     document.addEventListener('pointerdown',e=>{if(menu.open && !menu.contains(e.target))menu.open=false;});
   }
-  return {select,sync,focused(){backgroundChat=null;markRead();},changed({id,profile,incoming,background}){
+  return {select,sync,focused(){backgroundChat=null;markRead();},changed({id,profile,incoming,background,cleared}){
     const data=direct.raw();
     const open=visible && selected===id;
+    if(cleared&&profile===owner){
+      if(id===null)drafts.clear();else drafts.delete(id);
+      if(id===null||selected===id){
+        search.close();attachments.close();chat.reset();sequence++;latest=[];resetHistory();hasMore=hasLater=false;readThrough=readRequest=null;
+      }
+    }
     if(incoming && profile===owner && open)backgroundChat=background?id:null;
     if(incoming && direct.active() && profile===data.me.id && data.friends.some(f=>f.state==='friend' && f.id===id) &&
        !data.blocked?.some(f=>f.id===id) && (background || !open || document.hidden || !document.hasFocus()))messageCue();

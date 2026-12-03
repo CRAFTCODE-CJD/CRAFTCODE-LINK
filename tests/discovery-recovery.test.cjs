@@ -262,6 +262,31 @@ test('actual binding replacement and wakeup bypass a soft cooldown and take prio
   assert.equal(s.snapshot().lastRouteChangeKind,'hard');assert.equal(s.snapshot().lastRouteChangeReason,'wakeup');assert(second.destroyed);
   assert.equal(s.snapshot().lastContactRefresh,0);
 });
+
+test('system resume coalesces with DHT wakeup even when NICs are unchanged and observes discovery privacy',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {service:s,nodes,published}=routeFixture(()=>[qaNic('Primary QA','192.0.2.2')]);
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const initial=s.snapshot().routeEventRevision||0;
+  s.resumeNetwork();s.resumeNetwork();nodes[0].emit('wakeup');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),2,'system and library notifications coalesce into one publication');
+  assert.equal(s.snapshot().routeEventRevision,initial+1);
+  assert.equal(s.snapshot().lastRouteChangeReason,'wakeup');
+  s.strict=true;s.resumeNetwork();t.mock.timers.tick(15000);await s.network.dhtAttempt;
+  assert.equal(published(),2,'resume never enables search in strict mode');
+});
+
+test('LAN-only resume schedules discovery on the selected interface without enabling internet search',()=>{
+  let ticks=0,updates=0;const local={profile:{dht:false,lan:'Selected QA interface'},lastScan:123,network:{notifyResume(){throw Error('internet discovery was enabled unexpectedly');}},tick(){ticks++;},update(){updates++;}};
+  DirectService.prototype.resumeNetwork.call(local);
+  assert.equal(local.lastScan,0);assert.equal(ticks,1);assert.equal(updates,1);
+  for(const policy of ['paused','hidden','strict']){
+    local[policy]=true;local.lastScan=123;DirectService.prototype.resumeNetwork.call(local);
+    assert.equal(local.lastScan,123);assert.equal(ticks,1);local[policy]=false;
+  }
+  assert.equal(local.profile.lan,'Selected QA interface');assert.equal(local.profile.dht,false);
+});
 test('explicit retry covers a queued automatic refresh without cancelling its newly started dials again',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {service:s,sockets,nodes,published}=routeFixture(()=>[qaNic('Primary QA','192.0.2.2')]);

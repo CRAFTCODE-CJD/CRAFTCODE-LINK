@@ -5,6 +5,7 @@ const {tr}=require('../native-language.cjs');
 const {PersonalAttachments,validMeta}=require('./personal-attachments.cjs');
 const {LEGACY_FILE_LIMIT}=require('../files/attachment-meta.cjs');
 const {removeSavedDownload}=require('../files/saved-download.cjs');
+const {searchQuery}=require('./chat-search.cjs');
 
 const key=id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id);
 const uuid=id=>typeof id==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
@@ -46,9 +47,9 @@ class PersonalChats {
       throw Error(tr('Личные сообщения доступны только подтверждённым друзьям.'));
     }
   }
-  changed(person,incoming=false){
+  changed(person,incoming=false,cleared=false){
     if(person===null)this.previews.clear();else this.previews.delete(person);
-    this.emit({type:'direct-chat-updated',id:person,...(incoming?{incoming:true}:{})});this.service.update();
+    this.emit({type:'direct-chat-updated',id:person,...(incoming?{incoming:true}:{}),...(cleared?{cleared:true}:{})});this.service.update();
   }
   storageIssue(){
     const message=tr('Локальная история личных чатов недоступна.');
@@ -68,11 +69,18 @@ class PersonalChats {
     try{if(this.usable())return this.storage.stats();}catch{this.storageIssue();}
     return {bytes:0,messages:0};
   }
-  history(person,before){
+  history(person,before,after,around){
     const f=this.require(person);
-    if(before!==undefined && !uuid(before))throw invalid();
-    const {messages,hasMore}=this.storage.page(person,this.epoch(f),before);
-    return {id:person,messages:messages.map(row=>row.attachment?{...publicRow(row),attachment:this.files.describe(row)}:publicRow(row)),unread:this.summary(f).unread,hasMore};
+    const anchors=[before,after,around].filter(id=>id!==undefined);
+    if(anchors.length>1||anchors.some(id=>!uuid(id)))throw invalid();
+    const {messages,hasMore,hasLater,found}=this.storage.page(person,this.epoch(f),before,after,around);
+    return {id:person,messages:messages.map(row=>row.attachment?{...publicRow(row),attachment:this.files.describe(row)}:publicRow(row)),unread:this.summary(f).unread,hasMore,hasLater,
+      ...(around!==undefined?{found}:{} )};
+  }
+  search(person,value,before){
+    const f=this.require(person),query=searchQuery(value);
+    if(!query||before!==undefined&&!uuid(before))throw invalid();
+    return this.storage.search(person,this.epoch(f),query,before);
   }
   read(person,through,ids,foreground=true){
     const f=this.require(person);
@@ -88,14 +96,14 @@ class PersonalChats {
     this.files.clear(person);
     this.attempts.delete(person);this.inboundRates.delete(person);this.queued.delete(person);this.previews.delete(person);
     this.readOutbox.delete(person);
-    if(this.usable() && this.storage.clear(person))this.changed(person);
+    if(this.usable() && this.storage.clear(person))this.changed(person,false,true);
   }
   clear(person,deleteDownloads=false){
     this.require(person);
     if(deleteDownloads && this.purgeOwner===this.owner)throw Error(tr('Дождитесь завершения операции.'));
     if(person===undefined){
       this.files.clear();
-      if(this.storage.clear())this.changed(null);
+      if(this.storage.clear())this.changed(null,false,true);
       this.queued.clear();this.attempts.clear();this.readOutbox.clear();
     }else this.discard(person);
     if(deleteDownloads)return this.purgeDownloads(person);
@@ -231,8 +239,8 @@ class PersonalChats {
 }
 
 function dispatch(service,raw,foreground){
-  const {op,id,profileId}=raw;
-  if(profileId!==undefined && profileId!==service.me?.id)throw Error(tr('Профиль LINK изменился. Откройте диалог снова.'));
+  const {op,id,profileId,profileDevice}=raw;
+  if(profileId!==undefined&&profileId!==service.me?.id||profileDevice!==undefined&&profileDevice!==service.me?.device)throw Error(tr('Профиль LINK изменился. Откройте диалог снова.'));
   if(!service.me || service.paused)throw Error(tr('Сначала войдите в профиль LINK.'));
   const allowed=['op','profileId'];
   if(op==='chat-clear-all'||op==='chat-clear'){
@@ -258,10 +266,18 @@ function dispatch(service,raw,foreground){
   allowed.push('id');
   if(op==='chat-send')allowed.push('text','clientId');
   if(op==='chat-read')allowed.push('through','ids');
-  if(op==='chat-history')allowed.push('before');
+  if(op==='chat-history'){
+    if((Object.hasOwn(raw,'after')||Object.hasOwn(raw,'around'))&&(profileId!==service.me.id||profileDevice!==service.me.device))throw invalid();
+    allowed.push('profileDevice','before','after','around');
+  }
+  if(op==='chat-search'){
+    if(profileId!==service.me.id||profileDevice!==service.me.device)throw invalid();
+    allowed.push('profileDevice','query','before');
+  }
   if(!exactKeys(raw,allowed))throw invalid();
   switch(op){
-    case 'chat-history':return service.chats.history(id,raw.before);
+    case 'chat-history':return service.chats.history(id,raw.before,raw.after,raw.around);
+    case 'chat-search':return service.chats.search(id,raw.query,raw.before);
     case 'chat-read':return service.chats.read(id,raw.through,raw.ids,foreground);
     case 'chat-send':return service.chats.send(id,raw.text,raw.clientId);
     case 'chat-clear':return service.chats.clear(id,raw.deleteDownloads);
@@ -271,7 +287,7 @@ function dispatch(service,raw,foreground){
 function chatCommand(service,raw,foreground=true){
   try{return dispatch(service,raw,foreground);}catch(e){
     if(e.code==='ERR_SQLITE_ERROR' || ['ENOSPC','EIO','EACCES','EPERM'].includes(e.code)){
-      throw Error(tr(raw.op==='chat-history'?'Локальная история личных чатов недоступна.':'Не удалось сохранить личную переписку на этом ПК.'));
+      throw Error(tr(['chat-history','chat-search'].includes(raw.op)?'Локальная история личных чатов недоступна.':'Не удалось сохранить личную переписку на этом ПК.'));
     }
     throw e;
   }

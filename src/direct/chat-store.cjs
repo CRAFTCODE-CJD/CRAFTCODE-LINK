@@ -1,6 +1,7 @@
 'use strict';
 const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
 const {tr}=require('../native-language.cjs');
+const {SCAN_LIMIT,MATCH_LIMIT,matchingExcerpt}=require('./chat-search.cjs');
 
 const PAGE_SIZE=128;
 const RECEIVED=2;
@@ -80,12 +81,15 @@ class ChatStore {
     const body=cipher.update(JSON.stringify({person,id,text,time,attachment,origin}),'utf8');
     return [p,e,uid,Buffer.concat([nonce,body,cipher.final(),cipher.getAuthTag()])];
   }
-  unpack(row){
+  unpackPayload(row){
     const payload=Buffer.from(row.payload),out=row.state!==RECEIVED;
     const dec=crypto.createDecipheriv('aes-256-gcm',this.key,payload.subarray(0,12));
     dec.setAuthTag(payload.subarray(-16));
     dec.setAAD(Buffer.from([row.person,row.epoch,row.uid,out?'out':'in'].join('|')));
-    const item=JSON.parse(Buffer.concat([dec.update(payload.subarray(12,-16)),dec.final()]).toString('utf8'));
+    return JSON.parse(Buffer.concat([dec.update(payload.subarray(12,-16)),dec.final()]).toString('utf8'));
+  }
+  unpack(row){
+    const item=this.unpackPayload(row),out=row.state!==RECEIVED;
     const read=out&&row.state===1&&this.db.prepare('SELECT 1 FROM read_targets WHERE n=? AND seen=1 LIMIT 1').get(row.n);
     return {...item,direction:out?'out':'in',status:read?'read':['pending','delivered','received'][row.state],unread:!!row.unread,seq:row.n};
   }
@@ -104,17 +108,51 @@ class ChatStore {
     const unread=this.db.prepare('SELECT count(*) AS n FROM messages WHERE person=? AND epoch=? AND unread=1').get(...scope).n;
     return {unread,last:last?this.unpack(last):null};
   }
-  page(person,epoch,before){
-    if(!this.db)return {messages:[],hasMore:false};
+  anchor(scope,id){
+    return this.db.prepare('SELECT n FROM messages WHERE person=? AND epoch=? AND uid=?').get(...scope,this.tag('message',id))?.n;
+  }
+  page(person,epoch,before,after,around){
+    const empty={messages:[],hasMore:false,hasLater:false};
+    if(!this.db)return around===undefined?empty:{...empty,found:false};
     const scope=this.scope(person,epoch);
-    let anchor=Number.MAX_SAFE_INTEGER;
-    if(before!==undefined){
-      const row=this.db.prepare('SELECT n FROM messages WHERE person=? AND epoch=? AND uid=?').get(...scope,this.tag('message',before));
-      if(!row)return {messages:[],hasMore:false};
-      anchor=row.n;
+    const anchorId=before??after??around;
+    const anchor=anchorId===undefined?Number.MAX_SAFE_INTEGER:this.anchor(scope,anchorId);
+    if(anchor===undefined)return around===undefined?empty:{...empty,found:false};
+    if(around!==undefined){
+      // Include the target and surrounding context without loading intervening pages.
+      const later=this.db.prepare('SELECT * FROM messages WHERE person=? AND epoch=? AND n>? ORDER BY n LIMIT ?').all(...scope,anchor,PAGE_SIZE/2+1);
+      const newer=later.slice(0,PAGE_SIZE/2);
+      const earlier=this.db.prepare('SELECT * FROM messages WHERE person=? AND epoch=? AND n<=? ORDER BY n DESC LIMIT ?').all(...scope,anchor,PAGE_SIZE-newer.length+1);
+      const rows=earlier.slice(0,PAGE_SIZE-newer.length).reverse().concat(newer);
+      return {messages:rows.map(r=>this.unpack(r)),hasMore:earlier.length>PAGE_SIZE-newer.length,hasLater:later.length>PAGE_SIZE/2,found:true};
+    }
+    if(after!==undefined){
+      const rows=this.db.prepare('SELECT * FROM messages WHERE person=? AND epoch=? AND n>? ORDER BY n LIMIT ?').all(...scope,anchor,PAGE_SIZE+1);
+      return {messages:rows.slice(0,PAGE_SIZE).map(r=>this.unpack(r)),hasMore:rows.length>0,hasLater:rows.length>PAGE_SIZE};
     }
     const rows=this.db.prepare('SELECT * FROM messages WHERE person=? AND epoch=? AND n<? ORDER BY n DESC LIMIT ?').all(...scope,anchor,PAGE_SIZE+1);
-    return {messages:rows.slice(0,PAGE_SIZE).reverse().map(r=>this.unpack(r)),hasMore:rows.length>PAGE_SIZE};
+    return {messages:rows.slice(0,PAGE_SIZE).reverse().map(r=>this.unpack(r)),hasMore:rows.length>PAGE_SIZE,hasLater:before!==undefined&&rows.length>0};
+  }
+  search(person,epoch,query,before){
+    const result={matches:[],nextBefore:null,scanned:0};
+    if(!this.db)return result;
+    const scope=this.scope(person,epoch),anchor=before===undefined?Number.MAX_SAFE_INTEGER:this.anchor(scope,before);
+    if(anchor===undefined)return result;
+    let tail=null;
+    for(const row of this.db.prepare('SELECT * FROM messages WHERE person=? AND epoch=? AND n<? ORDER BY n DESC LIMIT ?').iterate(...scope,anchor,SCAN_LIMIT)){
+      const item=this.unpackPayload(row);
+      result.scanned++;
+      tail={n:row.n,id:item.id};
+      const text=matchingExcerpt(item,query);
+      if(text===null)continue;
+      result.matches.push({id:item.id,time:item.time,direction:row.state===RECEIVED?'in':'out',text});
+      if(result.matches.length===MATCH_LIMIT)break;
+    }
+    // The cursor identifies the last inspected row, not just the last match.
+    // An empty batch can therefore continue into older history without gaps.
+    if(tail&&this.db.prepare('SELECT 1 FROM messages WHERE person=? AND epoch=? AND n<? LIMIT 1').get(...scope,tail.n))
+      result.nextBefore=tail.id;
+    return result;
   }
   markRead(person,epoch,through){
     if(!this.db)return false;

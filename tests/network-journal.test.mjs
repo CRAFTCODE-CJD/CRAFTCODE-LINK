@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import {NetworkJournal,journalLines} from '../src/renderer/network-journal.mjs';
 import {installationMessage} from '../src/renderer/diagnostics.mjs';
 
+test('resume is represented separately from interface changes without raw system details',()=>{
+  const journal=new NetworkJournal({clock:()=>10,wall:()=>0});
+  journal.add({phase:'system-resume',interfaceName:'Private network',address:'192.0.2.1',added:12});
+  const snapshot=journal.snapshot();
+  assert.deepEqual(snapshot.events,[{phase:'system-resume',at:0}]);
+  const report=journalLines(snapshot).join('\n');
+  assert.match(report,/Система вышла из сна/);assert.doesNotMatch(report,/Private network|192\.0\.2\.1|добавлено/);
+});
+
 test('network journal sanitizes, coalesces and bounds every event without private route details',()=>{
   let time=0;const journal=new NetworkJournal({clock:()=>time,wall:()=>0});
   journal.add({phase:'room-start',name:'Private name'});time=1400;

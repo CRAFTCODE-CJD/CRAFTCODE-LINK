@@ -1,47 +1,7 @@
-import {tr,language} from './locale.mjs';
+import {tr} from './locale.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {contactStatusLabel} from './contact-list.mjs';
-const discoveryClock=new Intl.DateTimeFormat(language,{hour:'numeric',minute:'2-digit',second:'2-digit'});
-export function discoveryMessage(data,strict=false){
-  if(strict)return tr('Прямой поиск отключён в режиме «Только через ретранслятор».');
-  if(data.privacy?.status==='invisible')return tr('Поиск приостановлен в невидимом режиме.');
-  const parts=[];
-  if(data.dht){
-    if(globalThis.navigator?.onLine===false)parts.push(tr('На этом ПК нет подключения к сети по данным системы.'));
-    else if(data.discovery==='ready')parts.push(tr('Интернет-поиск доступен.'));
-    else if(data.discovery==='retry')parts.push(tr('Не удалось подключиться к интернет-поиску. LINK попробует снова.'));
-    else parts.push(tr('Подключаемся к интернет-поиску LINK…'));
-    if(data.relay?.configured&&globalThis.navigator?.onLine!==false){
-      if(data.relay.state==='ready')parts.push(tr('Резервная связь доступна. LINK использует её, если прямое соединение не удаётся.'));
-      else parts.push(tr('Подключаем резервную связь. Прямые соединения продолжают работать.'));
-    }
-  }
-  if(data.lan)parts.push(tr(data.lanReady?'Поиск в выбранной локальной сети включён.':'Выбранная локальная сеть пока недоступна.'));
-  if(!parts.length)return tr('Поиск друзей выключен на этом ПК.');
-  const friends=data.friends?.filter(c=>c.state==='friend')||[];
-  if(friends.length){
-    const online=friends.filter(c=>c.online).length;
-    parts.push(online?tr('Друзья на связи · {online} из {total}.').replace('{online}',online).replace('{total}',friends.length):tr('Связь с друзьями пока не установлена.'));
-    if(!online&&data.dht&&data.discovery==='ready'&&globalThis.navigator?.onLine!==false)
-      parts.push(tr('LINK продолжает искать друзей. После смены сети можно нажать «Обновить связь».'));
-    else if(!online&&!data.dht&&data.lanReady)
-      parts.push(tr('Для связи оба устройства должны выбрать одну локальную сеть.'));
-  }
-  if(data.dht&&!data.relay?.configured&&data.discovery==='ready'&&globalThis.navigator?.onLine!==false){
-    const issues=(data.friends||[]).filter(c=>!c.online).map(c=>c.connectionIssue);
-    if(issues.includes('double-nat'))parts.push(tr('Прямому соединению мешают ограничения NAT с обеих сторон. Если используете VPN, проверьте исключение LINK на обоих ПК.'));
-    else if(issues.includes('nat'))parts.push(tr('Поиск работает, но прямое соединение не удалось. Возможны ограничения NAT или UDP; проверьте настройки VPN на обоих ПК.'));
-    else if(issues.includes('timeout'))parts.push(tr('Время подключения к одному из контактов истекло. LINK повторит попытку; это ещё не означает, что друг вышел из приложения.'));
-  }
-  if(data.lastRouteChange>0){
-    parts.push(tr('Сеть изменилась в {time}.').replace('{time}',discoveryClock.format(data.lastRouteChange)));
-  }
-  if(data.lastContactRefresh>0){
-    const time=discoveryClock.format(data.lastContactRefresh);
-    parts.push(tr('Повторный поиск запрошен в {time}.').replace('{time}',time));
-  }
-  return parts.join(' ');
-}
+import {connectionMessage,contactConnectionNotice} from './connection-status.mjs';
 export function directPanel({showFriends,showRequests,showProfile,openChat,setMethod,identityChanged,inviteFriends,notifyRequests,contactMenu,disconnect,api,$,state,settings,saveSettings,connect,internet,node,showDialog,closeDialog,confirmAction,toast}){
   let data={me:null,nics:[],friends:[],near:[],requests:[]},route='home',transfer='',fetchNumber=0,joining=false,ringId='',pendingTransfer=false,changingNetwork=false;
   let approvedSwitch,confirmingCall=false;
@@ -137,15 +97,18 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     element.oncontextmenu=show;
     element.onkeydown=e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10')show(e);};
   }
-  function row(c,home=false,directory=false){
+  function row(c,home=false,directory=false,connection=null){
     if(c.jabber){
       const r=internet().contactCard(c.record,home);
       
       return r;
     }
     const r=node('div','contact-card'),meta=node('span','contact-copy');
-    const status=c.state==='friend'?contactStatusLabel(c)+(c.onlineDevices>1?' · '+c.onlineDevices+tr(' устройства'):''):tr('Заявка отправлена');
-    meta.append(node('strong','',c.name),node('small',c.online?'available':'',status));
+    const notice=directory?contactConnectionNotice(c,connection):null;
+    const status=c.state==='friend'?(notice?.label||contactStatusLabel(c))+(c.online&&c.onlineDevices>1?' · '+c.onlineDevices+tr(' устройства'):''):tr('Заявка отправлена');
+    const statusLine=node('small',c.online?'available':notice?'contact-connection-state':'',status);
+    if(notice){statusLine.title=notice.detail;statusLine.dataset.connectionState=notice.state;}
+    meta.append(node('strong','',c.name),statusLine);
     const call=act(state.session?tr('Пригласить'):tr('Позвонить'),async()=>{await cmd('call',{id:c.id});await sync();});
     call.disabled=!!settings.proxyOnly||!c.online||c.state!=='friend'||!!(state.session && (state.session.internet||state.session.groupVoice||state.session.role!=='host'))||!!data.outgoing;
     const avatar=node('span','contact-avatar');paintAvatar(avatar,c.name,c.avatar);
@@ -158,6 +121,7 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     if(c.state==='friend'){
       const chat=node('button','open-person-chat');chat.type='button';chat.title=tr('Открыть чат')+' · '+c.name;
       chat.setAttribute('aria-label',chat.title);chat.append(avatar,meta);
+      if(notice)chat.setAttribute('aria-description',notice.label+'. '+notice.detail);
       chat.onclick=()=>{closeDialog('directDialog');openChat(c.id);};
       r.append(chat,call);
     }else r.append(avatar,meta,call);
@@ -268,7 +232,7 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
         nick.dataset.owner=me.id;
       }
       renderPrivacy();
-      $('discoveryStatus').textContent=discoveryMessage(data,settings.proxyOnly);
+      $('discoveryStatus').textContent=connectionMessage(data,settings.proxyOnly);
       $('directDht').checked=!!data.dht;$('directDht').disabled=!!settings.proxyOnly;
       optionsForNic();
       $('lanName').textContent=me.name;
@@ -402,7 +366,7 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
   bind('directScan',async()=>{
     if(data.lan&&!settings.proxyOnly&&data.privacy?.status!=='invisible')await cmd('refresh');
     await sync();
-    hint(data.lan?discoveryMessage(data,settings.proxyOnly):tr('Список сетей обновлён.'));
+    hint(data.lan?connectionMessage(data,settings.proxyOnly):tr('Список сетей обновлён.'));
   });
   $('directDht').onchange=()=>run(async()=>{try{await cmd('settings',{dht:$('directDht').checked && !settings.proxyOnly});}finally{await sync();}});
   bind('peerAccept',async()=>{

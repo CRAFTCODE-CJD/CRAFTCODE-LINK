@@ -2,14 +2,15 @@
 const assert=require('node:assert/strict');
 
 module.exports=async function friendDiscovery(page,people,tr){
-  await page.evaluate(people=>{
+  await page.evaluate(async people=>{
     const direct=window.craftlink.direct;
+    const owner=(await direct({op:'state'})).me.id;
     const friends=people.map((id,i)=>({id:id.slice(0,63)+(i+3),name:i?'Саша':'Миша',state:'friend',online:false,devices:[]}));
     const data={dht:false,lan:'',lanReady:false,discovery:'off',privacy:{status:'online'},friends,lastContactRefresh:0};
     let finish;
-    const commands=[];
+    const commands=[],retryOwners=[];
     window.discoveryFixture={
-      commands,change(fields){Object.assign(data,fields);roomFixture.refresh();},
+      commands,retryOwners,owner,change(fields){Object.assign(data,fields);roomFixture.refresh();},
       issue(reason){friends[0].connectionIssue=reason;roomFixture.refresh();},
       finish(){data.lastContactRefresh=Date.now();finish();},
       online(i){friends[i].online=true;roomFixture.refresh();}
@@ -17,7 +18,7 @@ module.exports=async function friendDiscovery(page,people,tr){
     window.craftlink.direct=async request=>{
       if(request.op==='state')return {...await direct(request),...data};
       commands.push(request.op);
-      if(request.op==='refresh')await new Promise(resolve=>{finish=resolve;});
+      if(request.op==='refresh'){retryOwners.push(request.owner);await new Promise(resolve=>{finish=resolve;});}
       return direct(request);
     };
     roomFixture.refresh();
@@ -25,13 +26,26 @@ module.exports=async function friendDiscovery(page,people,tr){
   await page.click('#navFriends');
   const status=page.locator('#bookPresenceText'),button=page.locator('#bookPresenceAction');
   const check=text=>status.getByText(tr(text),{exact:false}).waitFor();
+  const layer=name=>status.locator('[data-connection-layer="'+name+'"]');
+  const note=name=>page.locator('#workspaceContacts .contact-card').filter({has:page.getByText(name,{exact:true})}).locator('.contact-connection-state');
+  const checkNote=async(name,text,state)=>{
+    const item=note(name);await item.filter({hasText:tr(text)}).waitFor();
+    assert.equal(await item.getAttribute('data-connection-state'),state);
+    assert.equal(await item.innerText(),tr(text));
+    const description=await item.evaluate(el=>el.closest('.open-person-chat').getAttribute('aria-description'));
+    assert(description.startsWith(tr(text)+'. '));
+  };
   const change=fields=>page.evaluate(fields=>discoveryFixture.change(fields),fields);
   await check('Поиск друзей выключен на этом ПК.');
+  assert((await layer('search').innerText()).includes(tr('Поиск друзей')));
+  assert((await layer('friends').innerText()).includes(tr('Друзья на связи · {online} из {total}.').replace('{online}','0').replace('{total}','2')));
+  await checkNote('Миша','Поиск выключен','off');
   await button.click();
   assert.equal(await page.evaluate(()=>document.activeElement.id),'directDht');
   await page.click('#closeSettingsDialog');
   await change({privacy:{status:'invisible'}});
   await check('Поиск приостановлен в невидимом режиме.');
+  await checkNote('Миша','Поиск приостановлен','paused');
   await button.press('Enter');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'directStatus');
   await page.click('#closeSettingsDialog');
@@ -48,6 +62,7 @@ module.exports=async function friendDiscovery(page,people,tr){
   await page.click('#closeSettingsDialog');
   await change({privacy:{status:'online'},dht:true,discovery:'connecting'});
   await check('Подключаемся к интернет-поиску LINK…');
+  await checkNote('Миша','Ожидаем подключения','waiting');
   await change({discovery:'retry'});
   await check('Не удалось подключиться к интернет-поиску. LINK попробует снова.');
   await page.context().setOffline(true);
@@ -57,18 +72,27 @@ module.exports=async function friendDiscovery(page,people,tr){
   await change({discovery:'ready'});
   await check('Интернет-поиск доступен.');
   await check('Связь с друзьями пока не установлена.');
+  await check('Доступность поиска не подтверждает связь с конкретным другом.');
+  await checkNote('Миша','Связь не подтверждена','unconfirmed');
+  await checkNote('Саша','Связь не подтверждена','unconfirmed');
   await page.evaluate(()=>discoveryFixture.issue('double-nat'));
-  await check('Прямому соединению мешают ограничения NAT с обеих сторон. Если используете VPN, проверьте исключение LINK на обоих ПК.');
+  await checkNote('Миша','Прямая связь ограничена обеими сетями','issue');
+  await checkNote('Саша','Связь не подтверждена','unconfirmed');
   await page.evaluate(()=>discoveryFixture.issue('nat'));
-  await check('Поиск работает, но прямое соединение не удалось. Возможны ограничения NAT или UDP; проверьте настройки VPN на обоих ПК.');
+  await checkNote('Миша','Прямая связь ограничена сетью','issue');
+  await page.evaluate(()=>discoveryFixture.issue('timeout'));
+  await checkNote('Миша','Истекло время подключения','issue');
+  assert.equal(await note('Миша').getAttribute('title'),tr('Последний результат подключения не подтверждает, что друг вышел из приложения.'));
   await page.evaluate(()=>discoveryFixture.issue(null));
   await change({relay:{configured:true,state:'ready'},discovery:'retry'});
-  await check('Резервная связь доступна. LINK использует её, если прямое соединение не удаётся.');
+  await check('Резервный поиск доступен.');
   await change({relay:{configured:true,state:'retry'}});
-  await check('Подключаем резервную связь. Прямые соединения продолжают работать.');
+  await check('Резервный поиск пока недоступен. LINK попробует снова.');
   await change({relay:{configured:false,state:'unconfigured'},discovery:'ready'});
   await button.press('Enter');
   await check('Запрашиваем повторный поиск…');
+  await check('Интернет-поиск доступен.');
+  await check('Связь с друзьями пока не установлена.');
   assert(await button.isDisabled());
   await button.evaluate(element=>element.click());
   await page.evaluate(()=>discoveryFixture.finish());
@@ -85,8 +109,20 @@ module.exports=async function friendDiscovery(page,people,tr){
   await status.getByText(tr('Друзья на связи · {online} из {total}.').replace('{online}','1').replace('{total}','2'),{exact:false}).waitFor();
   await page.evaluate(()=>discoveryFixture.online(1));
   await page.locator('#bookPresence').waitFor({state:'hidden'});
+  await change({dht:true,discovery:'retry'});
+  await check('Не удалось подключиться к интернет-поиску. LINK попробует снова.');
+  assert((await layer('friends').innerText()).includes(tr('Друзья на связи · {online} из {total}.').replace('{online}','2').replace('{total}','2')));
+  await page.context().setOffline(true);
+  await check('На этом ПК нет подключения к сети по данным системы.');
+  await check('Поиск в выбранной локальной сети включён.');
+  assert((await layer('friends').innerText()).includes(tr('Друзья на связи · {online} из {total}.').replace('{online}','2').replace('{total}','2')));
+  await page.context().setOffline(false);
+  await change({discovery:'ready'});
+  await page.locator('#bookPresence').waitFor({state:'hidden'});
   const commands=await page.evaluate(()=>discoveryFixture.commands);
   assert.equal(commands.filter(op=>op==='refresh').length,1);
+  const receipt=await page.evaluate(()=>({expected:discoveryFixture.owner,owners:discoveryFixture.retryOwners}));
+  assert.deepEqual(receipt.owners,[receipt.expected]);
   assert(!commands.includes('settings')&&!commands.includes('set-contact-privacy'));
-  console.log('PASS friend discovery: disabled, invisible, strict, startup, publication failed, OS offline, ready, contact counts, missing LAN, local-only, keyboard retry and request time.');
+  console.log('PASS friend discovery: search vs authenticated presence, per-contact outcomes, policy guidance, local-only, OS offline, independent confirmed connections, keyboard retry and request time.');
 };

@@ -1,7 +1,7 @@
 import {tr} from './locale.mjs';
 
 const PHASES=Object.freeze({
-  'room-start':'Комната открыта','room-end':'Комната закрыта',
+  'room-start':'Комната открыта','room-end':'Комната закрыта','system-resume':'Система вышла из сна',
   'interfaces':'Изменились интерфейсы','dht-refresh-soft':'Мягкое обновление поиска LINK',
   'dht-refresh-hard':'Полное обновление поиска LINK','control-lost':'Потерян канал управления комнатой',
   'control-restored':'Восстановлен канал управления комнатой',

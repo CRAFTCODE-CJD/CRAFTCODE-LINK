@@ -96,7 +96,7 @@ async function onTrack({ slot: remoteSlot, role, track }) {
   }
 }
 
-async function init(nextPeers, nextId = id) {
+async function init(nextPeers, nextId = id, options={}) {
   peers = nextPeers; currentId = nextId;
   slot = peers.find(peer => peer.id === currentId).slot;
   // Test-only fake device permission, matching the real application's explicit microphone consent.
@@ -106,6 +106,7 @@ async function init(nextPeers, nextId = id) {
   const session = { role: slot === 0 ? 'host' : 'guest', selfId: currentId, hostId: 'host', peers,
     publicAddress: '127.0.0.1', udpMin: 45832, udpMax: 45863 };
   media = new RoomMedia({ session,
+    screenSubscriptions:options.screenSubscriptions===true,
     sendSignal: message => { signals.push({ to: message.peerId, type: message.data.type }); window.qaBridge.signal(message); },
     onTrack: event => onTrack(event).catch(error => errors.push(error.message)),
     onState: state => states.push(state), onError: error => errors.push(error),
@@ -170,6 +171,7 @@ async function snapshot() {
       if (stat.type === 'local-candidate') candidates.push({ protocol: stat.protocol, type: stat.candidateType, port: stat.port });
     });
     connections.push({ id: ep.id, state: ep.pc.connectionState, iceState: ep.pc.iceConnectionState, gatheringState: ep.pc.iceGatheringState,
+      screenSubscriptions:ep.screenSubscriptions===true,screenDemand:ep.screenDemand===true,screenView:ep.screenView||null,
       signalingState: ep.pc.signalingState, localDescription: ep.pc.localDescription?.type, remoteDescription: ep.pc.remoteDescription?.type,
       opusFmtp: [...new Set((ep.pc.localDescription?.sdp.match(/^a=fmtp:111 .*$/gm) || []).map(value => value.trim()))],
       configuration: ep.pc.getConfiguration(), inbound, outgoing, candidates, selectedTransport,
@@ -196,6 +198,8 @@ async function stopVideo() {
   track?.stop();
 }
 async function startVideo() { await media.setLocalTrack('screen', makeVideo()); }
+async function watchScreen(peerId) { await media.setScreenViewer(peerId); }
+async function videoSource(source) { media.setVideoSource(source); await media.refreshScreenSubscriptions(); }
 async function replaceAudio(role) {
   const old = media.getTrack(slot, role);
   await media.setLocalTrack(role, makeAudio(role));
@@ -244,4 +248,4 @@ async function close() {
   received.clear(); for (const video of videos.values()) video.remove(); videos.clear();
 }
 
-window.qa = { ready: true, init, roster, snapshot, setMix, deafen, stopVideo, startVideo, replaceAudio, mixerRace, close };
+window.qa = { ready: true, init, roster, snapshot, setMix, deafen, stopVideo, startVideo, watchScreen, videoSource, replaceAudio, mixerRace, close };

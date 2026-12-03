@@ -426,6 +426,19 @@
             <label class="switch-row" for="autoGainControl" title="Выравнивает уровень речи до ручного усиления."><span>Автоматическое усиление</span><input id="autoGainControl" type="checkbox" checked></label>
             <p id="micProcessingNotice" role="status" hidden></p>
           </section>
+          <section class="voice-options voice-output-limits" aria-labelledby="outputCeilingHeading">
+            <h4 id="outputCeilingHeading">Ограничение входящей громкости</h4>
+            <div class="voice-device-grid">
+              <label class="field" for="voiceOutputCeiling"><span>Голос участников</span><select id="voiceOutputCeiling" aria-describedby="outputCeilingHint">
+                <option value="-24">−24 dBFS</option><option value="-21">−21 dBFS</option><option value="-18">−18 dBFS</option><option value="-15">−15 dBFS</option><option value="-12">−12 dBFS</option><option value="-9" selected>−9 dBFS</option><option value="-6">−6 dBFS</option><option value="-3">−3 dBFS</option>
+              </select></label>
+              <label class="field" for="streamOutputCeiling"><span>Звук трансляций</span><select id="streamOutputCeiling" aria-describedby="outputCeilingHint">
+                <option value="-24">−24 dBFS</option><option value="-21">−21 dBFS</option><option value="-18">−18 dBFS</option><option value="-15">−15 dBFS</option><option value="-12">−12 dBFS</option><option value="-9">−9 dBFS</option><option value="-6">−6 dBFS</option><option value="-3" selected>−3 dBFS</option>
+              </select></label>
+            </div>
+            <p class="field-help" id="outputCeilingHint">Чем ниже значение, тем сильнее ограничены пики звука на этом ПК. По умолчанию: голос −9 dBFS, трансляции −3 dBFS. Это цифровой уровень, а не физическая громкость наушников.</p>
+            <button type="button" class="entry-link" id="resetOutputCeilings">Вернуть стандартные ограничения</button>
+          </section>
           <section class="voice-options"><h4>В звонке</h4>
             <label class="switch-row" for="joinWithMic"><span>Запоминать мой микрофон для звонков</span><input id="joinWithMic" type="checkbox" aria-describedby="joinWithMicHint"></label>
             <p id="joinWithMicHint" class="field-help" role="status"></p>

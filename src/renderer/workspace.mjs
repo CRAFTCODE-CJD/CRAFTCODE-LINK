@@ -1,4 +1,4 @@
-import {discoveryMessage} from './direct-panel.mjs';
+import {connectionStatus,paintConnectionStatus} from './connection-status.mjs';
 import {gamePanel} from './game-panel.mjs';
 import {privateChats} from './private-chat.mjs';
 import {groupPanel} from './groups.mjs';
@@ -7,8 +7,6 @@ import {workspaceShell} from './workspace-shell.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {selectContacts} from './contact-list.mjs';
 import {friendRooms} from './room-directory.mjs';
-
-const discoveryActions={strictProxy:'Настройки соединения',directStatus:'Изменить статус',directNic:'Выбрать локальную сеть',directDht:'Настройки поиска'};
 
 export function createWorkspace({$, state, direct, internet, composer, closeStudio, openSettings, copyCard, removeRequest, action, actionError, confirmAction,openGroupVoice}) {
   const shell = document.querySelector('.app-shell');
@@ -25,7 +23,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
   const navigation = {groups:$('navGroups'),chats:$('navChats'),game:$('navGame'),friends: $('navFriends'), requests: $('navRequests'), room: $('navRoom'),rooms:$('navRooms')};
   let view = 'friends', filter = 'all', session, cinema = false, lastBook, lastRail;
   let queued = false, identity, clockTimer;
-  let refreshingProfile=null;
+  const refreshingRequests=new Map();
   const layout=workspaceShell({$,shell,openGroup,openPerson,bindContactContext:direct.bindContactContext,refresh});
   function startClock(active) {
     clearInterval(clockTimer);
@@ -125,36 +123,45 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
     const connected = Boolean(state.session);
     const friends = contacts.filter(c => c.state === 'friend');
     const data=direct.raw(), strict=$('strictProxy').checked;
-    const showPresence=view==='friends'&&friends.length>0&&(local?friends.some(c=>!c.online):!friends.some(c=>c.online));
+    const owner=local?data.me?.id:null;
+    const busy=!!owner&&refreshingRequests.has(owner);
+    const connection=local?connectionStatus(data,{strict,refreshing:busy}):null;
+    const showPresence=view==='friends'&&(local?connection.attention:friends.length>0&&!friends.some(c=>c.online));
     $('bookPresence').hidden=!showPresence;
     if(showPresence){
-      const text=local?discoveryMessage(data,strict):internet.account.status==='online'?tr('Вы подключены к Jabber. Контакты пока не появились в сети.'):tr('Подключаемся к Jabber…');
       const status=$('bookPresenceText'),button=$('bookPresenceAction');
-      const busy=local&&refreshingProfile===data.me.id;
-      const feedback=busy?tr('Запрашиваем повторный поиск…'):text;
-      if(status.textContent!==feedback)status.textContent=feedback;
-      const invisible=data.privacy?.status==='invisible';
-      const missingLan=!data.dht&&data.lan&&!data.lanReady&&!data.nics?.some(n=>n.name===data.lan);
-      const target=strict?'strictProxy':invisible?'directStatus':missingLan?'directNic':!data.dht&&!data.lan?'directDht':null;
-      button.hidden=!local;
+      if(local)paintConnectionStatus(status,connection);
+      else{
+        delete status.dataset.connectionSummary;
+        const text=internet.account.status==='online'?tr('Вы подключены к Jabber. Контакты пока не появились в сети.'):tr('Подключаемся к Jabber…');
+        if(status.textContent!==text)status.textContent=text;
+      }
+      const target=connection?.action?.target;
+      button.hidden=!connection?.action;
       button.disabled=busy;
-      button.textContent=tr(discoveryActions[target]||'Обновить связь');
+      button.textContent=connection?.action?.label||'';
       button.onclick=async()=>{
-        if(!local||busy)return;
+        const latest=direct.raw(),current=connectionStatus(latest,{strict:$('strictProxy').checked});
+        // A rendered action belongs to this profile and its current policy.
+        // Do not reopen an obsolete setting or start a new retry for another
+        // profile after a status change. One outstanding request per profile.
+        if(!owner||!direct.active()||latest.me?.id!==owner||refreshingRequests.has(owner)||
+          !current.action||current.action.target!==target||!current.attention){schedule();return;}
+        let request;
         try{
           if(target){
             if(target==='directNic'){direct.open('near');return;}
-            const opening=openSettings(strict?'connection':'profile');
-            if(strict)$('advancedRouting').open=true;
+            const opening=openSettings(target==='strictProxy'?'connection':'profile');
+            if(target==='strictProxy')$('advancedRouting').open=true;
             $(target).focus();
             await opening;
             return;
           }
-          refreshingProfile=data.me.id;drawBook(model());
-          await window.craftlink.direct({op:'refresh'});
-          await direct.sync();
-        }catch(e){actionError(e);}
-        finally{if(refreshingProfile===data.me.id){refreshingProfile=null;schedule();}}
+          request={owner};refreshingRequests.set(owner,request);drawBook(model());
+          await window.craftlink.direct({op:'refresh',owner});
+          if(refreshingRequests.get(owner)===request&&direct.active()&&direct.raw().me?.id===owner)await direct.sync();
+        }catch(e){if(direct.active()&&direct.raw().me?.id===owner)actionError(e);}
+        finally{if(request&&refreshingRequests.get(owner)===request){refreshingRequests.delete(owner);schedule();}}
       };
     }
     const outgoing = contacts.filter(c => c.state !== 'friend');
@@ -172,11 +179,11 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
     $('internetBtn').title=$('internetBtn').textContent;
     $('workspaceBook').hidden = view !== 'friends';
     $('workspaceRequests').hidden = view !== 'requests';
-    const key = JSON.stringify([view,filter,query,sort,local,jabber,contacts.map(c=>[c.id,c.name,c.avatarRev,c.alias,c.state,c.online,c.status,c.favorite,c.lastCall,c.onlineDevices,c.jabber && internet.account.activity(c.id)]),incoming,blocked,state.session?.role,!!state.session?.internet,state.peers.map(p=>p.id),state.starting,direct.raw().outgoing?.id,internet.account.status,!!internet.room.pending,!!internet.room.joining,!!internet.room.outgoing,!!internet.access.pending, $('strictProxy').checked]);
+    const key = JSON.stringify([view,filter,query,sort,local,jabber,connection?.rowKey,contacts.map(c=>[c.id,c.name,c.avatarRev,c.alias,c.state,c.online,c.status,c.inCall,c.favorite,c.lastCall,c.onlineDevices,c.connectionIssue,c.jabber && internet.account.activity(c.id)]),incoming,blocked,state.session?.role,!!state.session?.internet,state.peers.map(p=>p.id),state.starting,direct.raw().outgoing?.id,internet.account.status,!!internet.room.pending,!!internet.room.joining,!!internet.room.outgoing,!!internet.access.pending, $('strictProxy').checked]);
     if (key === lastBook) return;
     lastBook = key;
     const mark = (row,c) => {row.dataset.person=c.id;return row;};
-    const card = c => mark(local ? direct.contactCard(c,false,true) : internet.contactCard(c.record,false),c);
+    const card = c => mark(local ? direct.contactCard(c,false,true,connection) : internet.contactCard(c.record,false),c);
     if (view === 'requests') {
       fill($('inRequests'),incoming.map(c=>mark(local ? direct.requestCard(c) : internet.requestCard(c.id),c)),'Входящих заявок пока нет.');
       fill($('outRequests'),outgoing.map(c=>{

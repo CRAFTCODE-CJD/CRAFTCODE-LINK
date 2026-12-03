@@ -5,6 +5,7 @@ import { LinkQuality, audioContinuity } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
 import { MediaRelayRoute, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
 import { videoSamples } from './video-stats.mjs';
+import { ScreenSubscriptions } from './screen-subscriptions.mjs';
 export const MAX_PARTICIPANTS = 8;
 export const ROLES = Object.freeze(['voice', 'screen', 'system']);
 export const UDP_MIN = 45832;
@@ -107,7 +108,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null }) {
+  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null, screenSubscriptions=false }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -135,6 +136,9 @@ export class RoomMedia {
     this.endpoints = new Map();
     this.peers = [];
     this.tracks = new Map();
+    // Deliberately opt-in until the explicit viewer UI and source switching
+    // lifecycle are integrated. Ordinary and older clients keep their UX.
+    this.screenSubscriptions=new ScreenSubscriptions(this,screenSubscriptions);
     this.bitrate = 8_000_000;
     this.fps = 30;
     this.closed = false;
@@ -167,6 +171,7 @@ export class RoomMedia {
       if (this.isHost) this.scheduleVideoNegotiation(ep);
     }
     this.watchBuffer.update(this);
+    this.refreshScreenSubscriptions();
     this.videoSourceChanged();
     return true;
   }
@@ -268,6 +273,7 @@ export class RoomMedia {
       if(next)this.tracks.set(key,next);else this.tracks.delete(key);
       this.onTrack({slot,role,track:next});await this.forwardTrack(slot,role,next);
     }
+    this.refreshScreenSubscriptions();
     this.rightsChanged();
   }
   screenGroup(slot) {
@@ -299,11 +305,91 @@ export class RoomMedia {
     return this.watchBuffer.update(this);
   }
 
+  // Separate an explicit view from the existing playback buffer selection.
+  // In particular, changing the buffer/thumbnail is NOT a subscription action.
+  setScreenViewer(peerId=null){
+    if(this.closed||!this.screenSubscriptions.selected(peerId))return Promise.resolve();
+    return this.refreshScreenSubscriptions();
+  }
+
+  subscribedTrack(ep,slot,role,track){
+    return this.screenSubscriptions.permits(ep,slot,role)?track:null;
+  }
+
+  reconcileEndpointScreens(ep){
+    if(!this.screenSubscriptions.enabled||!ep.screenSubscriptions)return Promise.resolve();
+    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.pc.signalingState!=='closed';
+    // Selection may change while a replaceTrack promise is pending. Read the
+    // desired state at execution, with only one active worker and one dirty
+    // bit. A slow native operation cannot grow an unbounded update queue.
+    ep.screenTrackDirty=true;
+    if(ep.screenTrackQueue)return ep.screenTrackQueue;
+    ep.screenTrackQueue=Promise.resolve().then(async()=>{
+      while(current()&&ep.screenTrackDirty){
+        ep.screenTrackDirty=false;
+        const transceivers=ep.pc.getTransceivers();
+        for(let index=0;index<transceivers.length;index++){
+          const identity=trackIdentity(index);
+          if(!identity||identity.role==='voice')continue;
+          const {slot,role}=identity;
+          if(this.isHost?slot===ep.remoteSlot:slot!==this.selfSlot)continue;
+          const sender=transceivers[index].sender;
+          const candidate=this.getTrack(slot,role);
+          const desired=this.subscribedTrack(ep,slot,role,candidate?.readyState==='ended'?null:candidate);
+          if(sender.track===desired)continue;
+          if(!current())return;
+          try{
+            await sender.replaceTrack(desired);
+            if(!current())return;
+            sender.setStreams(...this.senderStreams(slot,role));
+          }catch(error){if(current())this.onError(`${tr('Пересылка медиа: ')}${error.message}`);}
+        }
+        // Even if replaceTrack(null) fails, the separate encoding gate must
+        // stop that unsubscribed sender, rather than revive the old video.
+        if(current())await this.applyEncoding(ep);
+      }
+    }).catch(error=>{if(current())this.onError(`${tr('Пересылка медиа: ')}${error.message}`);}).finally(()=>{
+      ep.screenTrackQueue=null;
+      if(current()&&ep.screenTrackDirty)return this.reconcileEndpointScreens(ep);
+    });
+    return ep.screenTrackQueue;
+  }
+
+  publishScreenSubscriptions(ep){
+    const packet=this.screenSubscriptions.control(ep);
+    if(!packet||this.closed||ep.channel?.readyState!=='open')return;
+    const key=JSON.stringify(packet);
+    if(ep.screenControlKey===key)return;
+    const delay=Math.max(0,250-(Date.now()-(ep.screenControlSent||0)));
+    if(!delay&&this.sendControl(ep.id,packet)){
+      ep.screenControlKey=key;ep.screenControlSent=Date.now();clearTimeout(ep.screenControlRetry);ep.screenControlRetry=null;
+    }else if(!ep.screenControlRetry){
+      ep.screenControlRetry=setTimeout(()=>{
+        ep.screenControlRetry=null;
+        if(!this.closed&&this.endpoints.get(ep.id)===ep)this.publishScreenSubscriptions(ep);
+      },delay||250);
+    }
+  }
+
+  refreshScreenSubscriptions(){
+    if(this.closed||!this.screenSubscriptions.enabled)return Promise.resolve();
+    this.screenSubscriptions.prune();
+    const endpoints=[...this.endpoints.values()];
+    for(const ep of endpoints)this.publishScreenSubscriptions(ep);
+    return Promise.all(endpoints.map(ep=>this.reconcileEndpointScreens(ep)));
+  }
+
   updatePeers(peers) {
     this.rosterQueue = this.rosterQueue.then(async () => {
       if (this.closed) return;
       const oldPeers = this.peers;
       this.peers = peers.slice();
+      if(this.screenSubscriptions.enabled && (oldPeers.length!==peers.length||peers.some(p=>!oldPeers.some(old=>old.id===p.id&&old.slot===p.slot&&old.sharing===p.sharing)))){
+        // A watch sent just before a roster update may have named a peer the
+        // host didn't know yet. Resend the current bounded intent, never a
+        // previously queued stale selection.
+        for(const ep of this.endpoints.values())ep.screenControlKey=null;
+      }
       for (const id of this.videoSources.keys()) {
         if (!peers.some(peer => peer.id === id)) this.videoSources.delete(id);
       }
@@ -347,6 +433,7 @@ export class RoomMedia {
       }
       this.publishVideoSources();
       if (!this.isHost) this.sendControl(this.session.hostId, {kind: 'video-source-sync'});
+      await this.refreshScreenSubscriptions();
     }).catch(e => this.onError(`${tr("Не удалось подготовить соединение: ")}${e.message}`));
     return this.rosterQueue;
   }
@@ -360,7 +447,7 @@ export class RoomMedia {
       ep.linkRelay=new MediaRelayRoute({request:reason=>this.requestLinkRelay({peerId:id,reason}),
         current:()=>!this.closed && this.endpoints.get(id)===ep});
     }
-    if(this.isHost && (this.session.internet||this.files))this.installChat(ep,pc.createDataChannel('room-chat'));
+    if(this.isHost && (this.session.internet||this.files||this.screenSubscriptions.enabled))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
     if(!this.isHost)pc.ondatachannel=({channel})=>{
       if(this.closed||this.endpoints.get(id)!==ep){channel.close();return;}
@@ -435,10 +522,14 @@ export class RoomMedia {
   installChat(ep,channel) {
     if (channel.label !== 'room-chat' || ep.channel) { channel.close(); return; }
     ep.channel = channel;
-    channel.onclose=()=>this.chatChanged?.();
+    channel.onclose=()=>{
+      this.chatChanged?.();clearTimeout(ep.screenControlRetry);ep.screenControlRetry=null;ep.screenControlKey=null;
+      if(this.endpoints.get(ep.id)===ep&&this.screenSubscriptions.channelClosed(ep))this.refreshScreenSubscriptions();
+    };
     channel.onopen=()=>{
       this.sendRights(ep);this.chatChanged?.();ep.advertisedHeight=undefined;this.publishViewHeights();this.publishShareProfile();
       this.publishVideoSources(ep);
+      ep.screenControlKey=null;this.publishScreenSubscriptions(ep);
       if (!this.isHost) this.sendControl(ep.id, {kind: 'video-source-sync'});
     };
     channel.onmessage = ({data}) => {
@@ -459,8 +550,10 @@ export class RoomMedia {
           ep.remotePressureUntil=message.control.rough?Date.now()+6500:0;
         }else if(kind==='route-pong'){
           if(ep.probeTimer && nonce===ep.probeNonce){
-            clearTimeout(ep.probeTimer);ep.probeTimer=null;ep.lastRouteProof=Date.now();
+            clearTimeout(ep.probeTimer);ep.probeTimer=null;
+            const started=ep.probeStarted;ep.probeStarted=undefined;
             this.routeEvent(ep,'probe-ok');
+            this.routeProof(ep,started);
           }
         }else if(kind==='video-source'){
           this.receiveVideoSource(ep,message.control);
@@ -472,6 +565,8 @@ export class RoomMedia {
           this.receiveShareProfile(ep,message.control);
         }else if(kind==='view-height'){
           this.receiveViewHeight(ep,message.control.height);
+        }else if(kind==='screen-view-v1'||kind==='screen-demand-v1'){
+          if(this.screenSubscriptions.receiveControl(ep,message.control))this.refreshScreenSubscriptions();
         } else this.onControl(ep.id,message.control);
         return;
       }
@@ -566,7 +661,10 @@ export class RoomMedia {
 
   emitSignal(peerId, data) {
     if (this.closed) return;
-    if (data.type==='offer' || data.type==='answer') data={...data,viewHeight:this.requestedHeight(this.endpoints.get(peerId))};
+    if (data.type==='offer' || data.type==='answer') {
+      const endpoint=this.endpoints.get(peerId);
+      data={...data,viewHeight:this.requestedHeight(endpoint),...this.screenSubscriptions.negotiation(endpoint,data.type)};
+    }
     Promise.resolve(this.sendSignal({ peerId, data })).catch(e => { if (!this.closed) this.onError(`${tr("Сигнализация: ")}${e.message}`); });
   }
 
@@ -596,8 +694,35 @@ export class RoomMedia {
     const {connectionState,iceConnectionState}=ep.pc;
     if(connectionState==='failed'||iceConnectionState==='failed')return 'failed';
     if(connectionState==='disconnected'||iceConnectionState==='disconnected')return 'disconnected';
-    if(connectionState==='connected')return 'connected';
+    // Chromium can retain a connected DTLS transport while a new ICE
+    // generation is still checking. The old transport state alone is not a
+    // recovered route.
+    if(connectionState==='connected'&&['connected','completed'].includes(iceConnectionState))return 'connected';
     return 'checking';
+  }
+
+  noteRouteOutage(ep){
+    if(ep.outageAt===undefined){ep.outageAt=Date.now();ep.recoveryProof=null;}
+    ep.routeMediaPending=true;
+  }
+
+  routeProof(ep,since){
+    const now=Date.now();ep.lastRouteProof=now;
+    if((ep.recovery||ep.outageAt!==undefined)&&Number.isFinite(since)){
+      // The proof interval must itself begin after the detected outage and
+      // any new attempt, not simply be reported after them.
+      const cutoff=Math.max(ep.outageAt??0,ep.recovery?(ep.lastRestart||0):0);
+      if(since>=cutoff)ep.recoveryProof={since,at:now};
+      this.confirmRouteRecovered(ep);
+    }
+  }
+
+  confirmRouteRecovered(ep){
+    if(!ep.recovery&&ep.outageAt===undefined)return false;
+    const cutoff=Math.max(ep.outageAt??0,ep.recovery?(ep.lastRestart||0):0),proof=ep.recoveryProof;
+    if(ep.pc.signalingState!=='stable'||this.routeHealth(ep)!=='connected'||!proof||
+        proof.since<cutoff||Date.now()-proof.at>2*ROUTE_WATCH_INTERVAL)return false;
+    this.recovered(ep);return true;
   }
 
   iceStateChanged(ep){
@@ -607,9 +732,10 @@ export class RoomMedia {
     ep.lastRouteState=state;
     if(state==='connected'){
       ep.connectedOnce=true;this.routeEvent(ep,'ice-connected');
-      if(ep.pc.signalingState==='stable')this.recovered(ep);
+      if((ep.recovery||ep.outageAt!==undefined)&&!this.confirmRouteRecovered(ep))this.verifyRoute(ep);
     }else if(state==='failed'||state==='disconnected'){
-      ep.outageAt??=Date.now();ep.routeMediaPending=true;
+      this.noteRouteOutage(ep);
+      ep.recoveryProof=null;
       this.routeEvent(ep,state==='failed'?'ice-failed':'ice-disconnected');
       if(state==='failed'){
         ep.iceFailures=(ep.iceFailures||0)+1;
@@ -633,6 +759,7 @@ export class RoomMedia {
     ep.recoveryReason=null;
     ep.freshOffer=false;ep.linkRelayRequested=false;
     ep.routeReason=null;ep.outageAt=undefined;ep.urgentRecovery=false;ep.lastUrgentAt=undefined;
+    ep.recoveryProof=null;
   }
 
   scheduleRestart(ep,delay) {
@@ -643,7 +770,10 @@ export class RoomMedia {
     ep.disconnectedTimer=setTimeout(()=>{
       ep.disconnectedTimer=null;ep.restartDueAt=null;
       if(this.closed||this.endpoints.get(ep.id)!==ep)return;
-      if(!ep.recovery && this.routeHealth(ep)==='connected')return;
+      if(!ep.recovery && this.routeHealth(ep)==='connected'){
+        if(ep.outageAt!==undefined&&!this.confirmRouteRecovered(ep))this.verifyRoute(ep);
+        return;
+      }
       this.maybeRestart(ep);
     },Math.max(0,delay));
   }
@@ -677,9 +807,15 @@ export class RoomMedia {
     if(this.closed || this.endpoints.get(ep.id)!==ep)return;
     const now=Date.now();
     if(ep.routeWatchTimer){
-      // Extend the window for related notifications, never indefinitely.
-      ep.routeWatchUntil=Math.min(ep.routeWatchLimit,Math.max(ep.routeWatchUntil,now+ROUTE_WATCH_WINDOW));
-      return;
+      if(now<ep.routeWatchLimit&&now<ep.routeWatchUntil){
+        // Extend the window for related notifications, never indefinitely.
+        ep.routeWatchUntil=Math.min(ep.routeWatchLimit,Math.max(ep.routeWatchUntil,now+ROUTE_WATCH_WINDOW));
+        return;
+      }
+      // A timer callback may have been delayed by suspend or renderer load.
+      // A genuinely new hint after the old observation expired gets a fresh
+      // bounded watch, rather than being swallowed by that expired timer.
+      clearTimeout(ep.routeWatchTimer);ep.routeWatchTimer=null;this.routeEvent(ep,'observe-end');
     }
     ep.routeWatchRounds=ROUTE_WATCH_LIMIT/ROUTE_WATCH_INTERVAL;
     ep.routeWatchUntil=now+ROUTE_WATCH_WINDOW;ep.routeWatchLimit=now+ROUTE_WATCH_LIMIT;
@@ -696,12 +832,16 @@ export class RoomMedia {
 
   verifyRoute(ep){
     const health=this.routeHealth(ep);
-    if(health!=='connected'){
+    // A connected DTLS transport can continue carrying real packets while ICE
+    // checks another candidate. Verify that path without declaring recovery or
+    // immediately creating another offer solely for the checking state.
+    const checkingLive=health==='checking'&&ep.pc.connectionState==='connected';
+    if(health!=='connected'&&!checkingLive){
       // Repeated observation ticks never reset a recovery cycle's retry budget.
       if(!ep.recovery && !ep.restartWork)this.routeChanged(ep,'network');
       return;
     }
-    ep.connectedOnce=true;
+    if(health==='connected')ep.connectedOnce=true;
     if(ep.probeTimer)return;
     ep.probeNonce=(ep.probeNonce || 0)+1;
     if(!this.sendControl(ep.id,{kind:'route-ping',nonce:ep.probeNonce})){
@@ -710,14 +850,17 @@ export class RoomMedia {
       this.routeEvent(ep,'probe-busy');return;
     }
     const started=Date.now();
+    ep.probeStarted=started;
     this.routeEvent(ep,'probe-sent');
     ep.probeTimer=setTimeout(()=>{
       ep.probeTimer=null;
+      ep.probeStarted=undefined;
       if(this.closed || this.endpoints.get(ep.id)!==ep)return;
       this.routeEvent(ep,'probe-missed');
       // A loaded reliable data channel may delay a pong while WebRTC media or
       // fresh consent responses continue. Trust measured incoming progress.
-      if(this.routeHealth(ep)==='connected' && (ep.lastRouteProof??-Infinity)>=started)return;
+      const current=this.routeHealth(ep);
+      if((current==='connected'||current==='checking'&&ep.pc.connectionState==='connected') && (ep.lastRouteProof??-Infinity)>=started)return;
       if(!ep.recovery&&!ep.restartWork)this.routeChanged(ep,'probe');
     },ROUTE_PROBE_TIMEOUT);
   }
@@ -727,13 +870,14 @@ export class RoomMedia {
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;
     ep.restartDueAt=null;
     clearTimeout(ep.probeTimer);ep.probeTimer=null;
+    ep.probeStarted=undefined;
     // A real first outage/manual retry can discard the previous backoff. A
     // repeated local/remote network notification may not perpetually do so.
     if(!ep.recovery || reason==='retry'){
       ep.freshOffer=true;ep.nextAttempt=0;ep.iceErrors.clear();this.iceQuery=null;
       ep.routeReason=reason;ep.recoveryReason=reason==='retry'?'retry':null;
     }
-    ep.outageAt??=Date.now();ep.routeMediaPending=true;
+    this.noteRouteOutage(ep);
     if(reason==='retry' && ep.linkRelay)ep.linkRelay.nextAttempt=0;
     this.maybeRestart(ep);
   }
@@ -763,8 +907,7 @@ export class RoomMedia {
     if(this.closed || this.endpoints.get(ep.id)!==ep || ep.pc.signalingState==='closed')return;
     if(!ep.recovery){
       ep.recoveryEpoch=(ep.recoveryEpoch||0)+1;
-      ep.recoveryStarted=Date.now();ep.outageAt??=ep.recoveryStarted;
-      ep.routeMediaPending=true;ep.recovery=true;
+      ep.recoveryStarted=Date.now();this.noteRouteOutage(ep);ep.recovery=true;
       ep.routeReason??=ep.connectedOnce?'outage':'initial';
     }
     // At most one restart operation (queued or running) per endpoint. Network
@@ -869,6 +1012,7 @@ export class RoomMedia {
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.linkRelayActive;
         if(ep.pc.remoteDescription || ep.linkRelayActive)await this.updateIce(ep);
         if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+        this.screenSubscriptions.receiveNegotiation(ep,data);
         await ep.pc.setRemoteDescription({ type: 'offer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
         const transceivers = ep.pc.getTransceivers();
         if (transceivers.length !== this.slots * ROLES.length && !(this.session.internet && transceivers.length===MAX_PARTICIPANTS*ROLES.length)) throw new Error(tr('Несовместимая версия структуры медиа'));
@@ -878,7 +1022,7 @@ export class RoomMedia {
           const mine = slot === this.selfSlot;
           t.direction = mine ? 'sendonly' : 'recvonly';
           if (mine) {
-            await t.sender.replaceTrack(this.getTrack(slot, role));
+            await t.sender.replaceTrack(this.subscribedTrack(ep,slot,role,this.getTrack(slot, role)));
             t.sender.setStreams(...this.senderStreams(slot, role));
           }
         }
@@ -890,13 +1034,18 @@ export class RoomMedia {
         if(restarting)this.routeEvent(ep,'restart-answer',ep.routeReason||'remote');
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
+        await this.refreshScreenSubscriptions();
       } else if (data.type === 'answer' && this.isHost && typeof data.sdp === 'string') {
         if (ep.pc.signalingState !== 'have-local-offer' || (data.round!==undefined && data.round!==ep.round)) return;
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.offerRelay && !!ep.linkRelayActive;
+        // Resolve capability before the answer can activate the preallocated
+        // outgoing screen senders. A legacy answer leaves them untouched.
+        if(this.screenSubscriptions.receiveNegotiation(ep,data))await this.reconcileEndpointScreens(ep);
         await ep.pc.setRemoteDescription({ type: 'answer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
         if(ep.recovery)this.routeEvent(ep,'restart-answer',ep.routeReason);
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
+        await this.refreshScreenSubscriptions();
         if(ep.offerRelay && data.mediaRelay!==true){
           // An old/unsupported counterpart keeps ordinary ICE. Do not trap the call on a local-only adapter.
           ep.linkRelayActive=false;ep.linkRelay?.reject();
@@ -942,6 +1091,7 @@ export class RoomMedia {
     if (this.isHost) await this.forwardTrack(slot, role, track);
     else {
       const ep = this.endpoints.get(this.session.hostId);
+      if(ep?.screenSubscriptions&&role!=='voice')return this.reconcileEndpointScreens(ep);
       const sender = ep?.pc.getTransceivers()[trackIndex(slot, role)]?.sender;
       if (sender) {
         await sender.replaceTrack(track);
@@ -955,6 +1105,7 @@ export class RoomMedia {
     if (!this.isHost) return;
     const outcomes = await Promise.allSettled([...this.endpoints.values()].map(async ep => {
       if (ep.remoteSlot === slot || ep.pc.signalingState === 'closed') return;
+      if(ep.screenSubscriptions&&role!=='voice')return this.reconcileEndpointScreens(ep);
       const sender = ep.pc.getTransceivers()[trackIndex(slot, role)]?.sender;
       if (sender) {
         await sender.replaceTrack(track);
@@ -991,7 +1142,7 @@ export class RoomMedia {
     // Keep the ordinary route's quality and the existing congestion controller.
     const screens=ep.linkRelayActive?transceivers.filter(({sender},index)=>{
       const {role,slot}=trackIdentity(index);
-      return role==='screen' && activeTrack(sender.track,slot!==this.selfSlot,role,this.peers.find(p=>p.slot===slot));
+      return role==='screen' && this.screenSubscriptions.permits(ep,slot,role) && activeTrack(sender.track,slot!==this.selfSlot,role,this.peers.find(p=>p.slot===slot));
     }).length:0;
     const relayVideoCeiling=ep.linkRelayActive?28000000/Math.max(1,screens):Infinity;
     for (let i = 0; i < transceivers.length; i++) {
@@ -1003,7 +1154,7 @@ export class RoomMedia {
       const track=sender.track;
       // Local placeholder transceivers reserve audio/video bandwidth as soon as
       // DTLS connects. A forwarded receiver can also exist before it has media.
-      const active=activeTrack(track,forwarded,role,peer);
+      const active=this.screenSubscriptions.permits(ep,slot,role)&&activeTrack(track,forwarded,role,peer);
       const params = sender.getParameters();
       if (!params.encodings?.length) continue;
       const origin=forwarded ? this.endpoints.get(peer?.id)?.shareProfile : this;
@@ -1100,10 +1251,7 @@ export class RoomMedia {
         }
       });
       this.recordRouteProgress(ep,{pairId,received,framesDecoded,pair:routePair,linkRelaySelected});
-      if(ep.recovery && ep.pc.signalingState==='stable' && ep.pc.connectionState==='connected' &&
-          ['connected','completed'].includes(ep.pc.iceConnectionState) &&
-          Date.now()-ep.lastRestart>1800 && (ep.lastRouteProof??-Infinity)>=ep.lastRestart &&
-          (this.isHost || ep.answeredAt>=ep.recoveryStarted))this.recovered(ep);
+      this.confirmRouteRecovered(ep);
       const senders=ep.pc.getTransceivers();
       const audio=audioContinuity(report,ep.audioHistory || new Map(),new Map(senders.filter(t=>!this.watchBuffer.applied.get(t.receiver)).map(t=>[t.mid,t.receiver])));
       ep.audioHistory=audio.next;
@@ -1152,10 +1300,11 @@ export class RoomMedia {
     const bytes=Number.isFinite(pair?.bytesReceived)?pair.bytesReceived:0;
     const responses=Number.isFinite(pair?.responsesReceived)?pair.responsesReceived:0;
     const mediaProgress=!!old&&(received>old.received||framesDecoded>old.framesDecoded);
-    const transportProgress=!!old && !!pairId && old.pairId===pairId &&
+    const samePair=!!old&&!!pairId&&old.pairId===pairId;
+    const transportProgress=samePair&&
       (bytes>old.bytes||responses>old.responses);
-    ep.routeSample={pairId,received,framesDecoded,bytes,responses};
-    if(mediaProgress||transportProgress)ep.lastRouteProof=now;
+    ep.routeSample={pairId,received,framesDecoded,bytes,responses,sampledAt:now};
+    if(mediaProgress||transportProgress)this.routeProof(ep,samePair?old.sampledAt:undefined);
     if(mediaProgress&&ep.routeMediaPending){ep.routeMediaPending=false;this.routeEvent(ep,'media-progress');}
     if(linkRelaySelected&&!ep.bridgeSelected)this.routeEvent(ep,'bridge-selected');
     ep.bridgeSelected=!!linkRelaySelected;
@@ -1170,6 +1319,7 @@ export class RoomMedia {
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
       clearTimeout(ep.videoSourceRetry);
+      clearTimeout(ep.screenControlRetry);
       this.files?.detach?.(id);ep.pc.ondatachannel=null;
       ep.pc.ontrack = null;
       ep.pc.onicecandidate = ep.pc.onicecandidateerror = null;
@@ -1186,6 +1336,7 @@ export class RoomMedia {
         await this.forwardTrack(slot, role, null);
       }
     }
+    await this.refreshScreenSubscriptions();
   }
 
   close() {
@@ -1199,6 +1350,7 @@ export class RoomMedia {
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
       clearTimeout(ep.videoSourceRetry);
+      clearTimeout(ep.screenControlRetry);
       ep.pc.ontrack = ep.pc.onicecandidate = ep.pc.onicecandidateerror = ep.pc.onconnectionstatechange = ep.pc.oniceconnectionstatechange = null;
       ep.pc.close();
     }

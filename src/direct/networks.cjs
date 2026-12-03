@@ -120,6 +120,14 @@ class Networks {
     if(!this.pendingRoute||this.pendingRoute.soft)this.pendingRoute=event;
     this.scheduleRouteChange(node);
   }
+  notifyResume(){
+    // The operating system can resume with identical NIC bindings. Use the
+    // same coalesced hard notification as HyperDHT's own wakeup event.
+    const node=this.dht;
+    if(!this.routeChangeLive(node))return false;
+    this.queueRouteChange(node,{soft:false,reason:'wakeup'});
+    return true;
+  }
   routeChangeLive(node){return this.dht===node&&this.dhtListening&&this.canDiscover()&&this.profile()?.dht;}
   scheduleRouteChange(node){
     if(!this.routeChangeLive(node)||!this.pendingRoute||this.routeTimer)return;

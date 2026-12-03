@@ -1,28 +1,25 @@
 import {tr} from './locale.mjs';
+import { DEFAULT_OUTPUT_CEILINGS, normalizeOutputCeilings, outputCeiling, peakCurve } from './output-ceiling.mjs';
 export const volumeLimit = role => role === 'voice' ? 400 : 200;
 export const clampGain = (value, role) => Math.min(volumeLimit(role), Math.max(0, Number(value) || 0)) / 100;
 
-// Compression controls sustained loud sounds. The final curve also catches the
-// first transient inside the compressor attack interval. Its linear region
-// preserves quiet speech and independent mix settings.
-function makePeakCurve(knee, ceilingDb) {
-  const margin = 10 ** (ceilingDb / 20) - knee;
-  return Float32Array.from({length: 8193}, (_, i) => {
-    const x = i / 4096 - 1;
-    const magnitude = Math.abs(x);
-    return magnitude <= knee ? x : Math.sign(x) * (knee + margin * Math.tanh((magnitude - knee) / margin));
-  });
-}
-const mixCurve = makePeakCurve(0.5, -3);
-const voiceCurve = makePeakCurve(0.25, -9);
-
-export function protectedOutput(context, destination, role) {
+// Compression controls sustained loud sounds; the curve also catches the first
+// transient inside the compressor attack interval, with no added look-ahead.
+export function protectedOutput(context, destination, role, requestedCeiling) {
   const ceiling = context.createWaveShaper();
-  ceiling.curve = role === 'voice' ? voiceCurve : mixCurve;
+  const adjustable = role === 'voice' || role === 'system';
+  let applied = adjustable ? outputCeiling(requestedCeiling, role) : -3;
+  ceiling.curve = peakCurve(role, applied);
+  const setCeiling = value => {
+    if (!adjustable) return applied;
+    const next = outputCeiling(value, role);
+    if (next !== applied) { ceiling.curve = peakCurve(role, next); applied = next; }
+    return applied;
+  };
   ceiling.connect(destination);
   // Screen audio already passes through the master limiter at playback.
   // Keep its peak ceiling at capture and mixing without buffering either copy.
-  if(role==='system')return {input:ceiling,disconnect(){ceiling.disconnect();}};
+  if(role==='system')return {input:ceiling,setCeiling,getCeiling:()=>applied,disconnect(){ceiling.disconnect();}};
   const limiter = context.createDynamicsCompressor();
   // A 0 dB threshold on the bus keeps Chromium's automatic makeup gain
   // from amplifying an already limited voice on its way to the speakers.
@@ -32,7 +29,7 @@ export function protectedOutput(context, destination, role) {
   limiter.attack.value = 0.003;
   limiter.release.value = 0.12;
   limiter.connect(ceiling);
-  return {input: limiter, disconnect() { limiter.disconnect(); ceiling.disconnect(); }};
+  return {input: limiter,setCeiling,getCeiling:()=>applied,disconnect() { limiter.disconnect(); ceiling.disconnect(); }};
 }
 
 function openGate(gain, time, delay = 0) {
@@ -52,6 +49,7 @@ export class AudioMixer {
     this.epoch = 0;
     this.deafened = false;
     this.roomVolume = 100;
+    this.outputCeilings = {...DEFAULT_OUTPUT_CEILINGS};
   }
   async start() {
     if (!this.context) {
@@ -70,6 +68,15 @@ export class AudioMixer {
     return () => source.disconnect();
   }
   getSetting(id, role) { return this.settings.get(`${id}:${role}`) || { volume: 100, muted: false, active: true }; }
+  setOutputCeilings(value) {
+    const next = normalizeOutputCeilings(value);
+    this.outputCeilings = next;
+    for (const [key,item] of this.sources) {
+      const role = key.slice(key.lastIndexOf(':') + 1);
+      item.limiter.setCeiling(next[role]);
+    }
+    return {...next};
+  }
   screenOutputDelay(id) {
     const item=this.sources.get(id+':system'),setting=this.getSetting(id,'system');
     const device=this.context?.outputLatency;
@@ -133,7 +140,7 @@ export class AudioMixer {
     const stream = new MediaStream([track]);
     const source = this.context.createMediaStreamSource(stream);
     const gain = this.context.createGain();
-    const limiter = protectedOutput(this.context, this.master, role);
+    const limiter = protectedOutput(this.context, this.master, role, this.outputCeilings[role]);
     const setting = this.getSetting(id, role);
     gain.gain.value = 0;
     if (!setting.muted && setting.active) gain.gain.setTargetAtTime(clampGain(setting.volume, role), this.context.currentTime, 0.018);

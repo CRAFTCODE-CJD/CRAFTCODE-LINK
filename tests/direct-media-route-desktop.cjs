@@ -19,6 +19,7 @@ async function sample() {
     publicPort: stats.get(pair?.remoteCandidateId)?.port,
     generation: pc.localDescription?.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1].trim(),
     audio: voice?.bytesReceived || 0, frames: video?.framesDecoded || 0,
+    state:pc.connectionState,ice:pc.iceConnectionState,sdp:pc.signalingState,
     track: document.querySelector('#remoteVideo').srcObject?.getVideoTracks()[0]?.id
   };
 }
@@ -64,6 +65,16 @@ module.exports = async (host, guest) => {
     assert(healthy.frames>before.frames && healthy.audio>before.audio);
     console.log('PASS working direct-profile route survives simultaneous adapter-event burst with the same ICE generation, voice and decoded frames');
 
+    // Exercise Electron's OS power notification while bindings remain
+    // unchanged. This emits the real application's resume event handler only,
+    // without suspending the user's computer or touching its network.
+    for (const {app} of [host,guest])await app.evaluate(({powerMonitor})=>powerMonitor.emit('resume'));
+    await wait(4500);
+    const resumed=await guest.page.evaluate(sample);
+    assert.equal(resumed.generation,healthy.generation,'healthy media was restarted solely because the OS resumed');
+    assert(resumed.audio>healthy.audio&&resumed.frames>healthy.frames);
+    console.log('PASS system resume with unchanged bindings preserves the media route and decoded input');
+
     // A transient interruption during interface settling must not churn ICE
     // if the old mapping starts delivering packets again before probe expiry.
     initial.shape({offline:true});await Promise.all([networkChanged(host),networkChanged(guest)]);
@@ -106,25 +117,41 @@ module.exports = async (host, guest) => {
     // Switch back to the original live route while the call is still open,
     // modelling tunnel removal. Both clients get a removal event.
     initial.shape(null);
+    const restoredForwarded=initial.stats().forwarded;
     for(const {page} of [host,guest])await page.evaluate(port=>{window.qaStunPort=port;},initial.port);
     changed.shape({offline:true});const returnedAt=Date.now();
     await Promise.all([networkChanged(host,{added:0,removed:1,changed:0}),networkChanged(guest,{added:0,removed:1,changed:0})]);
-    let returned,previous;
+    let returned,previous,reportedAt=0;
+    const observations=[];
     while(Date.now()-returnedAt<65000){
       const current=await guest.page.evaluate(sample);
-      if(current.publicPort&&current.publicPort!==progress.publicPort&&current.generation!==progress.generation){
+      if(Date.now()-reportedAt>=5000){reportedAt=Date.now();observations.push({ms:Date.now()-returnedAt,changedPair:!!current.publicPort&&current.publicPort!==progress.publicPort,
+        changedGeneration:current.generation!==progress.generation,voiceDelta:current.audio-progress.audio,frameDelta:current.frames-progress.frames,state:current.state,ice:current.ice,sdp:current.sdp});}
+      // ICE can renominate a previously known working pair without changing
+      // the SDP generation. Either path is valid if actual media and the
+      // restored fixture prove that the same call has recovered.
+      if(current.publicPort&&current.publicPort!==progress.publicPort&&initial.stats().forwarded>restoredForwarded){
         if(previous&&current.frames>previous.frames&&current.audio>previous.audio){returned=current;break;}
         previous=current;
       }
       await wait(250);
     }
+    if(!returned){
+      console.log('Return route observations (anonymized)',JSON.stringify(observations));
+      console.log('Fixture delivery counts',JSON.stringify({initial:initial.stats(),changed:changed.stats()}));
+      await guest.page.click('#networkHelpBtn');await guest.page.click('#helpConnectivity');await guest.page.click('#technicalReport summary');
+      await guest.page.waitForFunction(()=>document.querySelector('#mediaDiagnostics')?.textContent.includes('Хронология связи'),null,{timeout:10000}).catch(()=>{});
+      const report=await guest.page.locator('#mediaDiagnostics').innerText();
+      // Only pre-sanitized timeline lines; no peer identity or candidate details.
+      console.log('Return timeline',report.split('\n').filter(line=>line.startsWith('+')).join('\n'));
+    }
     assert(returned,'the direct call must recover when the simulated tunnel is removed');
     assert.equal(returned.track,before.track);await receivedVoice(guest.page,'0');await count(host.page,2);await count(guest.page,2);
-    console.log('PASS simulated tunnel removal restores voice and decoded frames after',Date.now()-returnedAt,'ms');
+    console.log('PASS simulated tunnel removal restores voice and decoded frames after',Date.now()-returnedAt,'ms; ICE generation',returned.generation===progress.generation?'reused':'renewed');
     await guest.page.click('#networkHelpBtn');await guest.page.click('#helpConnectivity');await guest.page.click('#technicalReport summary');
     await guest.page.waitForFunction(()=>document.querySelector('#mediaDiagnostics')?.textContent.includes('Хронология связи'),null,{timeout:10000});
     const report=await guest.page.locator('#mediaDiagnostics').innerText();
-    assert.match(report,/Изменились интерфейсы/);assert.match(report,/Мягкое обновление поиска LINK/);
+    assert.match(report,/Изменились интерфейсы/);assert.match(report,/Система вышла из сна/);assert.match(report,/Мягкое обновление поиска LINK/);
     assert.match(report,/Восстановление медиа начато/);
     assert.doesNotMatch(report,/127\.0\.0\.1|192\.0\.2\.|credential|password|turn:/i);
     console.log('PASS technical report contains bounded anonymized network timeline');

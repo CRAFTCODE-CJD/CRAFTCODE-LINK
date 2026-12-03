@@ -329,6 +329,11 @@ dialog #requestNotice {position:static;width:auto;margin:0 0 14px;box-shadow:non
 .game-page input,.game-page select,#audienceMode{background:var(--bg,#121a23);color:var(--text,#e6eff3);border:1px solid var(--line,#344450);border-radius:7px;padding:9px 12px;font:inherit;min-height:36px}.game-page select,#audienceMode{padding-right:26px}.game-page input:focus-visible,.game-page select:focus-visible{outline:2px solid #84dbcc;outline-offset:2px}.game-row small{display:block;color:var(--muted,#a3b1b8);font-size:.8em}.game-page .surface{align-content:start}.game-page .button-primary{justify-self:start}
 
 .presence-hint {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:8px 12px;margin:0 0 8px;border:1px solid var(--border-soft);border-radius:8px;background:var(--panel);color:var(--muted);font-size:13px;line-height:1.4}
+.presence-hint #bookPresenceText{display:grid;gap:4px;flex:1 1 270px;min-width:0;overflow-wrap:anywhere}
+.presence-status-line{display:block;min-width:0}
+.presence-status-line strong{color:var(--text);font-weight:600}
+.presence-status-line[data-connection-layer="events"]{font-size:12px}
+.directory-body .contact-copy small.contact-connection-state{white-space:normal;overflow-wrap:anywhere}
 .presence-hint .entry-link {min-height:28px;padding:3px 0;color:var(--accent)}
 .presence-hint[hidden] { display: none; }
 

@@ -7,10 +7,57 @@ module.exports=async({a,b})=>{
   const output=path.resolve(process.env.LINK_VISUAL_DIR||'out/qa/help');
   await fs.mkdir(output,{recursive:true});
   const capture=async(client,file)=>{
-    const data=await client.app.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].capturePage(undefined,{stayHidden:true})).toPNG().toString('base64'));
-    await fs.writeFile(file,Buffer.from(data,'base64'));
+    // The Windows compositor can transiently lose a hidden-window surface.
+    // Retry only that specific capture error, then use the same isolated
+    // Playwright page's screenshot. Never capture the desktop or user windows.
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        const data=await client.app.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].capturePage(undefined,{stayHidden:true})).toPNG().toString('base64'));
+        await fs.writeFile(file,Buffer.from(data,'base64'));return;
+      }catch(error){if(!String(error?.message||error).includes('UnknownVizError'))throw error;await pause(120);}
+    }
+    await client.page.screenshot({path:file,timeout:5000,animations:'disabled'});
   };
   async function screenshot(client,name){await capture(client,path.join(output,name+'.png'));await pause(350);await capture(client,path.join(output,name+'.png'));}
+  async function checkOutputLimits(client,english){
+    const page=client.page;
+    await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=voice]');
+    const title=page.locator('#outputCeilingHeading');
+    await title.scrollIntoViewIfNeeded();
+    assert.equal(await title.innerText(),english?'Incoming audio ceiling':'Ограничение входящей громкости');
+    assert.equal(await page.locator('#voiceOutputCeiling').inputValue(),'-9');
+    assert.equal(await page.locator('#streamOutputCeiling').inputValue(),'-3');
+    await page.selectOption('#voiceOutputCeiling','-18');await page.selectOption('#streamOutputCeiling','-12');
+    const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('craftlink.outputCeilings.v1')));
+    assert.deepEqual(saved,{voice:-18,system:-12});
+    await screenshot(client,english?'output-ceilings-en':'output-ceilings-ru');
+    await page.click('#closeSettingsDialog');await page.reload();
+    await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=voice]');
+    assert.equal(await page.locator('#voiceOutputCeiling').inputValue(),'-18');
+    assert.equal(await page.locator('#streamOutputCeiling').inputValue(),'-12');
+    await page.locator('#resetOutputCeilings').focus();await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#voiceOutputCeiling').inputValue(),'-9');
+    assert.equal(await page.locator('#streamOutputCeiling').inputValue(),'-3');
+    await page.click('#closeSettingsDialog');
+    const measured=await page.evaluate(async()=>{
+      const {protectedOutput}=await import('./audio.mjs');
+      const results=[];
+      for(const [role,db] of [['voice',-9],['voice',-18],['system',-3],['system',-12]]){
+        const context=new OfflineAudioContext(1,48000,48000),source=context.createBufferSource();
+        const buffer=context.createBuffer(1,48000,48000),samples=buffer.getChannelData(0);
+        for(let i=0;i<samples.length;i++)samples[i]=2*Math.sin(i*2*Math.PI*880/48000);
+        source.buffer=buffer;const limiter=protectedOutput(context,context.destination,role);limiter.setCeiling(db);
+        source.connect(limiter.input);source.start();
+        const rendered=(await context.startRendering()).getChannelData(0);
+        let peak=0;for(const sample of rendered)peak=Math.max(peak,Math.abs(sample));
+        results.push({role,db,peak});
+      }
+      return results;
+    });
+    for(const {db,peak} of measured)assert(peak>0&&peak<=10**(db/20)+.0001,`digital peak ${peak} at ${db} dBFS`);
+    assert(measured[1].peak<measured[0].peak&&measured[3].peak<measured[2].peak);
+    console.log('PASS actual WebAudio digital ceilings, independent local settings, persistence and keyboard reset',JSON.stringify(measured));
+  }
   for(const client of [a,b]){
     await client.page.click('#navFriends');
     assert(await client.page.locator('#firstSteps').isVisible());
@@ -62,10 +109,14 @@ module.exports=async({a,b})=>{
   await a.page.fill('#helpSearch','видеокруж');
   assert(await a.page.locator('[data-help-topic=attachments]').isVisible());
   assert(await a.page.locator('[data-help-topic=groups]').isHidden());
+  await a.page.fill('#helpSearch','Искать дальше');
+  assert(await a.page.locator('[data-help-topic=messages]').isVisible());
+  assert((await a.page.locator('[data-help-topic=messages]').innerText()).includes('Ctrl+F'));
   await a.page.fill('#helpSearch','no-such-topic-0714');assert(await a.page.locator('#helpNothing').isVisible());
   await a.page.fill('#helpSearch','');await a.page.click('#closeNetworkDialog');
   await a.page.click('#networkHelpBtn');assert.equal(await a.page.locator('#helpSearch').inputValue(),'');
   await screenshot(a,'help-ru');await a.page.click('#closeNetworkDialog');
+  await checkOutputLimits(a,false);
   for(const client of [a,b]){
     await client.page.evaluate(()=>{
       const pc=window.RTCPeerConnection;
@@ -88,7 +139,7 @@ module.exports=async({a,b})=>{
   async function click(client,selector){await point(client,selector);await client.page.locator(selector).first().click();}
   async function record(name,client,actions){
     const selection=(process.env.LINK_RECORD_TUTORIALS||'').split(',');
-    if(!selection.includes('1')&&!selection.includes(name)){await actions(()=>{},()=>{});return;}
+    if(!selection.includes('1')&&!selection.includes(name)){await actions(()=>{},()=>{},()=>{});return;}
     const dir=await fs.mkdtemp(path.join(output,'.frames-'+name+'-'));
     try{
       await captureTutorial(dir,name,client,actions);
@@ -98,10 +149,17 @@ module.exports=async({a,b})=>{
   }
   async function captureTutorial(dir,name,client,actions){
     let running=true,index=0,posterFrame,screen=client;
+    const cues=[];
     await capture(client,path.join(dir,'00000.png'));await pause(350);
-    const loop=(async()=>{while(running){const started=Date.now();await capture(screen,path.join(dir,String(index++).padStart(5,'0')+'.png'));await pause(Math.max(0,250-(Date.now()-started)));}})();
+    let captureError;
+    const loop=(async()=>{try{while(running){const started=Date.now();await capture(screen,path.join(dir,String(index++).padStart(5,'0')+'.png'));await pause(Math.max(0,250-(Date.now()-started)));}}catch(error){captureError=error;running=false;}})();
     // Pick a settled frame after the menu/dialog arrival animation.
-    try{await actions(()=>{posterFrame=index+2;},other=>{screen=other;console.log('Camera cut',name,index/4);});}finally{running=false;await loop;}
+    try{await actions(()=>{posterFrame=index+2;},other=>{screen=other;console.log('Camera cut',name,index/4);},(ru,en)=>{
+      const frame=cues.length?index:0;
+      assert(!cues.length||frame>cues.at(-1).frame,'caption markers must be ordered');
+      cues.push({frame,ru,en});
+    });}finally{running=false;await loop;}
+    if(captureError)throw captureError;
     const asset=path.resolve('src/renderer/assets/tutorials');await fs.mkdir(asset,{recursive:true});
     const ffmpeg=process.env.LINK_FFMPEG||'ffmpeg';
     const converted=spawnSync(ffmpeg,['-hide_banner','-loglevel','error','-y','-framerate','4','-i',path.join(dir,'%05d.png'),'-frames:v',String(index),'-vf','scale=1280:-2:flags=lanczos','-c:v','libx264','-preset','medium','-crf','23','-pix_fmt','yuv420p','-movflags','+faststart',path.join(asset,name+'.mp4')],{encoding:'utf8',windowsHide:true});
@@ -109,21 +167,41 @@ module.exports=async({a,b})=>{
     assert(posterFrame>0&&posterFrame<index,'the example needs a poster from its demonstrated action');
     const poster=spawnSync(ffmpeg,['-hide_banner','-loglevel','error','-y','-ss',String(posterFrame/4),'-i',path.join(asset,name+'.mp4'),'-frames:v','1','-q:v','3',path.join(asset,name+'.jpg')],{encoding:'utf8',windowsHide:true});
     assert.equal(poster.status,0,poster.stderr);
+    // Capture audio-free UI examples and their paired translations from the
+    // same timing markers, so caption ends always match the recorded frames.
+    if(cues.length){
+      assert(cues.at(-1).frame<index,'the last caption must have visible frames');
+      const stamp=frame=>{const ms=frame*250;return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;};
+      for(const lang of ['ru','en'])await fs.writeFile(path.join(asset,name+'.'+lang+'.vtt'),'WEBVTT\n\n'+cues.map((cue,i)=>`${stamp(cue.frame)} --> ${stamp(cues[i+1]?.frame??index)}\n${cue[lang]}\n`).join('\n'));
+    }
     console.log('Recorded',name,index/4,'seconds');
   }
   await a.page.click('#navFriends');
-  await record('chat',a,async markPoster=>{
+  await record('chat',a,async(markPoster,show,cue)=>{
+    cue('Откройте друга в списке — появится личный чат.','Open a friend from the list to start a direct chat.');
     await pause(1500);await click(a,'#workspaceContacts .open-person-chat');await pause(2000);
+    cue('Введите текст внизу чата и нажмите Enter, чтобы отправить.','Type in the message field at the bottom and press Enter to send.');
     await point(a,'#dmInput');await a.page.locator('#dmInput').pressSequentially('Привет! Соберёмся вечером?',{delay:70});await pause(700);
     await a.page.press('#dmInput','Enter');await pause(2000);
-    await point(a,'#dmLog article');await a.page.locator('#dmLog article').first().click({button:'right'});markPoster();await pause(2500);
+    cue('Правый клик по сообщению открывает доступные действия.','Right-click a message to open its available actions.');
+    await point(a,'#dmLog article');await a.page.locator('#dmLog article').first().click({button:'right'});await pause(2500);
     await a.page.keyboard.press('Escape');await pause(1000);
+    cue('Лупа или Ctrl+F открывает поиск по локальной истории чата.','The magnifying glass or Ctrl+F opens search in the local chat history.');
+    await click(a,'#dmFind');await a.page.fill('#dmFindQuery','вечером');await pause(900);await click(a,'#dmFindSubmit');
+    const match=a.page.locator('#dmFindResults button').filter({hasText:'Соберёмся вечером?'});await match.waitFor();markPoster();await pause(2000);
+    cue('Выберите результат, чтобы перейти к сообщению.','Choose the result to jump to the message.');
+    await point(a,'#dmFindResults button');await match.click();await pause(1800);
   });
-  await record('call',a,async(markPoster,show)=>{
+  await record('call',a,async(markPoster,show,cue)=>{
+    cue('Нажмите на телефон в личном чате. До ответа звонок можно отменить.','Choose the phone button in a direct chat. You can cancel before an answer.');
     await pause(1000);await click(a,'#dmCall');await b.page.locator('#peerAccept').waitFor();await pause(1500);
+    cue('Борис видит входящий звонок Анны и решает, принять его или отклонить.','Boris sees Anna’s incoming call and chooses whether to accept or decline.');
     show(b);await point(b,'#peerAccept');markPoster();await pause(2000);
+    cue('После принятия оба собеседника входят в комнату.','After acceptance, both participants enter the room.');
     await b.page.click('#peerAccept');await a.page.waitForFunction(()=>document.querySelector('#participantsCount').textContent==='2 / 8');show(a);await pause(2000);
+    cue('Анна переходит в личный чат. Разговор продолжается.','Anna switches to the direct chat. The call stays connected.');
     await click(a,'#roomConversation');await pause(1500);await a.page.fill('#dmInput','Я здесь, связь не прерывается.');await a.page.press('#dmInput','Enter');await pause(1500);
+    cue('Чтобы вернуться к разговору, откройте «Комната».','To return to the call, open Room.');
     await click(a,'#navRoom');await pause(2000);
   });
   await a.page.click('#leaveBtn');await a.page.click('#confirmYesBtn');
@@ -145,8 +223,10 @@ module.exports=async({a,b})=>{
   await a.page.locator('#groupLog').getByText('Встречаемся в голосовом после восьми.',{exact:true}).waitFor();
   await a.page.click('#navFriends');
   const demoGroup='#spaceList button';
-  await record('group',a,async markPoster=>{
+  await record('group',a,async(markPoster,show,cue)=>{
+    cue('Откройте группу слева. Личные сообщения остаются рядом с её каналами.','Open the group in the left rail. Direct messages remain alongside its channels.');
     await pause(1000);await click(a,demoGroup);await a.page.locator('#groupInput:enabled').waitFor();
+    cue('В «Действиях группы» откройте «Оформление группы», выберите тему и сохраните.','In Group actions open Group appearance, choose a theme and save.');
     await pause(1500);await click(a,'#groupOptions');
     const appearance=a.page.locator('#groupManage').getByRole('button',{name:'Оформление группы',exact:true});
     await appearance.click();await point(a,'#groupTheme');await a.page.selectOption('#groupTheme','terracotta');
@@ -154,8 +234,10 @@ module.exports=async({a,b})=>{
     if(await a.page.locator('#groupManage').isVisible())await a.page.click('#groupManageClose');
     await a.page.locator('html[data-theme=terracotta] #groupInput').waitFor();
     await point(a,'#groupChannels [aria-current=true]');markPoster();await pause(1350);
+    cue('Нажмите на друга слева. В личном чате снова действует ваше оформление.','Choose a friend on the left. The direct chat restores your personal appearance.');
     await click(a,'#quickPeople button');await a.page.locator('#dmTitle').filter({hasText:'Борис'}).waitFor();
-    await pause(1500);await click(a,demoGroup);await a.page.locator('#groupInput:enabled').waitFor();await pause(1500);
+    await pause(1500);cue('Значок группы вернёт вас в прежний канал.','The group icon returns you to the previous channel.');
+    await click(a,demoGroup);await a.page.locator('#groupInput:enabled').waitFor();await pause(1500);
   });
   for(const client of [a,b]){
     assert(!['ready','starting'].includes((await client.page.evaluate(()=>window.craftlink.direct({op:'state'}))).game.network.phase));
@@ -206,6 +288,9 @@ module.exports=async({a,b})=>{
   assert((await b.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));
   await b.page.fill('#helpSearch','repair application');
   assert(await b.page.getByText('To repair LINK,', {exact:false}).isVisible());
+  await b.page.fill('#helpSearch','Search older messages');
+  assert(await b.page.locator('[data-help-topic=messages]').isVisible());
+  assert((await b.page.locator('[data-help-topic=messages]').innerText()).includes('Ctrl+F'));
   await b.page.fill('#helpSearch','download');assert(await b.page.locator('[data-help-topic=storage]').isVisible());
   await b.page.fill('#helpSearch','');await screenshot(b,'help-en');
   for(const width of [900,1100,1440]){
@@ -221,5 +306,6 @@ module.exports=async({a,b})=>{
     await checkCaptions(b.page,name,'en');
   }
   await b.page.click('#closeNetworkDialog');
+  await checkOutputLimits(b,true);
   console.log('PASS first-run guide is optional, per-profile and persistent; Help search, RU/EN, keyboard dismissal, responsive dialog, manual-only tutorials, no live network adapter.');
 };

@@ -125,12 +125,66 @@ test('a recovered route invalidates an asynchronous fallback operation before it
   const f=fixture(t,{request:()=>new Promise(r=>{resolve=r;})});f.connected();f.lost('failed');f.tick(300);
   for(let i=0;i<6;i++)await Promise.resolve();
   assert.equal(typeof resolve,'function');assert(f.ep.restartWork);
-  f.connected();const epoch=f.ep.recoveryEpoch;
+  f.connected();assert(f.ep.recovery,'native connected alone must not abort recovery');
+  assert.equal(f.pings().length,1);f.pong(); // fresh matching peer response
+  const epoch=f.ep.recoveryEpoch;
   resolve([relay]);await f.ep.queue;
   assert.equal(f.ep.recovery,false);assert.equal(f.ep.recoveryEpoch,epoch);
   assert(!f.ep.linkRelayActive);assert.equal(f.configurations.length,0);assert.equal(f.signals.length,0);
   assert(f.events.some(e=>e.phase==='restored'));
   assert(!f.events.some(e=>e.phase==='bridge-ready'));
+});
+
+test('connected DTLS during ICE checking does not complete recovery or cancel the pending attempt',async t=>{
+  const f=fixture(t);f.connected();f.lost('disconnected');f.tick(2500);await f.ep.queue;
+  assert(f.ep.recovery);const epoch=f.ep.recoveryEpoch,deadline=f.ep.restartDueAt;
+  f.pc.signalingState='stable';f.pc.connectionState='connected';f.pc.iceConnectionState='checking';
+  f.pc.onconnectionstatechange();f.pc.oniceconnectionstatechange();
+  assert.equal(f.media.routeHealth(f.ep),'checking');assert(f.ep.recovery);
+  assert.equal(f.ep.recoveryEpoch,epoch);assert.equal(f.ep.restartDueAt,deadline);
+  f.media.checkRoute(f.ep);assert.equal(f.pings().length,1);f.pong();
+  assert(f.ep.recovery,'fresh pong during checking is not a completed ICE route');
+  assert.equal(f.ep.recoveryEpoch,epoch);
+  f.pc.iceConnectionState='completed';f.pc.oniceconnectionstatechange();
+  assert.equal(f.ep.recovery,false,'stable nominated transport plus fresh response is sufficient');
+  assert.equal(f.ep.outageAt,undefined);
+});
+
+test('late statistics from before outage or a different selected pair cannot finish recovery',async t=>{
+  const f=fixture(t);f.connected();
+  const sample=(pairId,received,framesDecoded)=>f.media.recordRouteProgress(f.ep,{pairId,received,framesDecoded,pair:{bytesReceived:received,responsesReceived:2}});
+  sample('old',1000,30);
+  f.tick(1000);f.lost('disconnected');f.tick(2500);await f.ep.queue;
+  f.connected();assert(f.ep.recovery);
+  sample('old',1100,31);assert(f.ep.recovery,'interval beginning before the outage is too old');
+  f.tick(100);sample('new',1250,32);assert(f.ep.recovery,'aggregate RTP delta during selected-pair change is ambiguous');
+  f.tick(100);sample('new',1600,38);
+  assert.equal(f.ep.recovery,false);assert.equal(f.ep.outageAt,undefined);
+  assert.equal(f.events.filter(e=>e.phase==='restored').length,1);
+});
+
+test('a transient disconnect before the retry starts clears its outage budget only on proof',async t=>{
+  const f=fixture(t);f.connected();f.lost('disconnected');const firstOutage=f.ep.outageAt;
+  f.tick(300);f.connected();assert.equal(f.ep.recovery,false);assert.equal(f.ep.outageAt,firstOutage);
+  assert.equal(f.pings().length,1);f.pong();
+  assert.equal(f.ep.outageAt,undefined);assert.equal(f.ep.disconnectedTimer,null);
+  f.tick(4000);f.lost('disconnected');assert(f.ep.outageAt>firstOutage);
+  assert.equal(f.signals.length,0);
+});
+
+test('an expired watch whose timer callback was delayed does not swallow a distinct new hint',async t=>{
+  const f=fixture(t);f.connected();f.media.checkRoute(f.ep);f.pong();
+  const oldTimer=f.ep.routeWatchTimer;
+  // Model sleep/renderer load: time advances, but JavaScript timers have not
+  // fired. The late notification must not merely extend a past hard limit.
+  t.mock.timers.setTime(Date.now()+37000);
+  f.media.checkRoute(f.ep);
+  assert.notEqual(f.ep.routeWatchTimer,oldTimer);assert.equal(f.ep.routeWatchLimit,Date.now()+36000);
+  assert.equal(f.events.filter(e=>e.phase==='observe-end').length,1);
+  assert.equal(f.events.filter(e=>e.phase==='network-hint').length,2);
+  assert.equal(f.pings().length,2);f.pong();
+  f.tick(4000);f.pong();assert.equal(f.pings().length,3,'expired callback was retired, not duplicated');
+  assert.equal(f.signals.length,0);
 });
 
 test('room exit stops post-change observation and emits no delayed recovery events',async t=>{
