@@ -127,7 +127,7 @@ test('LINK fallback shares its video budget between active screens without chang
     assert.equal(encoding(1).maxBitrate,14000000);assert.equal(encoding(4).maxBitrate,14000000);
     assert.equal(encoding(1).maxFramerate,60);assert.equal(encoding(1).scaleResolutionDownBy,1);
     assert.equal(encoding(0).maxBitrate,64000);assert.equal(encoding(0).priority,'high');
-    assert.equal(encoding(2).maxBitrate,192000);
+    assert.equal(encoding(2).maxBitrate,192000);assert.equal(encoding(2).priority,'high');
     source.sharing=false;await room.applyEncodingNow(ep);
     assert.equal(encoding(1).maxBitrate,28000000);assert.equal(encoding(4).active,false);
     ep.linkRelayActive=false;source.sharing=true;await room.applyEncodingNow(ep);
@@ -136,6 +136,34 @@ test('LINK fallback shares its video budget between active screens without chang
     const weak={active:2,available:1.1e6,rttMs:45,video:[{sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08}]};
     ep.quality.sample(weak);ep.quality.sample(weak);await room.applyEncodingNow(ep);
     assert(encoding(1).maxBitrate<14000000,'ordinary congestion adaptation still applies');
+    const audioWeak={...weak,systemPressure:true,audioTracks:{voice:2,system:2}};
+    ep.quality.sample(audioWeak);ep.quality.sample(audioWeak);await room.applyEncodingNow(ep);
+    assert.equal(ep.quality.audioCritical,true);
+    assert(encoding(1).maxBitrate<=260000);assert(encoding(4).maxBitrate<=260000);
+    assert.equal(encoding(2).maxBitrate,128000);assert.equal(encoding(5).maxBitrate,128000);
+    assert.equal(encoding(0).maxBitrate,64000,'voice cap remains independent');
+    const clean={active:2,available:20e6,rttMs:4,video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
+    for(let i=0;i<8;i++)ep.quality.sample(clean);
+    await room.applyEncodingNow(ep);
+    assert.equal(ep.quality.audioCritical,false);assert.equal(encoding(2).maxBitrate,192000);
+  }finally{room.close();}
+});
+
+test('screen audio pressure is recipient-scoped, expires, and preserves legacy aggregate feedback',()=>{
+  const room=new RoomMedia({session:{role:'host',selfId:'host'},sendSignal(){}});
+  const ep={id:'viewer',pc:{close(){},signalingState:'stable'}};
+  room.endpoints.set(ep.id,ep);
+  const channel={label:'room-chat',readyState:'open',close(){}};
+  room.installChat(ep,channel);
+  const tell=control=>channel.onmessage({data:JSON.stringify({control:{kind:'playout-pressure',...control}})});
+  try{
+    tell({rough:true,general:false,voice:false,system:true});
+    assert.equal(ep.remotePressureUntil,0);assert.equal(ep.remoteVoicePressureUntil,0);
+    assert(ep.remoteSystemPressureUntil>Date.now());assert(ep.remoteSystemPressureUntil<=Date.now()+6500);
+    tell({rough:true});assert(ep.remotePressureUntil>Date.now());assert.equal(ep.remoteSystemPressureUntil,0);
+    tell({rough:false,general:false,system:'true'});assert.equal(ep.remoteSystemPressureUntil,0);
+    tell({rough:true,general:true,voice:true,system:true});channel.onclose();
+    assert.equal(ep.remotePressureUntil,0);assert.equal(ep.remoteVoicePressureUntil,0);assert.equal(ep.remoteSystemPressureUntil,0);
   }finally{room.close();}
 });
 

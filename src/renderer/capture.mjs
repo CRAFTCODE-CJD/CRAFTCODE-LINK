@@ -41,12 +41,20 @@ export async function openProtectedAudio(api, token, signal, onFailed, volume = 
     processor.port.onmessage=async({data})=>{
       if(closed)return;
       try {
-        if(data!=='read'){
+        const report=data!=='read';
+        const packet=await api.streamAudio(report?'read-timing':'read',token);
+        if(closed)return;
+        if(report){
           timing.peakQueueMs=Math.round(data.peakFrames/48);
           timing.droppedMs=Math.round(data.discardedFrames/48);
           timing.underruns=data.underruns;
+          timing.underrunMs=Math.round(data.starvedFrames/48);
+          timing.clockCorrectionPpm=data.clockCorrectionPpm;
+          timing.reservoirTargetMs=data.reservoirTargetMs;
+          timing.nativePeakQueueMs=Math.round(packet.timing.peakFrames/48);
+          timing.nativeDroppedMs=Math.round(packet.timing.discardedFrames/48);
         }
-        const block=await api.streamAudio('read',token);
+        const block=report?packet.bytes:packet;
         if(!closed){const bytes=new Uint8Array(block);processor.port.postMessage(bytes,[bytes.buffer]);}
       } catch {fail();}
     };

@@ -1,3 +1,5 @@
+import {audioInterval} from './link-quality.mjs';
+
 // Viewer buffering in milliseconds; zero selects automatic synchronization. Longer targets
 // allowed by WebRTC exceeded the screen-audio buffer in the release stress test.
 export const watchBufferChoices = Object.freeze([0, 500, 1000, 2000]);
@@ -67,6 +69,11 @@ export class WatchBuffer {
       if (row.mid===route.audioMid && (!audio || row.lastPacketReceivedTimestamp>audio.lastPacketReceivedTimestamp)) audio=row;
     }
     const previous=route.previous;
+    // getStats may return the same cached snapshot twice. Do not treat it as
+    // another good/bad interval, or remove a target on stale evidence.
+    const stale=(current,old)=>current&&old&&current.ssrc===old.ssrc&&current.id===old.id&&
+      Number.isFinite(current.timestamp)&&Number.isFinite(old.timestamp)&&current.timestamp<=old.timestamp;
+    if(stale(video,previous?.video)||stale(audio,previous?.audio))return;
     route.previous={video,audio};
     const release=()=>{
       if (route.target!=null) {
@@ -83,23 +90,57 @@ export class WatchBuffer {
     }
     if (!previous?.video || !previous.audio ||
         audio.ssrc!==previous.audio.ssrc || video.ssrc!==previous.video.ssrc ||
+        audio.id!==previous.audio.id || video.id!==previous.video.id ||
         !(audio.bytesReceived>previous.audio.bytesReceived && video.framesDecoded>previous.video.framesDecoded)) {
       release();
       return;
     }
-    if (!Number.isFinite(skew)) {
-      // A single missing clock can occur between RTCP reports. A persistent
-      // failure falls back to native synchronization.
-      if (++route.missing>=2) release();
-      return;
-    }
-    route.missing=0;
     const interval=(current,old,key)=>1000*(current[key]-old[key])/
       (current.jitterBufferEmittedCount-old.jitterBufferEmittedCount);
     const actual=interval(video,previous.video,'jitterBufferDelay');
     const videoMinimum=interval(video,previous.video,'jitterBufferMinimumDelay');
-    const minimum=Math.max(interval(audio,previous.audio,'jitterBufferMinimumDelay'),videoMinimum);
+    const sound=audioInterval(audio,previous.audio);
+    const minimum=Number.isFinite(sound.minimumMs)?Math.max(sound.minimumMs,videoMinimum):NaN;
     if (!Number.isFinite(actual) || !Number.isFinite(minimum) || minimum<0) { release(); return; }
+    const setTarget=target=>{
+      try {
+        if (route.requested) this.apply(route.video,target);
+        else route.video.jitterBufferTarget=target;
+        route.target=target;
+      } catch { release(); }
+    };
+    // WebRTC normally synchronizes shared-video and audio receivers and may
+    // apply the larger of their targets to both. A correction intended only
+    // for the display must not push an already rough soundtrack further into
+    // delay, or keep it oscillating through accelerated/decelerated playout.
+    // In a static scene (<10 FPS) the sparse video timestamps are also not
+    // precise enough to support fine automatic lip-sync calibration.
+    const staticPicture=Number.isFinite(video.framesPerSecond)&&video.framesPerSecond<10;
+    const distorted=sound.concealedPct>1.5||sound.acceleratedPct>2||sound.deceleratedPct>2;
+    const excessiveDelay=Number.isFinite(sound.bufferMs)&&sound.bufferMs>(route.requested?route.requested+160:320);
+    if(distorted||excessiveDelay||staticPicture){route.recovering=true;route.clean=0;}
+    else if(route.recovering){
+      const clean=Number.isFinite(sound.concealedPct)&&sound.concealedPct<=1&&Number.isFinite(sound.bufferMs);
+      route.clean=clean?(route.clean||0)+1:0;
+      if(route.clean>=3)route.recovering=false;
+    }
+    if(route.recovering){
+      // Withdraw only the application's supplementary display hold, never
+      // the user's manual target. Step down instead of forcing a large drain.
+      if(route.target!=null){
+        const floor=route.requested||videoMinimum,target=Math.round(route.target-24);
+        if(target<=floor)release();else if(target!==route.target)setTarget(target);
+      }
+      return;
+    }
+    if (!Number.isFinite(skew)) {
+      // A single missing clock can occur between RTCP reports. A persistent
+      // failure falls back to native synchronization. Audio-health withdrawal
+      // has priority above and does not depend on these sparse video clocks.
+      if (++route.missing>=2) release();
+      return;
+    }
+    route.missing=0;
     // A native synchronizer can increase both delays. Bound the correction to
     // the network-only minimum, independently of any buffer our hint has added.
     const frameMs=1000/Math.max(10,video.framesPerSecond||30);
@@ -112,11 +153,7 @@ export class WatchBuffer {
     const target=Math.round(Math.min(ceiling,base+Math.max(-32,Math.min(32,error*.65))));
     if (target<=(route.requested||videoMinimum)) { release(); return; }
     if (target===route.target) return;
-    try {
-      if (route.requested) this.apply(route.video,target);
-      else route.video.jitterBufferTarget=target;
-      route.target=target;
-    } catch { release(); }
+    setTarget(target);
   }
 
   async followAudio(timing) {

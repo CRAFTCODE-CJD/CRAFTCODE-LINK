@@ -45,3 +45,37 @@ test('fault, invalid native header and stale tokens cannot publish or stop a rep
   children[1].emit('exit',0);assert.equal(audio.current.token,'b');
   children[2].emit('exit',1);assert.throws(()=>audio.read('b'));
 });
+test('ordinary reads can carry scoped queue telemetry without retaining PCM or resetting discarded frames',async()=>{
+  const {audio,children}=fixture(),started=audio.start('screen');
+  const child=children[0];child.stdout.write(Buffer.from('CCPCM01\n'));await started;
+  child.stdout.write(Buffer.alloc(4320*4,7));
+  let packet=await audio.readWithTiming('screen');
+  assert.equal(packet.bytes.length,1440*4);assert.deepEqual(packet.timing,{peakFrames:1440,discardedFrames:2880});
+  assert.equal(audio.current.buffer.length,0);
+  child.stdout.write(Buffer.alloc(480*4,8));
+  packet=await audio.readWithTiming('screen');
+  assert.equal(packet.bytes.length,480*4);assert.deepEqual(packet.timing,{peakFrames:480,discardedFrames:2880});
+  await assert.rejects(audio.readWithTiming('wrong'));
+  const pending=audio.readWithTiming('screen'),restarted=audio.start('other');
+  await assert.rejects(pending);children[1].stdout.write(Buffer.from('CCPCM01\n'));await restarted;
+  children[1].stdout.write(Buffer.alloc(480*4,9));
+  packet=await audio.readWithTiming('other');
+  assert.deepEqual(packet.timing,{peakFrames:480,discardedFrames:0});audio.stop();
+});
+test('a waiting reader receives a whole bounded native burst, but idle retention remains thirty milliseconds',async()=>{
+  const {audio,children}=fixture(),started=audio.start('screen');
+  const child=children[0];child.stdout.write(Buffer.from('CCPCM01\n'));await started;
+  const waiting=audio.readWithTiming('screen');
+  // Several consecutive native writes can form a single late 70 ms burst.
+  for(let i=0;i<7;i++)child.stdout.write(Buffer.alloc(480*4,7));
+  const packet=await waiting;
+  assert.equal(packet.bytes.length,3360*4);assert.deepEqual(packet.timing,{peakFrames:3360,discardedFrames:0});
+  assert.equal(audio.current.buffer.length,0);
+  const oversized=audio.readWithTiming('screen');child.stdout.write(Buffer.alloc(4800*4,8));
+  const next=await oversized;
+  assert.equal(next.bytes.length,3840*4);assert.deepEqual(next.timing,{peakFrames:3840,discardedFrames:960});
+  child.stdout.write(Buffer.alloc(3360*4,9));
+  const idle=await audio.readWithTiming('screen');
+  assert.equal(idle.bytes.length,1440*4);assert.deepEqual(idle.timing,{peakFrames:1440,discardedFrames:2880});
+  audio.stop();
+});

@@ -104,6 +104,9 @@ module.exports=async({a,b})=>{
   await a.page.fill('#helpSearch','частоту кадров источника');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   assert((await a.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));
+  await a.page.fill('#helpSearch','хрипит');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/отдачи относится к ПК/);
   await a.page.fill('#helpSearch','восстановить программу');
   assert(await a.page.getByText('Чтобы исправить установку,', {exact:false}).isVisible());
   await a.page.fill('#helpSearch','видеокруж');
@@ -298,6 +301,9 @@ module.exports=async({a,b})=>{
   await b.page.fill('#helpSearch','source and outgoing frame rates');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   assert((await b.page.locator('[data-help-topic=screen]').innerText()).includes('≤'));
+  await b.page.fill('#helpSearch','crackles');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/PC that generated the report/);
   await b.page.fill('#helpSearch','repair application');
   assert(await b.page.getByText('To repair LINK,', {exact:false}).isVisible());
   await b.page.fill('#helpSearch','Search older messages');

@@ -1,10 +1,11 @@
 import {tr} from './locale.mjs';
 /* CRAFTCODE LINK media plane. Host-owned star topology. Account calls use authorized ICE services. */
 import { WatchBuffer } from './watch-buffer.mjs';
-import { LinkQuality, audioContinuity, mediaAudioReserve, voicePlayoutPressure } from './link-quality.mjs';
+import { LinkQuality, audioContinuity, mediaAudioReserve, voicePlayoutPressure, systemPlayoutPressure } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
 import { MediaRelayRoute, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
 import { videoSamples } from './video-stats.mjs';
+import { outboundAudioSamples } from './audio-stats.mjs';
 import { ScreenSubscriptions } from './screen-subscriptions.mjs';
 export const MAX_PARTICIPANTS = 8;
 export const ROLES = Object.freeze(['voice', 'screen', 'system']);
@@ -593,6 +594,8 @@ export class RoomMedia {
     ep.channel = channel;
     channel.onclose=()=>{
       this.chatChanged?.();clearTimeout(ep.screenControlRetry);ep.screenControlRetry=null;ep.screenControlKey=null;
+      ep.remotePressureUntil=ep.remoteVoicePressureUntil=ep.remoteSystemPressureUntil=0;
+      ep.voicePressureSamples=ep.systemPressureSamples=0;
       if(this.endpoints.get(ep.id)===ep&&this.screenSubscriptions.channelClosed(ep))this.refreshScreenSubscriptions();
     };
     channel.onopen=()=>{
@@ -616,8 +619,12 @@ export class RoomMedia {
         }else if(kind==='route-ping' && Number.isSafeInteger(nonce)){
           this.sendControl(ep.id,{kind:'route-pong',nonce});
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
-          ep.remotePressureUntil=message.control.rough?Date.now()+6500:0;
+          // Older peers use the aggregate rough flag, newer peers distinguish
+          // the system track from ordinary voice/video congestion feedback.
+          const general=typeof message.control.general==='boolean'?message.control.general:message.control.rough;
+          ep.remotePressureUntil=general?Date.now()+6500:0;
           ep.remoteVoicePressureUntil=message.control.voice===true?Date.now()+6500:0;
+          ep.remoteSystemPressureUntil=message.control.system===true?Date.now()+6500:0;
         }else if(kind==='route-pong'){
           if(ep.probeTimer && nonce===ep.probeNonce){
             clearTimeout(ep.probeTimer);ep.probeTimer=null;
@@ -1274,8 +1281,11 @@ export class RoomMedia {
       const ceiling=origin?.bitrate ?? 32000000;
       const wanted=active ? {
         active,
-        maxBitrate:videoRole(role)?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?192000:64000,
-        priority:role==='voice'?'high':videoRole(role) && limits.height?'low':'medium',
+        // Keep the protected stereo stream ahead of opportunistic video. The
+        // normal 192k stereo ceiling is preserved until sustained, corroborated
+        // audio congestion requests the temporary low-capacity mode.
+        maxBitrate:videoRole(role)?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?(ep.quality?.audioCritical?128000:192000):64000,
+        priority:role==='voice'||role==='system'?'high':videoRole(role) && limits.height?'low':'medium',
       } : {active};
       let changed=false;
       if(active && videoRole(role)){
@@ -1378,32 +1388,44 @@ export class RoomMedia {
       const audio=audioContinuity(report,ep.audioHistory || new Map(),new Map(senders.filter(t=>!this.watchBuffer.applied.get(t.receiver)).map(t=>[t.mid,t.receiver])));
       ep.audioHistory=audio.next;
       const audioTracks={voice:0,system:0};
+      const activeAudio=new Map();
       const voicePressure=Date.now()<(ep.remoteVoicePressureUntil||0);
+      const systemPressure=Date.now()<(ep.remoteSystemPressureUntil||0);
       if(ep.quality && ep.pc.connectionState==='connected'){
         const screens=new Map();
         for(const [index,{mid,sender}] of senders.entries()){
           if(!sender.track||sender.track.readyState!=='live')continue;
           const encoding=sender.getParameters().encodings?.[0];
-          const role=this.endpointTrackIdentity(ep,index)?.role;
-          if(sender.track.kind==='audio'&&encoding?.active!==false&&Object.hasOwn(audioTracks,role))audioTracks[role]++;
+          const identity=this.endpointTrackIdentity(ep,index),role=identity?.role;
+          if(sender.track.kind==='audio'&&encoding?.active!==false&&Object.hasOwn(audioTracks,role)){
+            audioTracks[role]++;
+            activeAudio.set(mid,{role,slot:identity.slot,cap:encoding?.maxBitrate});
+          }
           if(sender.track.kind!=='video')continue;
           if(encoding?.active!==false)screens.set(mid,encoding?.maxFramerate);
         }
         const outbound=rawVideo.filter(v=>v.direction==='out' && screens.has(v.mid) && (v.mbps>0 || v.sourceFps>0))
           .map(v=>({...v,fpsLimit:screens.get(v.mid)}));
         const active=new Set(outbound.map(v=>v.mid)).size;
-        const rough=audio.samples.some(a=>a.concealedPct>1.5) ||
+        const systemRough=systemPlayoutPressure(audio.samples);
+        const general=audio.samples.some(a=>Number(a.mid)%3===0&&a.concealedPct>1.5) ||
           videos.some(v=>v.fractionLost>0.05 && v.mbps>0 && v.fps<12);
+        const rough=general||systemRough;
         ep.voicePressureSamples=voicePlayoutPressure(audio.samples)?Math.min(2,(ep.voicePressureSamples||0)+1):0;
+        ep.systemPressureSamples=systemRough?Math.min(2,(ep.systemPressureSamples||0)+1):0;
         const voice=ep.voicePressureSamples>=2;
-        if((rough||voice||ep.reportedRough||ep.reportedVoicePressure) && this.sendControl(ep.id,{kind:'playout-pressure',rough,voice})){
-          ep.reportedRough=rough;ep.reportedVoicePressure=voice;
+        const system=ep.systemPressureSamples>=2;
+        if((rough||voice||system||ep.reportedRough||ep.reportedVoicePressure||ep.reportedSystemPressure) && this.sendControl(ep.id,{kind:'playout-pressure',rough,general,voice,system})){
+          ep.reportedRough=rough;ep.reportedVoicePressure=voice;ep.reportedSystemPressure=system;
         }
         const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,
-          video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks,voicePressure});
+          video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks,voicePressure,
+          systemPressure:systemPressure&&audioTracks.system>0});
         if(changed)await this.applyEncoding(ep);
       }
       const adaptive=ep.quality?.limits(this.content);
+      const audioTx=outboundAudioSamples(report,ep.audioTxHistory||new Map(),activeAudio);
+      ep.audioTxHistory=audioTx.next;
       const previous = this.statHistory.get(ep.id);
       const seconds = previous ? (timestamp - previous.timestamp) / 1000 : 0;
       this.statHistory.set(ep.id, { sent, received, timestamp });
@@ -1413,7 +1435,8 @@ export class RoomMedia {
         outgoingMbps: seconds > 0 ? Math.max(0, (sent - previous.sent) * 8 / seconds / 1e6) : 0,
         incomingMbps: seconds > 0 ? Math.max(0, (received - previous.received) * 8 / seconds / 1e6) : 0,
         candidateType, protocol, relayProtocol, available, video, videos, bitrateLimit:this.bitrate, fpsLimit:this.fps, localCandidates, inbound, sampledAt: new Date().toISOString(),
-        audio:audio.samples,audioReserveBps:mediaAudioReserve(audioTracks),voicePressure,adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
+        audio:audio.samples,audioTx:audioTx.samples,audioReserveBps:mediaAudioReserve(audioTracks),voicePressure,systemPressure,
+        audioCritical:!!ep.quality?.audioCritical,adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
         tcpFallback:!!ep.tcpFallback,linkRelayState:linkRelaySelected?'active':ep.linkRelay?.state||'unsupported',
         linkRelayAttempts:ep.linkRelay?.attempts||0,recoveryReason:ep.recoveryReason||null,iceFailures:ep.iceFailures||0,iceTimeouts:ep.iceTimeouts||0,
         routeAge:Date.now()-ep.createdAt,iceErrors:[...(ep.iceErrors || [])],localTypes:[...localTypes],remoteTypes:[...remoteTypes],chatState:ep.channel?.readyState || '—',

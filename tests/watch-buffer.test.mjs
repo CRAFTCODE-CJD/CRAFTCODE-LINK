@@ -170,6 +170,39 @@ test('automatic A/V alignment is bounded by network minimum and releases a silen
   buffers.close();assert.equal(picture.jitterBufferTarget,null);
 });
 
+test('a distorted soundtrack or sparse picture withdraws the automatic display hold stepwise and requires clean intervals before recalibrating',()=>{
+  const {room,ts}=fixture(true);room.peers.pop();ts.forEach((t,i)=>{t.mid=String(i);});
+  const buffers=new WatchBuffer(()=>52),ep=room.endpoints.get('g1'),video=ts[4].receiver,audio=ts[5].receiver;
+  audio.jitterBufferTarget=null;
+  buffers.select('g1',0);buffers.update(room);
+  let time=0,samples=0,frames=0,videoDelay=0,videoMinimum=0,audioDelay=0,audioMinimum=0,concealed=0,removed=0,inserted=0,last;
+  const step=({buffer=250,pct=0,accelerated=0,decelerated=0,fps=30,duplicate=false,skew=-100}={})=>{
+    if(!duplicate){
+      time+=2000;samples+=96000;frames+=fps*2;videoDelay+=fps*2*.25;videoMinimum+=fps*2*.025;
+      audioDelay+=96000*buffer/1000;audioMinimum+=96000*.025;
+      concealed+=pct*960;removed+=accelerated*960;inserted+=decelerated*960;
+      last=new Map([['v',{id:'v',ssrc:17,type:'inbound-rtp',kind:'video',mid:'4',timestamp:time,
+        framesDecoded:frames,framesPerSecond:fps,jitterBufferDelay:videoDelay,jitterBufferMinimumDelay:videoMinimum,jitterBufferEmittedCount:frames}],
+      ['a',{id:'a',ssrc:18,type:'inbound-rtp',kind:'audio',mid:'5',timestamp:time,bytesReceived:samples*2,totalSamplesReceived:samples,
+        concealedSamples:concealed,silentConcealedSamples:0,removedSamplesForAcceleration:removed,insertedSamplesForDeceleration:inserted,
+        jitterBufferDelay:audioDelay,jitterBufferMinimumDelay:audioMinimum,jitterBufferEmittedCount:samples,jitter:.015}]]);
+    }
+    buffers.alignOutput(ep,last,[{slot:1,estimatedScreenSkewMs:skew}]);
+  };
+  step();step();assert.equal(video.jitterBufferTarget,144);
+  // Matches the severe reported stream-audio interval, not a bad voice track.
+  step({buffer:488.1,pct:8.9,accelerated:4,skew:null});assert.equal(video.jitterBufferTarget,120);
+  step({duplicate:true});assert.equal(video.jitterBufferTarget,120,'a cached report cannot count toward withdrawal twice');
+  for(let i=0;i<5;i++)step({buffer:488.1,pct:8.9,accelerated:4});assert.equal(video.jitterBufferTarget,null);
+  assert.equal(audio.jitterBufferTarget,null,'automatic alignment never writes a target to the soundtrack directly');
+  step({buffer:80});step({buffer:80});assert.equal(video.jitterBufferTarget,null);
+  step({buffer:80});assert.equal(video.jitterBufferTarget,144,'calibration resumes only after a stable soundtrack');
+  step({buffer:250,fps:1});assert.equal(video.jitterBufferTarget,120,'1 FPS does not justify more display buffering');
+  for(let i=0;i<5;i++)step({buffer:250,fps:1});assert.equal(video.jitterBufferTarget,null);
+  buffers.select('g1',500);buffers.update(room);assert.equal(video.jitterBufferTarget,500);assert.equal(audio.jitterBufferTarget,500);
+  buffers.close();assert.equal(audio.jitterBufferTarget,null);
+});
+
 test('output calibration waits for a manual buffer to fill, preserves its audio target and clears on drain',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {room,ts}=fixture();

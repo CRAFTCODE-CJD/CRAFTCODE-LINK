@@ -519,6 +519,7 @@ function registerIPC() {
     if(op==='stop'){if(audioGrant?.token===token)audioGrant=null;streamAudio.stop(token);return;}
     roomRequired();
     if(op==='read')return streamAudio.read(token);
+    if(op==='read-timing')return streamAudio.readWithTiming(token);
     if(op==='start' && audioGrant?.token===token && audioGrant.generation===roomGeneration && audioGrant.expires>=Date.now()){
       audioGrant=null;
       return streamAudio.start(token);

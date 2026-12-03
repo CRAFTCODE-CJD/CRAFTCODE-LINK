@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
-import {LinkQuality,audioContinuity,mediaAudioReserve,voicePlayoutPressure} from '../src/renderer/link-quality.mjs';
+import {LinkQuality,audioContinuity,mediaAudioReserve,voicePlayoutPressure,systemPlayoutPressure} from '../src/renderer/link-quality.mjs';
 import {streamRelays} from '../src/renderer/relay-settings.mjs';
 import {RoomMedia} from '../src/renderer/peer.mjs';
 
@@ -17,6 +17,56 @@ test('a replacement audio source starts a fresh buffer and concealment measureme
   r=audioContinuity([s],h,new Map());assert.equal(r.samples[0].bufferMs,null);
 });
 
+test('stream audio interval distinguishes native minimum, actual target, concealment, packet discards and playout speed',()=>{
+  const s={id:'a',mid:'2',ssrc:17,type:'inbound-rtp',kind:'audio',timestamp:1000,jitter:.015,
+    totalSamplesReceived:96000,concealedSamples:0,silentConcealedSamples:0,jitterBufferEmittedCount:96000,
+    jitterBufferDelay:0,jitterBufferMinimumDelay:0,jitterBufferTargetDelay:0,removedSamplesForAcceleration:0,
+    insertedSamplesForDeceleration:0,packetsDiscarded:2,packetsLost:1,concealmentEvents:7};
+  const receiver={jitterBufferTarget:null},rx=new Map([['2',receiver]]);
+  let history=audioContinuity([s],new Map(),rx).next;
+  const fresh=(time=3000)=>({...s,timestamp:time,totalSamplesReceived:192000,concealedSamples:8544,silentConcealedSamples:0,
+    jitterBufferEmittedCount:192000,jitterBufferDelay:46857.6,jitterBufferMinimumDelay:4800,jitterBufferTargetDelay:44160,
+    removedSamplesForAcceleration:3840,insertedSamplesForDeceleration:1920,packetsDiscarded:8,packetsLost:4,concealmentEvents:19});
+  const report=fresh();let batch=audioContinuity([report],history,rx),sample=batch.samples[0];history=batch.next;
+  assert.equal(sample.intervalSeconds,2);assert.equal(sample.concealedPct,8.9);assert.equal(sample.jitterMs,15);
+  assert(Math.abs(sample.bufferMs-488.1)<.001);assert.equal(sample.minimumMs,50);assert.equal(sample.targetMs,460);
+  assert.equal(sample.acceleratedPct,4);assert.equal(sample.deceleratedPct,2);
+  assert.equal(sample.discardedPackets,6);assert.equal(sample.lostPackets,3);assert.equal(sample.concealmentEvents,12);
+  assert.equal(systemPlayoutPressure([sample]),true);
+  assert.equal(receiver.jitterBufferTarget,null,'automatic stream audio must not fight the synchronized video target');
+  for(const stale of [fresh(),fresh(2000)]){
+    batch=audioContinuity([stale],history,rx);history=batch.next;
+    const sample=batch.samples[0];
+    for(const key of ['bufferMs','targetMs','minimumMs','acceleratedPct','deceleratedPct','discardedPackets','lostPackets','concealmentEvents','intervalSeconds','concealedPct','jitterMs'])assert.equal(sample[key],null,key);
+    assert.equal(systemPlayoutPressure([sample]),false);
+  }
+  // A stale snapshot must not turn a genuine next 2-second sample into a
+  // 3-second interval, or replay the removed/inserted sample counters.
+  const next={...report,timestamp:5000,totalSamplesReceived:288000,jitterBufferEmittedCount:288000,
+    jitterBufferDelay:48000,jitterBufferMinimumDelay:9600,jitterBufferTargetDelay:46000,
+    removedSamplesForAcceleration:0,insertedSamplesForDeceleration:undefined,packetsDiscarded:undefined,packetsLost:2,concealmentEvents:1};
+  sample=audioContinuity([next],history,rx).samples[0];
+  assert.equal(sample.intervalSeconds,2);assert.equal(sample.acceleratedPct,null);assert.equal(sample.deceleratedPct,null);
+  assert.equal(sample.discardedPackets,null);assert.equal(sample.lostPackets,null);assert.equal(sample.concealmentEvents,null);
+  sample=audioContinuity([{...next,ssrc:18}],history,rx).samples[0];assert.equal(sample.bufferMs,null);assert.equal(sample.acceleratedPct,null);
+  sample=audioContinuity([{...next,timestamp:20000}],history,rx).samples[0];assert.equal(sample.minimumMs,null);assert.equal(sample.intervalSeconds,null);
+});
+
+test('stale SSRC reports cannot change the active voice or system playout target; manual screen buffer is untouched',()=>{
+  const base={mid:'2',type:'inbound-rtp',kind:'audio',jitter:.022,totalSamplesReceived:96000,concealedSamples:0,silentConcealedSamples:0,
+    jitterBufferDelay:0,jitterBufferEmittedCount:96000};
+  const s={...base,id:'a',ssrc:7,timestamp:1000,lastPacketReceivedTimestamp:1000};
+  const receiver={jitterBufferTarget:500},rx=new Map([['2',receiver]]);
+  let history=audioContinuity([s],new Map(),rx).next;
+  for(let i=1;i<=7;i++){
+    const sample={...s,timestamp:1000+i*2000,lastPacketReceivedTimestamp:1000+i*2000,totalSamplesReceived:96000*(i+1),
+      jitterBufferEmittedCount:96000*(i+1),jitterBufferDelay:1920*i,concealedSamples:i*1900};
+    const current=audioContinuity([sample,{...s,id:'obsolete',ssrc:6,timestamp:sample.timestamp,lastPacketReceivedTimestamp:1}],history,rx);
+    history=current.next;assert.equal(current.samples.length,1);
+    assert.equal(receiver.jitterBufferTarget,500,'system track keeps manual user choice');
+  }
+});
+
 test('sustained congestion is scoped to one recipient and upgrade probes restore the original ceiling',()=>{
   const q=new LinkQuality(),other=new LinkQuality();
   const weak={available:920000,active:1,rttMs:85,video:[{sourceFps:30,fps:12,reason:'bandwidth',fractionLost:0.06}]};
@@ -28,6 +78,31 @@ test('sustained congestion is scoped to one recipient and upgrade probes restore
   assert.equal(other.limits('motion').height,0);
   for(let i=0;i<30;i++)q.sample({...weak,video:[{sourceFps:30,fps:30,reason:'none',fractionLost:0}]});
   assert.equal(q.limits('motion').bitrate,Infinity);
+});
+
+test('only sustained system playout pressure corroborated by the sender route enters the audio-first emergency ceiling',()=>{
+  const q=new LinkQuality(),healthy=new LinkQuality();
+  const weak={available:720000,active:1,rttMs:4,video:[{sourceFps:30,fps:30,reason:'none',fractionLost:0}],audioTracks:{voice:1,system:1},systemPressure:true};
+  const healthyRoute={...weak,available:1420000,video:[{sourceFps:1,fps:1,reason:'none',fractionLost:0}]};
+  for(let i=0;i<6;i++)healthy.sample(healthyRoute);
+  assert.equal(healthy.audioCritical,false,'capture starvation or a static picture is not evidence that a 1.42Mbps sender needs further caps');
+  for(let i=0;i<3;i++)healthy.sample({...weak,available:undefined});assert.equal(healthy.audioCritical,false,'missing bandwidth and no other transport evidence');
+  q.sample(weak);assert.equal(q.audioCritical,false);
+  q.sample(weak);assert.equal(q.audioCritical,true);assert.deepEqual(q.limits('motion'),{height:360,fps:15,bitrate:260000});
+  const stopped=new LinkQuality();stopped.sample(weak);stopped.sample(weak);assert.equal(stopped.audioCritical,true);
+  stopped.sample({...weak,audioTracks:{voice:1,system:0}});assert.equal(stopped.audioCritical,false,'do not reserve the emergency ceiling for a stopped system source');
+  const recovery={...weak,systemPressure:false,available:16000000};
+  for(let i=0;i<4;i++)q.sample(recovery);
+  assert.equal(q.audioCritical,true);
+  q.sample({...recovery,systemPressure:true}); // do not inherit stale good samples after the next interruption
+  for(let i=0;i<4;i++)q.sample(recovery);assert.equal(q.audioCritical,true);
+  q.sample(recovery);assert.equal(q.audioCritical,false);
+  for(let i=0;i<10;i++)q.sample(recovery);assert.equal(q.limits('motion').bitrate,Infinity);
+  assert.equal(systemPlayoutPressure([{mid:'0',concealedPct:9,jitterMs:15}]),false);
+  assert.equal(systemPlayoutPressure([{mid:'2',concealedPct:8.9,jitterMs:15}]),true);
+  assert.equal(systemPlayoutPressure([{mid:'2',concealedPct:3,discardedPackets:2}]),true);
+  assert.equal(systemPlayoutPressure([{mid:'2',concealedPct:3,lostPackets:1}]),true);
+  assert.equal(systemPlayoutPressure([{mid:'2',concealedPct:8.9,jitterMs:1},{mid:'2',acceleratedPct:99,jitterMs:80}]),false);
 });
 test('active voices and system audio reserve bandwidth for this recipient without changing the legacy baseline',()=>{
   assert.equal(mediaAudioReserve(),84000);
@@ -122,10 +197,10 @@ test('protected PCM buffers onset, ramps a starvation boundary, and refills in s
     port.onmessage({data:new Uint8Array(block.buffer)});
   }
   function render(){const l=new Float32Array(128),r=new Float32Array(128);processor.process([],[[l,r]]);return [l,r];}
-  feed(480);assert(render()[0].every(x=>x===0));feed(544);
+  feed(480);assert(render()[0].every(x=>x===0));feed(672);
   const [l,r]=render();assert.equal(l[0],0);assert(l[127]>.48 && r[127]<-.48);
-  for(let i=0;i<7;i++)render();const tail=render()[0];assert(tail[0]>.48 && tail[127]===0);
-  assert(render()[0].every(x=>x===0));feed(1024);assert(render()[0][127]>.48);
+  for(let i=0;i<8;i++)render();const tail=render()[0];assert(tail[0]>.48 && tail[127]===0);
+  assert(render()[0].every(x=>x===0));feed(1152);assert(render()[0][127]>.48);
 });
 
 test('live PCM keeps packet boundaries continuous and crossfades to fresh stereo after a stall',()=>{

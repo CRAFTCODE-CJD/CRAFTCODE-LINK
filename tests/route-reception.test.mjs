@@ -3,6 +3,7 @@ import test from 'node:test';
 import {LinkQuality} from '../src/renderer/link-quality.mjs';
 import {videoSamples} from '../src/renderer/video-stats.mjs';
 import {roomReport} from '../src/renderer/diagnostics.mjs';
+import {outboundAudioSamples} from '../src/renderer/audio-stats.mjs';
 
 const clean = {available:12e6,active:1,video:[{reason:'none',fractionLost:0,sourceFps:60,fps:24}]};
 const weak = {...clean,available:1.1e6,rttMs:130,video:[{reason:'bandwidth',fractionLost:.07,sourceFps:60,fps:14}]};
@@ -141,4 +142,49 @@ test('room diagnostics report a bounded estimated audio budget and a strict voic
   assert.match(roomReport(state),/Приоритет голоса: получен сигнал ухудшения воспроизведения/);
   sample.audioReserveBps=Infinity;sample.voicePressure='true';
   assert.doesNotMatch(roomReport(state),/Расчётный резерв полосы|Приоритет голоса/);
+});
+
+test('outgoing audio payload bitrate requires a live sender and fresh counter intervals',()=>{
+  const row={type:'outbound-rtp',kind:'audio',mid:'2',id:'audio',ssrc:1,timestamp:1000,bytesSent:12000};
+  const active=new Map([['2',{role:'system',slot:0,cap:192000}]]);
+  let r=outboundAudioSamples([row],new Map(),active);
+  assert.deepEqual(r.samples,[{role:'system',slot:0,bitrate:null,cap:192000}]);
+  row.timestamp=3000;row.bytesSent+=32000;r=outboundAudioSamples([row],r.next,active);
+  assert.equal(r.samples[0].bitrate,128000);
+  r=outboundAudioSamples([row],r.next,active);assert.equal(r.samples[0].bitrate,null,'stale reports are unavailable');
+  r=outboundAudioSamples([{...row,timestamp:1500,bytesSent:18000}],r.next,active);
+  assert.equal(r.samples[0].bitrate,null);assert.equal(r.next.get('2').timestamp,3000);
+  row.timestamp=5000;row.ssrc=2;row.bytesSent=100;r=outboundAudioSamples([row],r.next,active);
+  assert.equal(r.samples[0].bitrate,null,'replaced RTP source does not inherit old counters');
+  assert.deepEqual(outboundAudioSamples([row,{...row,id:'duplicate'}],r.next,active).samples,[]);
+  assert.deepEqual(outboundAudioSamples([row],r.next,new Map()).samples,[]);
+});
+
+test('report distinguishes receiver time stretch, native buffer floor and actual sender rate',()=>{
+  const sample={available:310000,video:[],inbound:[],systemPressure:true,audioCritical:true,
+    audio:[{mid:'2',concealedPct:8.9,jitterMs:15,bufferMs:488.1,targetMs:400,minimumMs:80,
+      intervalSeconds:2,acceleratedPct:3.25,deceleratedPct:1.75,lostPackets:1,discardedPackets:4,concealmentEvents:8}],
+    audioTx:[{role:'system',slot:0,bitrate:102000,cap:128000}]};
+  const state={environment:{},session:{role:'host',selfId:'host'},peers:[{id:'host',slot:0},{id:'viewer',slot:1}],
+    stats:new Map([['viewer',sample]])};
+  const report=roomReport(state);
+  assert.match(report,/доступной отдачи этого ПК 0.31 Мбит\/с/);
+  assert.match(report,/Цель буфера 400.0 мс · сетевой минимум 80.0 мс/);
+  assert.match(report,/ускорение 3.25% · замедление 1.75%/);
+  assert.match(report,/Потери аудиопакетов 1 · отброшено 4 · событий маскирования 8/);
+  assert.match(report,/полезный битрейт 102 кбит\/с · лимит 128 кбит\/с/);
+  sample.audio[0]={mid:'2',concealedPct:null,targetMs:null,acceleratedPct:NaN};
+  assert.doesNotMatch(roomReport(state),/Цель буфера|коррекция темпа:|Потери аудиопакетов/);
+});
+
+test('capture diagnostics separate worklet starvation duration from helper and worklet overflow',()=>{
+  const state={environment:{},session:{role:'host',selfId:'h'},peers:[{id:'h',slot:0}],stats:new Map(),
+    protectedSound:{track:{readyState:'live'},timing:{peakQueueMs:31,underruns:3,droppedMs:12,underrunMs:48,
+      nativePeakQueueMs:30,nativeDroppedMs:18,clockCorrectionPpm:-920,reservoirTargetMs:34}}};
+  const report=roomReport(state);
+  assert.match(report,/Опустошения очереди за трансляцию · 3 · пропущено при переполнении 12 мс/);
+  assert.match(report,/Целевой запас PCM перед кодированием · 34 мс/);
+  assert.match(report,/Заполнение без новых PCM за трансляцию · 48 мс/);
+  assert.match(report,/Очередь помощника захвата, пик за секунду · 30 мс · пропущено при переполнении 18 мс/);
+  assert.match(report,/Плавная коррекция темпа захвата · -920 ppm/);
 });

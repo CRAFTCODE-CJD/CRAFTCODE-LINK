@@ -46,7 +46,11 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
   const timing=protectedSound?.timing;
   if(audio && Number.isFinite(timing?.peakQueueMs)){
     lines.push(tr('Очередь звука перед отправкой, пик за секунду')+' · '+timing.peakQueueMs+tr(' мс'));
+    if(Number.isFinite(timing.reservoirTargetMs)&&timing.reservoirTargetMs>=24&&timing.reservoirTargetMs<=80)lines.push(tr('Целевой запас PCM перед кодированием')+' · '+timing.reservoirTargetMs+tr(' мс'));
     lines.push(tr('Опустошения очереди за трансляцию')+' · '+timing.underruns+' · '+tr('пропущено при переполнении')+' '+timing.droppedMs+tr(' мс'));
+    if(Number.isFinite(timing.underrunMs))lines.push(tr('Заполнение без новых PCM за трансляцию')+' · '+timing.underrunMs+tr(' мс'));
+    if(Number.isFinite(timing.nativePeakQueueMs)&&Number.isFinite(timing.nativeDroppedMs))lines.push(tr('Очередь помощника захвата, пик за секунду')+' · '+timing.nativePeakQueueMs+tr(' мс')+' · '+tr('пропущено при переполнении')+' '+timing.nativeDroppedMs+tr(' мс'));
+    if(Number.isFinite(timing.clockCorrectionPpm))lines.push(tr('Плавная коррекция темпа захвата')+' · '+Math.round(timing.clockCorrectionPpm)+' ppm');
   }
   if (micInput) {
     const flag = v => typeof v === 'boolean' ? (v ? tr('включён') : tr('выключен')) : tr('нет данных');
@@ -89,14 +93,25 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
     if(sample.iceErrors?.length)lines.push(tr('Коды ошибок сбора ICE: ')+sample.iceErrors.join(', '));
     lines.push(tr('Маршрут ')+(sample.linkRelayState==='active'?'LINK':sample.candidateType==='relay'?'TURN':sample.candidateType?tr('прямой'):'—')+
       tr(' · транспорт ')+(sample.protocol || '—')+(sample.relayProtocol?tr(' · до TURN ')+sample.relayProtocol:'')+
-      tr(' · оценка доступной отдачи ')+metric(sample.available>0?sample.available/1e6:null,2)+tr(' Мбит/с'));
+      tr(' · оценка доступной отдачи этого ПК ')+metric(sample.available>0?sample.available/1e6:null,2)+tr(' Мбит/с'));
     if(sample.adaptiveHeight)lines.push(tr('Предел видео при адаптации · ')+sample.adaptiveHeight+'p / '+sample.adaptiveFps+' FPS'+(Number.isFinite(sample.adaptiveRate)?' / '+metric(sample.adaptiveRate/1e6,2)+tr(' Мбит/с'):''));
     if(Number.isFinite(sample.audioReserveBps)&&sample.audioReserveBps>0&&sample.audioReserveBps<=2464000)
       lines.push(tr('Расчётный резерв полосы для звука')+' · '+Math.round(sample.audioReserveBps/1000)+tr(' кбит/с'));
     if(sample.voicePressure===true)lines.push(tr('Приоритет голоса: получен сигнал ухудшения воспроизведения'));
+    if(sample.systemPressure===true)lines.push(tr('Звук экрана: получен сигнал ухудшения воспроизведения'));
+    if(sample.audioCritical===true)lines.push(tr('Приоритет звука экрана при недостаточной полосе: ограничено видео, лимит звука 128 кбит/с'));
     for(const a of sample.audio || []){
       const role=Number(a.mid)%3===0?tr('Голос'):tr('Звук экрана');
       lines.push(role+tr(' · слот ')+Math.floor(Number(a.mid)/3)+tr(' · маскирование потерь ')+metric(a.concealedPct)+tr('% · джиттер ')+metric(a.jitterMs)+tr(' мс · буфер ')+metric(a.bufferMs)+tr(' мс'));
+      if([a.targetMs,a.minimumMs].some(Number.isFinite))lines.push(tr('  Цель буфера ')+metric(a.targetMs)+tr(' мс · сетевой минимум ')+metric(a.minimumMs)+tr(' мс'));
+      if([a.acceleratedPct,a.deceleratedPct,a.lostPackets,a.discardedPackets,a.concealmentEvents].some(Number.isFinite)){
+        lines.push(tr('  За интервал ')+metric(a.intervalSeconds)+tr(' с · коррекция темпа: ускорение ')+metric(a.acceleratedPct,2)+tr('% · замедление ')+metric(a.deceleratedPct,2)+'%');
+        lines.push(tr('  Потери аудиопакетов ')+metric(a.lostPackets,0)+tr(' · отброшено ')+metric(a.discardedPackets,0)+tr(' · событий маскирования ')+metric(a.concealmentEvents,0));
+      }
+    }
+    for(const a of sample.audioTx||[]){
+      if(!['voice','system'].includes(a.role)||!Number.isInteger(a.slot)||a.slot<0||a.slot>7)continue;
+      lines.push(tr('Отправка')+' · '+tr(a.role==='voice'?'Голос':'Звук экрана')+tr(' · слот ')+a.slot+tr(' · полезный битрейт ')+metric(Number.isFinite(a.bitrate)?a.bitrate/1000:null,0)+tr(' кбит/с')+tr(' · лимит ')+metric(Number.isFinite(a.cap)?a.cap/1000:null,0)+tr(' кбит/с'));
     }
     for(const v of sample.video || []){
       const out=v.direction==='out';
