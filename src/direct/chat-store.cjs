@@ -74,11 +74,11 @@ class ChatStore {
   }
   tag(label,value){return crypto.createHmac('sha256',this.key).update(label+'\0'+value).digest('hex');}
   scope(person,epoch){return [this.tag('person',person),this.tag('friendship',epoch)];}
-  pack(person,epoch,id,text,time,outgoing,attachment,origin){
+  pack(person,epoch,id,text,time,outgoing,attachment,origin,replyTo){
     const [p,e]=this.scope(person,epoch),uid=this.tag('message',id),nonce=crypto.randomBytes(12);
     const cipher=crypto.createCipheriv('aes-256-gcm',this.key,nonce);
     cipher.setAAD(Buffer.from([p,e,uid,outgoing?'out':'in'].join('|')));
-    const body=cipher.update(JSON.stringify({person,id,text,time,attachment,origin}),'utf8');
+    const body=cipher.update(JSON.stringify({person,id,text,time,attachment,origin,replyTo}),'utf8');
     return [p,e,uid,Buffer.concat([nonce,body,cipher.final(),cipher.getAuthTag()])];
   }
   unpackPayload(row){
@@ -247,9 +247,9 @@ class ChatStore {
     const item=this.unpack(row);
     if(!['voice','circle'].includes(item.attachment?.clip))return false;
     if(item.played)return true;
-    const {person,id,text,time,attachment,origin}=item;
+    const {person,id,text,time,attachment,origin,replyTo}=item;
     const payload=this.encryptBlob([row.person,row.epoch,row.uid,'in'].join('|'),
-      Buffer.from(JSON.stringify({person,id,text,time,attachment,origin,played:true})));
+      Buffer.from(JSON.stringify({person,id,text,time,attachment,origin,replyTo,played:true})));
     this.db.prepare('UPDATE messages SET payload=? WHERE n=? AND state=?').run(payload,n,RECEIVED);
     return true;
   }
@@ -303,14 +303,17 @@ class ChatStore {
     }
     return {kind:row.kind,bytes};
   }
-  enqueue(person,epoch,id,text,attachment,source){
-    const db=this.database(),[p,e,uid,payload]=this.pack(person,epoch,id,text,Date.now(),true,attachment);
+  enqueue(person,epoch,id,text,attachment,source,replyTo){
+    const db=this.database(),[p,e,uid,payload]=this.pack(person,epoch,id,text,Date.now(),true,attachment,undefined,replyTo);
     const prev=db.prepare('SELECT * FROM messages WHERE uid=? AND state IN (0,1)').get(uid);
     if(prev){
-      if(prev.person!==p || prev.epoch!==e || this.unpack(prev).text!==text)throw Error(tr('Некорректная команда.'));
+      if(prev.person!==p||prev.epoch!==e)throw Error(tr('Некорректная команда.'));
+      const saved=this.unpackPayload(prev);
+      if(saved.text!==text || saved.replyTo?.id!==replyTo?.id || saved.replyTo?.direction!==replyTo?.direction)
+        throw Error(tr('Некорректная команда.'));
       return false;
     }
-    const size=Buffer.byteLength(text);
+    const size=Buffer.byteLength(text)+(replyTo?Buffer.byteLength(JSON.stringify(replyTo)):0);
     const limits=db.prepare('SELECT count(*) AS total, sum(bytes) AS bytes, sum(person=?) AS dialogue FROM messages WHERE state=0').get(p);
     if(limits.total>=64 || limits.dialogue>=24 || limits.bytes+size>256*1024)throw Error(tr('Очередь личных сообщений заполнена. Дождитесь доставки или очистите диалог.'));
     db.exec('BEGIN IMMEDIATE');
@@ -365,7 +368,7 @@ class ChatStore {
       db.exec('COMMIT');return {accepted,changed};
     }catch(error){try{db.exec('ROLLBACK');}catch{}throw error;}
   }
-  receive(person,epoch,device,m,allow,readReceipts=false){
+  receive(person,epoch,device,m,allow,readReceipts=false,replyTo){
     const db=this.database(),d=this.tag('device',device),p=this.tag('person',person),uid=this.tag('message',m.id);
     const previous=db.prepare('SELECT person,seq,uid FROM receipts WHERE device=?').get(d);
     if(previous){
@@ -373,11 +376,11 @@ class ChatStore {
       if(m.seq===previous.seq)return previous.uid===uid?'duplicate':'ignore';
     }
     if(!allow())return 'ignore';
-    const [personTag,epochTag,messageTag,payload]=this.pack(person,epoch,m.id,m.text,Date.now(),false,m.attachment,m.attachment?device:undefined);
+    const [personTag,epochTag,messageTag,payload]=this.pack(person,epoch,m.id,m.text,Date.now(),false,m.attachment,m.attachment?device:undefined,replyTo);
     db.exec('BEGIN IMMEDIATE');
     try{
       const insert=db.prepare('INSERT INTO messages(person,epoch,uid,state,unread,bytes,payload) VALUES(?,?,?,2,1,?,?) ON CONFLICT(person,uid) DO NOTHING')
-        .run(personTag,epochTag,messageTag,Buffer.byteLength(m.text),payload);
+        .run(personTag,epochTag,messageTag,Buffer.byteLength(m.text)+(replyTo?Buffer.byteLength(JSON.stringify(replyTo)):0),payload);
       if(!insert.changes){db.exec('ROLLBACK');return 'ignore';}
       if(readReceipts)db.prepare('INSERT INTO message_reads(n,device,seq) VALUES(?,?,?)').run(insert.lastInsertRowid,d,m.seq);
       db.prepare('INSERT INTO receipts(device,person,seq,uid) VALUES (?,?,?,?) ON CONFLICT(device) DO UPDATE SET seq=excluded.seq,uid=excluded.uid')

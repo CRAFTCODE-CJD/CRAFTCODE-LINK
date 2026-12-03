@@ -47,6 +47,7 @@ module.exports = async (host, guest) => {
     await host.page.locator('#sourcesGrid button').first().click();
     if(await host.page.locator('#withSystemAudio').isEnabled())await host.page.uncheck('#withSystemAudio');
     await host.page.click('#startShare');
+    await guest.page.locator('.voice-tile[data-slot="0"] .tile-watch').click();
     await guest.page.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
     await guest.page.evaluate(()=>{window.qaConnections=[window.qaPC];});
     await receivedVoice(guest.page,'0');

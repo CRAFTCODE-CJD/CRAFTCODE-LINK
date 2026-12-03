@@ -6,6 +6,7 @@ const {DirectService}=require('../src/direct/service.cjs');
 const {friend,seed}=require('../src/direct/identity.cjs');
 const {createRoomCertificate,fingerprintOf}=require('../src/core/certificate.cjs');
 const {BLOCK}=require('../src/files/storage.cjs');
+const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
 async function until(fn){
   for(let i=0;i<800;i++){if(await fn())return;await new Promise(r=>setTimeout(r,10));}
   throw Error('Condition timed out');
@@ -53,6 +54,10 @@ test('three admitted LAN clients transfer consented files and clips through the 
   await until(()=>bob.game.active.messages.some(e=>e.id===id));
   assert.equal(host.game.files.shelf.incoming.size,0);assert.equal(bob.game.files.shelf.incoming.size,0);
   assert.equal(bob.game.active.messages.at(-1).text,'Карта матча');
+  const scope=s=>({profileId:s.me.id,profileDevice:s.me.device});
+  const rows=s=>transferStatus(s,{op:'transfer-status',...scope(s)});
+  const transfer=(s,action,id)=>transferAction(s,{op:'transfer-action',...scope(s),scope:'lan',room,id,action});
+  assert.equal(rows(bob).find(r=>r.id===id).status,'offered');
   const offered=host.game.files.items.get(id);
   await assert.rejects(host.game.files.remote(host.linksTo(bob.me.id)[0],'offer',{id,attachment:offered.attachment,text:'collision'}));
   assert.equal(host.game.files.items.get(id),offered);
@@ -61,7 +66,7 @@ test('three admitted LAN clients transfer consented files and clips through the 
   const fake={kind:'game-file',op:'result',ok:true,id:randomUUID(),scope:room+'/'+bob.game.active.ticket,value:bytes.toString('base64')};
   await bob.game.files.receive(bob.linksTo(host.me.id)[0],fake);
   assert.equal(bob.game.files.shelf.incoming.size,0,'unsolicited bytes do not start a download');
-  await command(bob,'download',id);await command(bob,'reveal',id);
+  await transfer(bob,'download',id);assert.equal(rows(bob).find(r=>r.id===id).status,'saved');await transfer(bob,'reveal',id);
   assert.deepEqual(await fs.readFile(bob.revealed),bytes);
   assert.equal(host.game.files.receipts.size,0);
   await assert.rejects(host.game.files.remote(host.linksTo(bob.me.id)[0],'withdraw',{id}));
@@ -112,6 +117,7 @@ test('three admitted LAN clients transfer consented files and clips through the 
   const altered=host.game.active.messages.at(-1).id;
   await until(()=>bob.game.files.items.has(altered));await fs.writeFile(filename,Buffer.alloc(source.length));
   await assert.rejects(command(bob,'download',altered));assert(!bob.game.files.items.get(altered).saved);
+  assert.notEqual(rows(host).find(r=>r.id===altered)?.status,'sending','failed source read cannot remain active');
   await fs.writeFile(filename,source);
 
   // Capture delayed bytes at the relay, then revoke the reader's admission.
@@ -122,7 +128,9 @@ test('three admitted LAN clients transfer consented files and clips through the 
   alice.game.files.shelf.read=async(...a)=>{readStarted=true;await new Promise(r=>{release=r;});return read(...a);};
   const job=command(bob,'download',pending);job.catch(()=>{});
   await until(()=>readStarted);
+  bob.game.clearChat(room,pending);assert.equal(rows(bob).find(r=>r.id===pending)?.status,'receiving','an active download survives local text history clear');
   bob.game.leave();release();assert.equal(await job,false);
+  assert.equal(rows(bob).length,0);
   assert.equal(bob.game.files.room,null);
   assert.equal(host.game.files.shelf.incoming.size,0);
   await until(()=>bob.game.files.work.size===0);

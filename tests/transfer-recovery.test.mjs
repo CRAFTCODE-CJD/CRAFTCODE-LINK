@@ -40,6 +40,17 @@ test('manual pause survives a replacement channel and a late close event from it
   await shelf.message('host',meta);ch.onclose();
   assert.equal(shelf.channels.get('host'),next);assert(d.paused);assert.equal(d.pending.size,0);
 });
+test('central transfer controls use the real room download token, pause and continue without restarting the file',async t=>{
+  const {shelf,data,entry,meta}=await receiver(t),d=shelf.downloads.get(meta.id),token=d.token;
+  const row=()=>shelf.transferSnapshot().find(r=>r.id===meta.id);
+  assert.equal(row().status,'receiving');assert.equal(row().done,FRAME);assert.deepEqual(row().actions,['pause','cancel']);
+  await shelf.transferAction(meta.id,'pause');assert.equal(row().status,'paused');assert.deepEqual(row().actions,['resume','cancel']);assert.equal(row().rate,0);
+  await assert.rejects(shelf.transferAction(meta.id,'download'));
+  await shelf.transferAction(meta.id,'resume');assert.equal(d.token,token);assert.equal(d.pos,FRAME);
+  for(let i=FRAME;i<data.length;i+=FRAME)await shelf.receive(entry,i,data.subarray(i,i+FRAME));
+  assert.equal(row().status,'saved');assert.equal(row().done,data.length);assert.deepEqual(row().actions,['reveal']);assert.deepEqual(await readFile(d.final),data);
+  assert(!('path' in row())&&!('token' in row()));shelf.close();assert.deepEqual(shelf.transferSnapshot(),[]);
+});
 test('an interrupted download expires and frees the temporary file',async t=>{
   const {shelf,ch,meta,store,dir}=await receiver(t);ch.onclose();
   const d=shelf.downloads.get(meta.id);shelf.maintain(d.unavailableSince+60001);

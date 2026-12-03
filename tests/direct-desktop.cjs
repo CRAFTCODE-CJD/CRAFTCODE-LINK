@@ -94,7 +94,7 @@ const remote=(p,op,fields={})=>p.evaluate(([op,fields])=>window.craftlink.direct
  await capture(a,'link-outgoing');await capture(c,'link-incoming');await c.click('#peerAccept');await b.waitForSelector('#peerCallDialog',{state:'hidden'});for(const p of [a,c])await p.waitForFunction(()=>document.getElementById('participantsCount').textContent.includes('2 /'));
  console.log('PASS first answer selects second device, sibling ring ended, single room');
  await a.click('#micBtn');await a.click('#shareBtn');await a.click('#screenTabBtn');if(await a.isChecked('#withSystemAudio'))await a.uncheck('#withSystemAudio');
- await a.locator('#sourcesGrid .source-card').first().click();await a.click('#startShare');await clickPath(c,'#networkHelpBtn');
+ await a.locator('#sourcesGrid .source-card').first().click();await a.click('#startShare');await c.locator('.voice-tile[data-slot="0"] .tile-watch').click();await clickPath(c,'#networkHelpBtn');
  const evidence=await c.waitForFunction(()=>{
    const m=document.getElementById('mediaDiagnostics').textContent.match(/Источник 0 · голос (\d+) Б · экран (\d+) Б · звук стрима \d+ Б · кадров декодировано (\d+)/);
    if(!m)return false;const values=m.slice(1).map(Number),old=window.previousMedia;window.previousMedia=values;

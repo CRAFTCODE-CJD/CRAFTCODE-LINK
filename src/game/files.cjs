@@ -78,6 +78,30 @@ class GameFiles{
     const state=item?.saved?'saved':!item||item.withdrawn?'withdrawn':t?'receiving':!reachable?'offline':item.failed?'failed':'offered';
     return {...entry,attachment:{...entry.attachment,state,played:item?.played===true,...(t?{pos:t.pos,bytesPerSecond:Math.round(t.pos*1000/Math.max(1,performance.now()-t.start))}:{})}};
   }
+  transferSnapshot(){
+    const r=this.room;
+    if(!r||this.s.game.active!==r||this.s.paused||this.s.strict)return [];
+    const rows=[];
+    const visible=new Set(r.messages.map(m=>m.id)),supported=this.supported(),me=this.s.me.device,now=Date.now();
+    for(const item of this.items.values()){
+      const author=member(r,item.device),t=this.downloads.get(item.id),own=item.device===me;
+      if(item.withdrawn&&!item.saved||!author||this.s.blocked(author.id))continue;
+      const readers=own?[...item.readers.values()].filter(cursor=>cursor.until>now&&!cursor.finished):[];
+      // Text history may rotate or be cleared while a transfer is still writing.
+      if(!visible.has(item.id)&&!t&&!readers.length)continue;
+      const a=this.state({id:item.id,attachment:item.attachment,device:item.device}).attachment;
+      let eligible=false;try{this.checkItem(item,me);eligible=true;}catch{}
+      const actions=!supported?[]:a.state==='saved'?['reveal']:t?['cancel']:!own&&eligible&&['offered','failed'].includes(a.state)?['download']:[];
+      // When several guests pull the same file at once, the progress is for the slowest current reader.
+      const send=readers.sort((a,b)=>a.pos-b.pos)[0];
+      const sent=own&&[...item.readers.values()].some(cursor=>cursor.finished);
+      const state=send?'sending':sent?'sent':!t&&!item.saved&&item.cancelled?'cancelled':!t&&!item.saved&&item.failed?'failed':a.state;
+      rows.push({scope:'lan',room:r.id,id:item.id,name:a.name,location:r.title||r.name||'',direction:own?'out':'in',
+        status:state,done:a.state==='saved'||!send&&sent?a.size:t?.pos||send?.pos||0,size:a.size,
+        rate:t&&performance.now()-t.lastProgress<4000?a.bytesPerSecond:send&&performance.now()-send.lastProgress<4000?Math.round(send.pos*1000/Math.max(1,performance.now()-send.started)):0,actions,time:item.time});
+    }
+    return rows;
+  }
   linkTo(device){
     const r=this.room,p=r&&(r.host?member(r,device):r.owner);
     return p&&this.s.game.link(p);
@@ -91,7 +115,7 @@ class GameFiles{
     if(this.items.size>=80){
       const first=this.items.keys().next().value;this.cancel(first);this.track(this.shelf.remove(first));this.items.delete(first);
     }
-    const item={id,device:author.device,attachment,audience:new Map(r.roster.map(p=>[p.device,p.ticket])),readers:new Map()};
+    const item={id,device:author.device,attachment,time,audience:new Map(r.roster.map(p=>[p.device,p.ticket])),readers:new Map()};
     this.items.set(id,item);
     this.s.game.append({id,name:author.name,device:author.device,text,time,attachment});return item;
   }
@@ -150,7 +174,7 @@ class GameFiles{
     let cursor=item.readers.get(reader);
     if(!cursor||cursor.token!==token||cursor.until<Date.now()){
       if(pos||cursor?.busy)throw invalid();
-      cursor={token,pos:0};item.readers.set(reader,cursor);
+      cursor={token,pos:0,started:performance.now()};item.readers.set(reader,cursor);
     }
     if(pos!==cursor.pos||cursor.busy)throw invalid();
     cursor.busy=true;cursor.until=Date.now()+60000;
@@ -163,8 +187,9 @@ class GameFiles{
       }
       this.checkItem(item,reader);
       if(item.readers.get(reader)!==cursor||typeof data!=='string'||data.length!==4*Math.ceil(Math.min(BLOCK,item.attachment.size-pos)/3))throw invalid();
-      cursor.pos+=Math.min(BLOCK,item.attachment.size-pos);return data;
-    }finally{cursor.busy=false;}
+      cursor.pos+=Math.min(BLOCK,item.attachment.size-pos);cursor.lastProgress=performance.now();cursor.finished=cursor.pos===item.attachment.size;return data;
+    }catch(error){if(item.readers.get(reader)===cursor)item.readers.delete(reader);throw error;}
+    finally{cursor.busy=false;}
   }
   withdraw(item){
     if(this.items.get(item.id)!==item||item.withdrawn)return;
@@ -193,6 +218,7 @@ class GameFiles{
     const t=this.downloads.get(id);if(!t)return;
     t.cancelled=true;this.downloads.delete(id);
     if(failed)t.item.failed=true;
+    t.item.cancelled=!failed;
     if(t.local)this.track(t.shelf.cancel(t.local).catch(()=>{}));
     this.s.update();
   }
@@ -203,7 +229,7 @@ class GameFiles{
     const t={shelf:this.shelf,link:this.linkTo(item.device),token:randomUUID(),start:performance.now(),item,pos:0};
     if(!this.scope(t.link))throw lost();
     const fresh=()=>{if(t.cancelled||r!==this.room||this.downloads.get(item.id)!==t||!this.scope(t.link))throw lost();this.checkItem(item,reader);};
-    this.downloads.set(item.id,t);this.s.update();
+    item.cancelled=false;item.failed=false;this.downloads.set(item.id,t);this.s.update();
     try{
       t.shelf.downloads=this.io.downloads();
       t.local=await t.shelf.begin(item.attachment,'LAN-'+r.id);
@@ -216,7 +242,7 @@ class GameFiles{
           fresh();this.receipts.set(item.id,{filename,identity,room:r.id,...item.attachment});
         });
         if(next.done){item.saved=t.local;break;}
-        fresh();t.pos=next.pos;this.s.update();
+        fresh();t.pos=next.pos;t.lastProgress=performance.now();this.s.update();
       }while(true);
       return true;
     }catch(error){if(t.cancelled)return false;item.failed=true;throw error;}

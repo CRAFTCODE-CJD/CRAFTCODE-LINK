@@ -118,6 +118,7 @@ async function studioCheck(){
  await assert.rejects(host.evaluate(()=>window.craftlink.restartGraphics()));
  await host.click('#graphicsDetails summary');
  await join(guest,invite,'Борис');
+ await guest.locator('.voice-tile[data-slot="0"] .tile-watch').click();
  await guest.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
  await host.waitForFunction(()=>document.querySelector('#studioSend').textContent.includes('Мбит/с'));
  const actual=await host.locator('#studioSend').innerText();await capture(host,'live-studio');
@@ -179,7 +180,7 @@ async function run(){
   const invite=await host.inputValue('#inviteOutput');await host.click('#inviteDoneBtn');
 
  await join(guest,invite,'Guest A');await host.waitForFunction(()=>window.tracked.some(pc=>pc.connectionState==='connected'));
- await share(host);await guest.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
+ await share(host);await guest.locator('.voice-tile[data-slot="0"] .tile-watch').click();await guest.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
  if(process.argv.includes('--two')){
    await host.click('#settingsBtn');await host.click('[data-pane=stream]');
    await host.selectOption('#shareContent','motion');await host.click('#closeSettingsDialog');
@@ -193,6 +194,7 @@ async function run(){
    await host.click('#leaveBtn');await host.click('#confirmYesBtn');return;
  }
  const {page:viewer}=await open('g2');await viewLimit(viewer,1440);await join(viewer,invite,'Guest B');
+ await viewer.locator('.voice-tile[data-slot="0"] .tile-watch').click();
  await viewer.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
  await delay(4500);
  console.log('PASS host QHD60 preset, simultaneous receivers',JSON.stringify(await Promise.all([decoded(guest,'1',720),decoded(viewer,'1',1440)])));
@@ -216,7 +218,6 @@ async function run(){
  });
  await share(guest);await viewer.getByRole('button',{name:'Смотреть трансляцию Guest A',exact:true}).waitFor();
  assert.equal(await trackId(),movieId,'starting another broadcast did not displace the movie');
- await viewer.click('#settingsBtn');await viewer.click('[data-pane=voice]');await viewer.check('#focusAudio');await viewer.click('#closeSettingsDialog');
  const gains=()=>viewer.evaluate(()=>[...window.observedMixer.settings.entries()].map(([k,v])=>[k,{...v}]).sort());
  const movieMix=await gains();
  assert.equal(movieMix.filter(([k,v])=>k.endsWith(':system') && v.active).length,1);
@@ -247,6 +248,7 @@ async function run(){
  assert.equal(await host.evaluate(()=>window.captureTrack.readyState),'live');
  assert.equal(await host.evaluate(()=>window.captureTrack.id),captureId);
  await guest.click('#stopShareBtn');
+ await viewer.locator('.voice-tile[data-slot="0"] .tile-watch').click();
  await viewer.waitForFunction(()=>document.querySelector('#stageName').textContent==='Host' && !document.querySelector('.tile-watch:not([hidden])'));
  assert.equal(await trackId(),movieId,'the original movie track is still the same');
  await host.evaluate(()=>window.pauseMovie=false);

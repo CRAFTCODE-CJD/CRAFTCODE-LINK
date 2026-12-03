@@ -7,6 +7,7 @@ import {workspaceShell} from './workspace-shell.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {selectContacts} from './contact-list.mjs';
 import {friendRooms} from './room-directory.mjs';
+import {createTransferCenter} from './transfer-center.mjs';
 
 export function createWorkspace({$, state, direct, internet, composer, closeStudio, openSettings, copyCard, removeRequest, action, actionError, confirmAction,openGroupVoice}) {
   const shell = document.querySelector('.app-shell');
@@ -25,6 +26,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
   let queued = false, identity, clockTimer;
   const refreshingRequests=new Map();
   const layout=workspaceShell({$,shell,openGroup,openPerson,bindContactContext:direct.bindContactContext,refresh});
+  const transfers=createTransferCenter({api:window.craftlink,direct,state,strict:()=>$('strictProxy').checked,error:actionError,accountIdentity:()=>identity});
   function startClock(active) {
     clearInterval(clockTimer);
     const clock = $('callElapsed');
@@ -247,6 +249,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       identity = accountKey; lastBook = undefined;$('friendContextSearch').value='';
       setFilter('all'); $('bookQuery').value = ''; $('bookSort').value = 'available';
     }
+    transfers.sync();
     layout.draw({view,session,cinema,identity,local:data.local,contacts:data.contacts,items:data.local?direct.raw().groups?.items||[]:[],
       group:inRoom?session?.groupVoice?.group:groups.selected});
     const rooms=friendRooms(data.contacts,data.local,internet.account,state.session,internet.room.hostFull);

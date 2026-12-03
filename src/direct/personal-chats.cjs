@@ -12,6 +12,9 @@ const uuid=id=>typeof id==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[8
 const invalid=()=>Error(tr('Некорректная команда.'));
 const unavailable=()=>Error(tr('Локальная история личных чатов недоступна.'));
 const publicRow=({id,direction,time,text,status,unread})=>({id,direction,time,text,status,...(direction==='in'?{unread}:{})});
+const validReply=value=>value!==null&&typeof value==='object'&&exactKeys(value,['id','direction'])&&uuid(value.id)&&['in','out'].includes(value.direction);
+const reverseDirection=direction=>direction==='out'?'in':'out';
+const excerpt=text=>Array.from(text.replace(/\s+/gu,' ').trim()).slice(0,160).join('');
 
 class PersonalChats {
   constructor(service,storage,emit,attachmentIO){
@@ -73,9 +76,20 @@ class PersonalChats {
     const f=this.require(person);
     const anchors=[before,after,around].filter(id=>id!==undefined);
     if(anchors.length>1||anchors.some(id=>!uuid(id)))throw invalid();
-    const {messages,hasMore,hasLater,found}=this.storage.page(person,this.epoch(f),before,after,around);
-    return {id:person,messages:messages.map(row=>row.attachment?{...publicRow(row),attachment:this.files.describe(row)}:publicRow(row)),unread:this.summary(f).unread,hasMore,hasLater,
+    const epoch=this.epoch(f),{messages,hasMore,hasLater,found}=this.storage.page(person,epoch,before,after,around);
+    return {id:person,messages:messages.map(row=>{
+      const target=this.replyTarget(person,epoch,row.replyTo,row.id,row.seq);
+      return {...publicRow(row),...(row.attachment?{attachment:this.files.describe(row)}:{}),
+        ...(target?{replyTo:{id:target.id,direction:target.direction,text:excerpt(target.text),...(target.attachment?.clip?{clip:target.attachment.clip}:{})}}:{})};
+    }),unread:this.summary(f).unread,hasMore,hasLater,
       ...(around!==undefined?{found}:{} )};
+  }
+  // Only a locally stored original from the same friendship can supply the quote.
+  // No excerpt or author name is trusted from the remote participant.
+  replyTarget(person,epoch,pointer,id,before=Infinity){
+    if(!validReply(pointer)||pointer.id===id)return null;
+    const target=this.storage.message(person,epoch,pointer.id);
+    return target?.direction===pointer.direction&&target.seq<before?target:null;
   }
   search(person,value,before){
     const f=this.require(person),query=searchQuery(value);
@@ -137,13 +151,21 @@ class PersonalChats {
       return summary;
     }finally{if(this.purgeOwner===owner)this.purgeOwner=null;}
   }
-  send(person,text,clientId){
+  send(person,text,clientId,replyId){
     const f=this.require(person);
     if(this.service.strict)throw Error(tr('Личные сообщения LINK недоступны в строгом режиме.'));
     if(this.service.paused)throw Error(tr('Сначала войдите в профиль LINK.'));
     text=validateChat(text);
     if(clientId!==undefined && !uuid(clientId))throw invalid();
-    if(this.storage.enqueue(person,this.epoch(f),clientId??randomUUID(),text)){
+    const id=clientId??randomUUID(),epoch=this.epoch(f);
+    let replyTo;
+    if(replyId!==undefined){
+      if(!uuid(replyId)||replyId===id)throw invalid();
+      const target=this.storage.message(person,epoch,replyId);
+      if(!target)throw Error(tr('Исходное сообщение больше недоступно на этом ПК.'));
+      replyTo={id:target.id,direction:target.direction};
+    }
+    if(this.storage.enqueue(person,epoch,id,text,undefined,undefined,replyTo)){
       this.queued.add(person);this.changed(person);
     }
     this.flush(person);return this.history(person);
@@ -201,7 +223,8 @@ class PersonalChats {
       attempt.devices.set(device,now+5000);
       const text=withdrawn && !shareFile?tr('Доступ отозван')+' · '+row.text:
         row.attachment && !link.captions?row.attachment.name:row.text;
-      if(!link.send({kind:'friend-text',to:person,id:row.id,seq:row.seq,text,...(shareFile?{attachment:row.attachment}:{})}))attempt.devices.delete(device);
+      const replyTo=link.replyCapable&&this.replyTarget(person,this.epoch(f),row.replyTo,row.id,row.seq)?row.replyTo:null;
+      if(!link.send({kind:'friend-text',to:person,id:row.id,seq:row.seq,text,...(shareFile?{attachment:row.attachment}:{}),...(replyTo?{replyTo}:{})}))attempt.devices.delete(device);
       else if(link.readReceipts)this.storage.expectRead(row.seq,device);
     }
   }
@@ -221,18 +244,25 @@ class PersonalChats {
       }
       return;
     }
-    const hasFile=Object.hasOwn(m,'attachment');
-    if(m.kind!=='friend-text'||!exactKeys(m,['kind','to','id','seq','text',...(hasFile?['attachment']:[])]))return;
+    const hasFile=Object.hasOwn(m,'attachment'),hasReply=Object.hasOwn(m,'replyTo');
+    if(m.kind!=='friend-text'||!exactKeys(m,['kind','to','id','seq','text',...(hasFile?['attachment']:[]),...(hasReply?['replyTo']:[])]))return;
     if(hasFile && (!link.filesCapable || !validMeta(m.attachment)))return;
+    if(hasReply&&(!link.replyCapable||!validReply(m.replyTo)||m.replyTo.id===m.id))return;
     if(hasFile && m.text!==m.attachment.name && (!link.captions || typeof m.text!=='string' || m.text.length>1024))return;
     try{if(validateChat(m.text)!==m.text)return;}catch{return;}
+    const pointer=hasReply?{id:m.replyTo.id,direction:reverseDirection(m.replyTo.direction)}:null;
+    const replyTo=this.replyTarget(person,epoch,pointer,m.id)?pointer:undefined;
     const result=this.storage.receive(person,epoch,device,m,()=>{
       let rate=this.inboundRates.get(person);
       if(!rate){rate=new TokenBucket(3,10);this.inboundRates.set(person,rate);}
       return rate.take() && this.globalRate.take();
-    },link.readReceipts);
+    },link.readReceipts,replyTo);
     if(result==='ignore')return;
-    if(result==='new')this.changed(person,true);
+    if(result==='new'){
+      // The local transfer view can show an offer without having to open this chat.
+      if(hasFile)try{this.files.remember(this.storage.message(person,epoch,m.id));}catch{}
+      this.changed(person,true);
+    }
     // Acknowledge a committed message, including an exact retry following a local clear.
     link.send({kind:'friend-text-ack',to:person,origin:device,id:m.id,seq:m.seq});
   }
@@ -264,7 +294,10 @@ function dispatch(service,raw,foreground){
     return service.chats.files.command(raw);
   }
   allowed.push('id');
-  if(op==='chat-send')allowed.push('text','clientId');
+  if(op==='chat-send'){
+    if(Object.hasOwn(raw,'replyTo')&&(profileId!==service.me.id||profileDevice!==service.me.device||!uuid(raw.replyTo)))throw invalid();
+    allowed.push('text','clientId','profileDevice','replyTo');
+  }
   if(op==='chat-read')allowed.push('through','ids');
   if(op==='chat-history'){
     if((Object.hasOwn(raw,'after')||Object.hasOwn(raw,'around'))&&(profileId!==service.me.id||profileDevice!==service.me.device))throw invalid();
@@ -279,7 +312,7 @@ function dispatch(service,raw,foreground){
     case 'chat-history':return service.chats.history(id,raw.before,raw.after,raw.around);
     case 'chat-search':return service.chats.search(id,raw.query,raw.before);
     case 'chat-read':return service.chats.read(id,raw.through,raw.ids,foreground);
-    case 'chat-send':return service.chats.send(id,raw.text,raw.clientId);
+    case 'chat-send':return service.chats.send(id,raw.text,raw.clientId,raw.replyTo);
     case 'chat-clear':return service.chats.clear(id,raw.deleteDownloads);
     default:throw invalid();
   }

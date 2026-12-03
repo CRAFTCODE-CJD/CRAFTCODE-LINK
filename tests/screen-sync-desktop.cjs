@@ -113,6 +113,7 @@ async function prepareDownload(hostApp,host,viewer,mib){
  draw();const s=c.captureStream(30);const timer=setInterval(()=>{if(s.getVideoTracks()[0].readyState!=='live')return clearInterval(timer);draw();},32);return s;};});
  await host.click('#micBtn');await host.click('#shareBtn');await host.check('#withSystemAudio');await host.locator('#sourcesGrid .source-card').first().click();await host.click('#startShare');
  await host.waitForFunction(()=>document.querySelector('#broadcastStatus').dataset.audio==='on');
+ await g.locator('.voice-tile[data-slot="0"] .tile-watch').click();
  await g.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth && !!window.qaAnalyser);
  await g.evaluate(()=>{const video=document.querySelector('#remoteVideo'),canvas=document.createElement('canvas');canvas.width=640;canvas.height=1;const scan=canvas.getContext('2d',{willReadFrequently:true});
  window.qaWindow=async()=>{

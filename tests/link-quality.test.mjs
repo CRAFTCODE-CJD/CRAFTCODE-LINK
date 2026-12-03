@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
-import {LinkQuality,audioContinuity} from '../src/renderer/link-quality.mjs';
+import {LinkQuality,audioContinuity,mediaAudioReserve,voicePlayoutPressure} from '../src/renderer/link-quality.mjs';
 import {streamRelays} from '../src/renderer/relay-settings.mjs';
 import {RoomMedia} from '../src/renderer/peer.mjs';
 
@@ -28,6 +28,33 @@ test('sustained congestion is scoped to one recipient and upgrade probes restore
   assert.equal(other.limits('motion').height,0);
   for(let i=0;i<30;i++)q.sample({...weak,video:[{sourceFps:30,fps:30,reason:'none',fractionLost:0}]});
   assert.equal(q.limits('motion').bitrate,Infinity);
+});
+test('active voices and system audio reserve bandwidth for this recipient without changing the legacy baseline',()=>{
+  assert.equal(mediaAudioReserve(),84000);
+  assert.equal(mediaAudioReserve({voice:0,system:0}),84000);
+  assert.equal(mediaAudioReserve({voice:4,system:1}),560000);
+  assert.equal(mediaAudioReserve({voice:100,system:100}),8*(84000+224000));
+  assert.equal(mediaAudioReserve({voice:-1,system:Infinity}),84000);
+  const solo=new LinkQuality(),room=new LinkQuality();
+  const sample={available:2400000,active:1,rttMs:60,video:[{sourceFps:30,fps:13,reason:'bandwidth',fractionLost:.06}]};
+  for(let i=0;i<2;i++){solo.sample(sample);room.sample({...sample,audioTracks:{voice:4,system:1}});}
+  assert(room.limits('motion').bitrate<solo.limits('motion').bitrate,'reserve bandwidth for all active audio streams');
+  assert.equal(solo.limits('motion').bitrate,1550000);assert.equal(room.limits('motion').bitrate,740000);
+});
+
+test('measured non-silent voice disruption yields video capacity even when video cadence is healthy',()=>{
+  const q=new LinkQuality(),other=new LinkQuality();
+  const clean={available:16e6,active:1,rttMs:25,video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
+  q.sample({...clean,voicePressure:true});assert.equal(q.limits('motion').height,0,'one noisy sample is not enough');
+  q.sample({...clean,voicePressure:true});assert.equal(q.limits('motion').height,900);
+  assert.equal(other.limits('motion').height,0);
+  for(let i=0;i<2;i++)q.sample(clean);
+  assert.equal(q.limits('motion').height,900);
+  q.sample(clean);assert.equal(q.limits('motion').height,0,'independent headroom restores quality when voice is healthy');
+  assert.equal(voicePlayoutPressure([{mid:'0',concealedPct:2,jitterMs:18}]),true);
+  assert.equal(voicePlayoutPressure([{mid:'3',concealedPct:2,jitterMs:18}]),true);
+  assert.equal(voicePlayoutPressure([{mid:'2',concealedPct:99,jitterMs:80}]),false,'system audio is not a voice measurement');
+  assert.equal(voicePlayoutPressure([{mid:'0',concealedPct:null,jitterMs:99},{mid:'0',concealedPct:2,jitterMs:0},{mid:'unknown',concealedPct:2,jitterMs:99}]),false);
 });
 test('sustained CPU pressure reduces encoding work; a static screen does not qualify',()=>{
   const q=new LinkQuality();

@@ -79,9 +79,9 @@ module.exports=async({a,b,open,create})=>{
     console.log('PASS mixed direct/relay room: guest-to-guest decoded voice forwarded both ways',{
       relayToDirectBytes:bFromC[1].bytes-bFromC[0].bytes,directToRelayBytes:cFromB[1].bytes-cFromB[0].bytes,
       hostToRelayBytes:cFromHost[1].bytes-cFromHost[0].bytes});
-    await share(b.page);const directScreen=await decoded(c.page,'4');
+    await share(b.page);await c.page.locator('.voice-tile[data-slot="1"] .tile-watch').click();const directScreen=await decoded(c.page,'4');
     console.log('PASS direct guest screen forwarded through the host and decoded by the relay guest',directScreen);
-    await share(c.page);const relayScreen=await decoded(b.page,'7');
+    await share(c.page);await b.page.locator('.voice-tile[data-slot="2"] .tile-watch').click();const relayScreen=await decoded(b.page,'7');
     console.log('PASS relay guest screen forwarded through the host and decoded by the direct guest',relayScreen);
     assert.equal(await b.app.evaluate(()=>globalThis.qaMediaBridges.length),0,'direct guest must not silently use the fallback');
     for(const client of [a,c])assert(await client.app.evaluate(()=>globalThis.qaMediaBridges.some(bridge=>!bridge.stats().closed)));

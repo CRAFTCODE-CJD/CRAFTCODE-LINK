@@ -72,13 +72,13 @@ async function onTrack({ slot: remoteSlot, role, track }) {
   if (!track) {
     received.delete(key);
     const existing = videos.get(remoteSlot);
-    if (role === 'screen' && existing) { existing.srcObject = null; existing.remove(); videos.delete(remoteSlot); }
+    if ((role === 'screen'||role==='camera') && existing) { existing.srcObject = null; existing.remove(); videos.delete(remoteSlot); }
     const peerId = peers.find(peer => peer.slot === remoteSlot)?.id;
-    if (peerId && role !== 'screen') mixer.detach(peerId, role);
+    if (peerId && role !== 'screen'&&role!=='camera') mixer.detach(peerId, role);
     return;
   }
   received.set(key, track);
-  if (role === 'screen') {
+  if (role === 'screen'||role==='camera') {
     let video = videos.get(remoteSlot);
     if (!video) {
       video = document.createElement('video');
@@ -175,7 +175,7 @@ async function snapshot() {
       signalingState: ep.pc.signalingState, localDescription: ep.pc.localDescription?.type, remoteDescription: ep.pc.remoteDescription?.type,
       opusFmtp: [...new Set((ep.pc.localDescription?.sdp.match(/^a=fmtp:111 .*$/gm) || []).map(value => value.trim()))],
       configuration: ep.pc.getConfiguration(), inbound, outgoing, candidates, selectedTransport,
-      senders: ep.pc.getTransceivers().map((transceiver, index) => ({ index, ...trackIdentity(index), mid: transceiver.mid,
+      senders: ep.pc.getTransceivers().map((transceiver, index) => ({ index, ...media.endpointTrackIdentity(ep,index), mid: transceiver.mid,
         direction: transceiver.direction, currentDirection: transceiver.currentDirection,
         trackId: transceiver.sender.track?.id || null, readyState: transceiver.sender.track?.readyState || null,
         enabled: transceiver.sender.track?.enabled ?? null })),
@@ -195,9 +195,10 @@ async function deafen(value) { mixer.setDeafened(value); }
 async function stopVideo() {
   const track = media.getTrack(slot, 'screen');
   await media.setLocalTrack('screen', null);
+  await media.setLocalTrack('camera', null);
   track?.stop();
 }
-async function startVideo() { await media.setLocalTrack('screen', makeVideo()); }
+async function startVideo() { await media.setLocalTrack(media.screenSubscriptions.enabled&&media.videoSource(slot)==='camera'?'camera':'screen', makeVideo()); }
 async function watchScreen(peerId) { await media.setScreenViewer(peerId); }
 async function videoSource(source) { media.setVideoSource(source); await media.refreshScreenSubscriptions(); }
 async function replaceAudio(role) {

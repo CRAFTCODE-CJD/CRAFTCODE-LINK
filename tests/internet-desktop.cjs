@@ -123,6 +123,9 @@ async function pair(a,b,n,me){
       await c.waitForFunction(() => !document.querySelector('#sourceDialog').open);
     };
     await shareSynthetic('#screenTabBtn');
+    await b.click('#closeNetworkDialog');
+    await b.locator('.voice-tile[data-slot="2"] .tile-watch').click();
+    await clickPath(b,'#networkHelpBtn');
 
  const counts=await b.waitForFunction(()=>{const m=document.querySelector('#mediaDiagnostics').textContent.match(/Источник 2 · голос (\d+) Б · экран (\d+) Б · звук стрима (\d+) Б · кадров декодировано (\d+)/);
  if(!m)return false;const v=[Number(m[2]),Number(m[4])],old=window.lastScreen || [0,0];window.lastScreen=v;return old[1]>0 && v[0]>old[0] && v[1]>old[1]?[old,v]:false;},null,{timeout:20000,polling:500});

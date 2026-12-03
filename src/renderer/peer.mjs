@@ -1,13 +1,15 @@
 import {tr} from './locale.mjs';
 /* CRAFTCODE LINK media plane. Host-owned star topology. Account calls use authorized ICE services. */
 import { WatchBuffer } from './watch-buffer.mjs';
-import { LinkQuality, audioContinuity } from './link-quality.mjs';
+import { LinkQuality, audioContinuity, mediaAudioReserve, voicePlayoutPressure } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
 import { MediaRelayRoute, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
 import { videoSamples } from './video-stats.mjs';
 import { ScreenSubscriptions } from './screen-subscriptions.mjs';
 export const MAX_PARTICIPANTS = 8;
 export const ROLES = Object.freeze(['voice', 'screen', 'system']);
+const VISUAL_ROLES = Object.freeze([...ROLES, 'camera']);
+const videoRole = role => role==='screen'||role==='camera';
 export const UDP_MIN = 45832;
 export const UDP_MAX = 45863;
 // Interface notifications can precede Chromium's actual rebind by many seconds.
@@ -28,18 +30,19 @@ export function trackIdentity(index) {
 }
 
 // Project WebRTC reports onto an allowlist. Never serialize raw RTCStatsReport.
-export function inboundCounters(report) {
+export function inboundCounters(report,identity=trackIdentity) {
   const bySlot = new Map();
   const clocks = new Map();
   for (const stat of report.values()) {
     if (stat.type !== 'inbound-rtp' || !/^\d+$/.test(stat.mid)) continue;
-    const track = trackIdentity(Number(stat.mid));
-    if (!track || stat.kind !== (track.role === 'screen' ? 'video' : 'audio')) continue;
+    const raw = identity(Number(stat.mid));
+    if (!raw || stat.kind !== (videoRole(raw.role) ? 'video' : 'audio')) continue;
+    const track = raw.role==='camera'?{slot:raw.slot,role:'screen'}:raw;
     const row = bySlot.get(track.slot) ?? { slot: track.slot, voiceBytes: 0, screenBytes: 0, systemBytes: 0, framesDecoded: 0 };
     row[track.role + 'Bytes'] += stat.bytesReceived || 0;
     if (track.role === 'screen') row.framesDecoded += stat.framesDecoded || 0;
     bySlot.set(track.slot, row);
-    if (track.role === 'voice' || !Number.isFinite(stat.estimatedPlayoutTimestamp) || stat.estimatedPlayoutTimestamp <= 0) continue;
+    if (raw.role === 'camera' || track.role === 'voice' || !Number.isFinite(stat.estimatedPlayoutTimestamp) || stat.estimatedPlayoutTimestamp <= 0) continue;
     const packetAge = stat.timestamp - stat.lastPacketReceivedTimestamp;
     if (!Number.isFinite(packetAge) || packetAge < 0 || packetAge > 1000) continue;
     const clock = clocks.get(track.slot) || new Map();
@@ -124,6 +127,7 @@ export class RoomMedia {
     this.onRouteEvent = onRouteEvent;
     this.watchBuffer = new WatchBuffer(screenOutputDelay);
     this.videoSources = new Map();
+    this.isolatedVisuals = new Set();
     this.videoSourceChanged = videoSourceChanged;
     this.screenGroups = new Map();
     this.voiceGroups = new Map();
@@ -152,7 +156,57 @@ export class RoomMedia {
 
   get selfSlot() { return this.peers.find(p => p.id === this.session.selfId)?.slot ?? (this.session.role === 'host' ? 0 : -1); }
   get isHost() { return this.session.role === 'host'; }
-  getTrack(slot, role) { return this.tracks.get(`${slot}:${role}`) || null; }
+  actualTrack(slot,role){return this.tracks.get(`${slot}:${role}`)||null;}
+  getTrack(slot, role) {
+    if(role==='screen' && this.videoSource(slot)==='camera'&&!this.visualNeedsSelection(slot))
+      return this.actualTrack(slot,'camera')||(!this.screenSubscriptions.enabled||!this.isHost&&
+        !this.endpoints.get(this.session.hostId)?.screenSubscriptions?this.actualTrack(slot,'screen'):null);
+    return this.actualTrack(slot,role);
+  }
+
+  // The initial SDP is always the legacy three roles per slot. Only after a
+  // v2 answer does the host append a separate camera lane per slot, never
+  // changing the identities or order of the original m-lines.
+  endpointTrackIdentity(ep,index){
+    if(ep.cameraLanes && index>=ep.baseSlots*ROLES.length)
+      return index<ep.baseSlots*(ROLES.length+1)?{slot:index-ep.baseSlots*ROLES.length,role:'camera'}:null;
+    return trackIdentity(index);
+  }
+  endpointTrackIndex(ep,slot,role){
+    return role==='camera'?(ep.cameraLanes?ep.baseSlots*ROLES.length+slot:-1):trackIndex(slot,role);
+  }
+  endpointMidIdentity(ep,mid){
+    // The data channel m-line can be assigned a MID before camera lanes. MID
+    // is not the transceiver array index on an extended endpoint.
+    const transceivers=ep.pc.getTransceivers();
+    const index=transceivers.findIndex(t=>t.mid===String(mid));
+    return index>=0?this.endpointTrackIdentity(ep,index):ep.cameraLanes?null:trackIdentity(Number(mid));
+  }
+  visualNeedsSelection(slot){
+    if(this.videoSource(slot)!=='camera')return true;
+    if(!this.screenSubscriptions.enabled||slot===this.selfSlot)return false;
+    if(this.isHost){
+      const peer=this.peers.find(p=>p.slot===slot);
+      return !this.endpoints.get(peer?.id)?.screenSubscriptions;
+    }
+    const host=this.endpoints.get(this.session.hostId);
+    // A legacy host will not understand per-source layouts; its cameras
+    // retain normal legacy behavior. A modern host vouches only for sources
+    // with an isolated camera lane.
+    return !!host?.screenSubscriptions&&!this.isolatedVisuals.has(slot);
+  }
+  legacyVisualSource(slot){
+    if(slot===this.selfSlot)return false;
+    if(this.isHost)return !this.endpoints.get(this.peers.find(p=>p.slot===slot)?.id)?.screenSubscriptions;
+    return !this.endpoints.get(this.session.hostId)?.screenSubscriptions || !this.isolatedVisuals.has(slot);
+  }
+  outgoingTrack(ep,slot,role){
+    if(role==='camera')return ep.cameraLanes?this.actualTrack(slot,'camera'):null;
+    if(role==='screen'&&!ep.screenSubscriptions)
+      return this.videoSource(slot)==='camera'&&!this.visualNeedsSelection(slot)?
+        this.actualTrack(slot,'camera')||this.actualTrack(slot,'screen'):this.actualTrack(slot,'screen');
+    return this.actualTrack(slot,role);
+  }
 
   videoSource(slot) {
     const peer = this.peers.find(p => p.slot === slot);
@@ -165,13 +219,15 @@ export class RoomMedia {
     else this.videoSources.delete(peer.id);
     for (const ep of this.endpoints.values()) {
       const transceiver = ep.pc.getTransceivers()[trackIndex(peer.slot, 'screen')];
-      if (transceiver && (this.isHost ? ep.remoteSlot !== peer.slot : peer.id === this.session.selfId)) {
-        transceiver.sender.setStreams(...this.senderStreams(peer.slot, 'screen'));
+      if (transceiver && !ep.screenSubscriptions && (this.isHost ? ep.remoteSlot !== peer.slot : peer.id === this.session.selfId)) {
+        transceiver.sender.setStreams(...this.senderStreams(peer.slot, 'screen',ep));
       }
       if (this.isHost) this.scheduleVideoNegotiation(ep);
     }
     this.watchBuffer.update(this);
     this.refreshScreenSubscriptions();
+    if(this.isHost&&this.endpoints.size&&this.screenSubscriptions.enabled)
+      this.forwardTrack(peer.slot,'screen',this.outgoingTrack({screenSubscriptions:false},peer.slot,'screen')).catch(error=>this.onError(error.message));
     this.videoSourceChanged();
     return true;
   }
@@ -189,8 +245,10 @@ export class RoomMedia {
     const targets = target ? [target] : [...this.endpoints.values()];
     const sources = peers.map(peer => ({peerId: peer.id, slot: peer.slot, source: this.videoSource(peer.slot)}));
     for (const ep of targets) {
+      const rows=ep.screenSubscriptions&&this.isHost?sources.map(row=>({...row,isolated:!this.visualNeedsSelection(row.slot)||row.source==='screen'&&
+        (row.slot===this.selfSlot||!!this.endpoints.get(row.peerId)?.screenSubscriptions)})):sources;
       if (renegotiate && !this.isHost) ep.videoSourceNegotiation = true;
-      const packet = this.isHost ? {kind: 'video-sources', sources} : sources.length && {
+      const packet = this.isHost ? {kind: 'video-sources', sources:rows} : sources.length && {
         kind: 'video-source', ...sources[0], ...(ep.videoSourceNegotiation ? {renegotiate: true} : {}),
       };
       if (!packet) continue;
@@ -214,12 +272,20 @@ export class RoomMedia {
     const ids = new Set();
     for (const row of packet.sources) {
       if (!row || typeof row !== 'object' || Array.isArray(row) ||
-          Object.keys(row).some(key => !['peerId', 'slot', 'source'].includes(key)) ||
+          Object.keys(row).some(key => !['peerId', 'slot', 'source',...(ep.screenSubscriptions?['isolated']:[])].includes(key)) ||
+          (row.isolated!==undefined&&typeof row.isolated!=='boolean') ||
           !Number.isInteger(row.slot) || !['camera', 'screen'].includes(row.source) || ids.has(row.peerId) ||
           !this.peers.some(peer => peer.id === row.peerId && peer.slot === row.slot)) return;
       ids.add(row.peerId);
     }
-    for (const row of packet.sources) this.receiveVideoSource(ep, {kind: 'video-source', ...row});
+    for (const {isolated,...row} of packet.sources){
+      if(ep.screenSubscriptions){
+        if(isolated)this.isolatedVisuals.add(row.slot);else this.isolatedVisuals.delete(row.slot);
+      }
+      this.receiveVideoSource(ep, {kind:'video-source',...row});
+    }
+    this.refreshScreenSubscriptions();
+    this.videoSourceChanged();
   }
 
   receiveVideoSource(ep, packet) {
@@ -269,7 +335,7 @@ export class RoomMedia {
     this.publishVideoSources();
     for(const [key,track] of this.rawTracks){
       const [n,role]=key.split(':'),slot=Number(n),next=this.allowed(slot,role)&&track.readyState==='live'?track:null;
-      if(this.getTrack(slot,role)===next)continue;
+      if(this.actualTrack(slot,role)===next)continue;
       if(next)this.tracks.set(key,next);else this.tracks.delete(key);
       this.onTrack({slot,role,track:next});await this.forwardTrack(slot,role,next);
     }
@@ -281,8 +347,8 @@ export class RoomMedia {
     return this.screenGroups.get(slot);
   }
 
-  senderStreams(slot, role) {
-    if (role === 'voice' || (role === 'screen' && this.videoSource(slot) === 'camera')) {
+  senderStreams(slot, role,ep) {
+    if (role === 'voice'||role==='camera' || (role === 'screen' && !ep?.screenSubscriptions && this.videoSource(slot) === 'camera')) {
       if (!this.voiceGroups.has(slot)) this.voiceGroups.set(slot, new MediaStream());
       return [this.voiceGroups.get(slot)];
     }
@@ -296,7 +362,8 @@ export class RoomMedia {
     for (const id of this.videoSources.keys()) {
       const peer = this.peers.find(p => p.id === id);
       if (!peer || (this.isHost ? peer.slot === ep.remoteSlot : id !== this.session.selfId)) continue;
-      transceivers[trackIndex(peer.slot, 'screen')]?.sender.setStreams(...this.senderStreams(peer.slot, 'screen'));
+      const role=ep.screenSubscriptions?'camera':'screen';
+      transceivers[this.endpointTrackIndex(ep,peer.slot,role)]?.sender.setStreams(...this.senderStreams(peer.slot,role,ep));
     }
   }
 
@@ -329,19 +396,19 @@ export class RoomMedia {
         ep.screenTrackDirty=false;
         const transceivers=ep.pc.getTransceivers();
         for(let index=0;index<transceivers.length;index++){
-          const identity=trackIdentity(index);
+          const identity=this.endpointTrackIdentity(ep,index);
           if(!identity||identity.role==='voice')continue;
           const {slot,role}=identity;
           if(this.isHost?slot===ep.remoteSlot:slot!==this.selfSlot)continue;
           const sender=transceivers[index].sender;
-          const candidate=this.getTrack(slot,role);
+          const candidate=this.outgoingTrack(ep,slot,role);
           const desired=this.subscribedTrack(ep,slot,role,candidate?.readyState==='ended'?null:candidate);
           if(sender.track===desired)continue;
           if(!current())return;
           try{
             await sender.replaceTrack(desired);
             if(!current())return;
-            sender.setStreams(...this.senderStreams(slot,role));
+            sender.setStreams(...this.senderStreams(slot,role,ep));
           }catch(error){if(current())this.onError(`${tr('Пересылка медиа: ')}${error.message}`);}
         }
         // Even if replaceTrack(null) fails, the separate encoding gate must
@@ -393,6 +460,7 @@ export class RoomMedia {
       for (const id of this.videoSources.keys()) {
         if (!peers.some(peer => peer.id === id)) this.videoSources.delete(id);
       }
+      for(const old of oldPeers)if(!peers.some(p=>p.id===old.id&&p.slot===old.slot))this.isolatedVisuals.delete(old.slot);
       this.watchBuffer.prune(peers);
       this.watchBuffer.update(this);
       if (this.isHost) {
@@ -406,14 +474,15 @@ export class RoomMedia {
             // Negotiate the initial offer on the same endpoint queue as restarts.
             ep.queue=ep.queue.then(async()=>{
               const slots=this.session.internet && peer.mediaSlots===3 ? this.slots : MAX_PARTICIPANTS;
+              ep.baseSlots=slots;
               for (let slot = 0; slot < slots; slot++) {
                 for (const role of ROLES) {
                   const t = ep.pc.addTransceiver(role === 'screen' ? 'video' : 'audio', {
                     direction: slot === peer.slot ? 'recvonly' : 'sendonly',
                     ...(slot === peer.slot ? {} : {sendEncodings: [{active: false}]}),
-                    streams: slot !== peer.slot ? this.senderStreams(slot, role) : [],
+                    streams: slot !== peer.slot ? this.senderStreams(slot, role,ep) : [],
                   });
-                  const track = this.getTrack(slot, role);
+                  const track = this.outgoingTrack(ep,slot,role);
                   if (slot !== peer.slot && track?.readyState === 'live') await t.sender.replaceTrack(track);
                 }
               }
@@ -468,7 +537,7 @@ export class RoomMedia {
     pc.onicecandidateerror=e=>{if(Number.isInteger(e.errorCode) && ep.iceErrors.size<8)ep.iceErrors.add(e.errorCode);};
     pc.ontrack = event => {
       const index = pc.getTransceivers().indexOf(event.transceiver);
-      const identity = trackIdentity(index);
+      const identity = this.endpointTrackIdentity(ep,index);
       if (!identity || (this.isHost && identity.slot !== ep.remoteSlot) || (!this.isHost && identity.slot === this.selfSlot)) return;
       const { slot, role } = identity;
       const track = event.track;
@@ -477,7 +546,7 @@ export class RoomMedia {
       if(this.isHost && this.rawTracks.get(`${slot}:${role}`)!==track){
         this.rawTracks.set(`${slot}:${role}`,track);
         const updateForwarders = () => {
-          if(this.closed || this.getTrack(slot,role)!==track)return;
+          if(this.closed || this.actualTrack(slot,role)!==track)return;
           for(const other of this.endpoints.values())if(other!==ep)this.applyEncoding(other);
         };
         ep.trackEvents ??= new AbortController();
@@ -490,7 +559,7 @@ export class RoomMedia {
       this.onTrack({ slot, role, track });
       if (this.isHost) this.forwardTrack(slot, role, track).catch(e => this.onError(`${tr("Пересылка медиа: ")}${e.message}`));
       track.addEventListener('ended', () => {
-        if (this.getTrack(slot, role) !== track) return;
+        if (this.actualTrack(slot, role) !== track) return;
         this.tracks.delete(`${slot}:${role}`);
         this.onTrack({ slot, role, track: null });
         if (this.isHost) this.forwardTrack(slot, role, null).catch(() => {});
@@ -548,6 +617,7 @@ export class RoomMedia {
           this.sendControl(ep.id,{kind:'route-pong',nonce});
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
           ep.remotePressureUntil=message.control.rough?Date.now()+6500:0;
+          ep.remoteVoicePressureUntil=message.control.voice===true?Date.now()+6500:0;
         }else if(kind==='route-pong'){
           if(ep.probeTimer && nonce===ep.probeNonce){
             clearTimeout(ep.probeTimer);ep.probeTimer=null;
@@ -1013,17 +1083,24 @@ export class RoomMedia {
         if(ep.pc.remoteDescription || ep.linkRelayActive)await this.updateIce(ep);
         if(this.closed || this.endpoints.get(ep.id)!==ep)return;
         this.screenSubscriptions.receiveNegotiation(ep,data);
+        // ontrack can fire during setRemoteDescription. Set the endpoint's
+        // layout first so incoming camera m-lines cannot become screen/audio.
+        const mediaLines=data.sdp.match(/^m=(?:audio|video) /gm)?.length||0;
+        const base=ep.baseSlots||[this.slots,...(this.session.internet?[MAX_PARTICIPANTS]:[])].find(n=>mediaLines===n*ROLES.length);
+        const extended=ep.screenSubscriptions&&base&&mediaLines===base*VISUAL_ROLES.length;
+        if(!base||(!extended&&mediaLines!==base*ROLES.length)||ep.cameraLanes&&!extended)throw new Error(tr('Несовместимая версия структуры медиа'));
+        ep.baseSlots=base;ep.cameraLanes=!!extended;
         await ep.pc.setRemoteDescription({ type: 'offer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
         const transceivers = ep.pc.getTransceivers();
-        if (transceivers.length !== this.slots * ROLES.length && !(this.session.internet && transceivers.length===MAX_PARTICIPANTS*ROLES.length)) throw new Error(tr('Несовместимая версия структуры медиа'));
+        if(transceivers.length!==mediaLines)throw new Error(tr('Несовместимая версия структуры медиа'));
         for (let index = 0; index < transceivers.length; index++) {
-          const { slot, role } = trackIdentity(index);
+          const { slot, role } = this.endpointTrackIdentity(ep,index);
           const t = transceivers[index];
           const mine = slot === this.selfSlot;
           t.direction = mine ? 'sendonly' : 'recvonly';
           if (mine) {
-            await t.sender.replaceTrack(this.subscribedTrack(ep,slot,role,this.getTrack(slot, role)));
-            t.sender.setStreams(...this.senderStreams(slot, role));
+            await t.sender.replaceTrack(this.subscribedTrack(ep,slot,role,this.outgoingTrack(ep,slot,role)));
+            t.sender.setStreams(...this.senderStreams(slot, role,ep));
           }
         }
         this.restoreCameraStreams(ep);
@@ -1040,8 +1117,19 @@ export class RoomMedia {
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.offerRelay && !!ep.linkRelayActive;
         // Resolve capability before the answer can activate the preallocated
         // outgoing screen senders. A legacy answer leaves them untouched.
-        if(this.screenSubscriptions.receiveNegotiation(ep,data))await this.reconcileEndpointScreens(ep);
+        const upgraded=this.screenSubscriptions.receiveNegotiation(ep,data);
+        if(upgraded)await this.reconcileEndpointScreens(ep);
         await ep.pc.setRemoteDescription({ type: 'answer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
+        if(upgraded){
+          ep.cameraLanes=true;
+          for(let slot=0;slot<ep.baseSlots;slot++)ep.pc.addTransceiver('video',{
+            direction:slot===ep.remoteSlot?'recvonly':'sendonly',
+            ...(slot===ep.remoteSlot?{}:{sendEncodings:[{active:false}]}),
+            streams:slot===ep.remoteSlot?[]:this.senderStreams(slot,'camera',ep),
+          });
+          ep.videoNegotiationPending=true;
+          this.publishVideoSources();
+        }
         if(ep.recovery)this.routeEvent(ep,'restart-answer',ep.routeReason);
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
@@ -1083,7 +1171,7 @@ export class RoomMedia {
   }
 
   async setLocalTrack(role, track) {
-    if (!ROLES.includes(role) || this.selfSlot < 0 || this.closed) return;
+    if (!VISUAL_ROLES.includes(role) || this.selfSlot < 0 || this.closed) return;
     const slot = this.selfSlot;
     if(track&&!this.isHost&&!this.allowed(slot,role))return;
     if (track) this.tracks.set(`${slot}:${role}`, track);
@@ -1092,13 +1180,36 @@ export class RoomMedia {
     else {
       const ep = this.endpoints.get(this.session.hostId);
       if(ep?.screenSubscriptions&&role!=='voice')return this.reconcileEndpointScreens(ep);
-      const sender = ep?.pc.getTransceivers()[trackIndex(slot, role)]?.sender;
+      const wireRole=role==='camera'?'screen':role;
+      const sender = ep?.pc.getTransceivers()[trackIndex(slot, wireRole)]?.sender;
       if (sender) {
-        await sender.replaceTrack(track);
-        sender.setStreams(...this.senderStreams(slot, role));
+        await sender.replaceTrack(this.outgoingTrack(ep,slot,wireRole));
+        sender.setStreams(...this.senderStreams(slot,wireRole,ep));
       }
       if (ep) await this.applyEncoding(ep);
     }
+  }
+
+  // Both sources are disjoint on a compatible connection. Clear all previous
+  // visual and system senders before publishing the new identity. A failed
+  // replacement never makes old screen RTP into an unwatched camera.
+  setLocalVisual(video,system,source='screen',current=()=>true){
+    const generation=this.visualGeneration=(this.visualGeneration||0)+1;
+    const valid=()=>!this.closed&&generation===this.visualGeneration&&current();
+    const change=(this.visualQueue||Promise.resolve()).catch(()=>{}).then(async()=>{
+      if(!valid())return false;
+      await this.setLocalTrack('system',null);
+      await this.setLocalTrack('screen',null);
+      await this.setLocalTrack('camera',null);
+      if(!valid())return false;
+      this.setVideoSource(source);
+      if(video)await this.setLocalTrack(source==='camera'?'camera':'screen',video);
+      if(!valid())return false;
+      if(system&&source==='screen')await this.setLocalTrack('system',system);
+      return valid();
+    });
+    this.visualQueue=change;
+    return change;
   }
 
   async forwardTrack(slot, role, track) {
@@ -1106,10 +1217,11 @@ export class RoomMedia {
     const outcomes = await Promise.allSettled([...this.endpoints.values()].map(async ep => {
       if (ep.remoteSlot === slot || ep.pc.signalingState === 'closed') return;
       if(ep.screenSubscriptions&&role!=='voice')return this.reconcileEndpointScreens(ep);
-      const sender = ep.pc.getTransceivers()[trackIndex(slot, role)]?.sender;
+      const wireRole=role==='camera'?'screen':role;
+      const sender = ep.pc.getTransceivers()[trackIndex(slot,wireRole)]?.sender;
       if (sender) {
-        await sender.replaceTrack(track);
-        sender.setStreams(...this.senderStreams(slot, role));
+        await sender.replaceTrack(this.outgoingTrack(ep,slot,wireRole));
+        sender.setStreams(...this.senderStreams(slot,wireRole,ep));
       }
       await this.applyEncoding(ep);
     }));
@@ -1141,14 +1253,14 @@ export class RoomMedia {
     // for audio, RTCP and framing, shared by every screen sent to this endpoint.
     // Keep the ordinary route's quality and the existing congestion controller.
     const screens=ep.linkRelayActive?transceivers.filter(({sender},index)=>{
-      const {role,slot}=trackIdentity(index);
-      return role==='screen' && this.screenSubscriptions.permits(ep,slot,role) && activeTrack(sender.track,slot!==this.selfSlot,role,this.peers.find(p=>p.slot===slot));
+      const {role,slot}=this.endpointTrackIdentity(ep,index);
+      return videoRole(role) && this.screenSubscriptions.permits(ep,slot,role) && activeTrack(sender.track,slot!==this.selfSlot,role,this.peers.find(p=>p.slot===slot));
     }).length:0;
     const relayVideoCeiling=ep.linkRelayActive?28000000/Math.max(1,screens):Infinity;
     for (let i = 0; i < transceivers.length; i++) {
       const { sender, currentDirection, direction } = transceivers[i];
       if(!sender.track && !['sendonly','sendrecv'].includes(currentDirection ?? direction))continue;
-      const {role,slot} = trackIdentity(i);
+      const {role,slot} = this.endpointTrackIdentity(ep,i);
       const forwarded=slot!==this.selfSlot;
       const peer=forwarded ? this.peers.find(p=>p.slot===slot) : null;
       const track=sender.track;
@@ -1162,11 +1274,11 @@ export class RoomMedia {
       const ceiling=origin?.bitrate ?? 32000000;
       const wanted=active ? {
         active,
-        maxBitrate:role==='screen'?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?192000:64000,
-        priority:role==='voice'?'high':role==='screen' && limits.height?'low':'medium',
+        maxBitrate:videoRole(role)?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?192000:64000,
+        priority:role==='voice'?'high':videoRole(role) && limits.height?'low':'medium',
       } : {active};
       let changed=false;
-      if(active && role==='screen'){
+      if(active && videoRole(role)){
         wanted.maxFramerate=Math.min(origin?.fps ?? 60,limits.fps);
         wanted.scaleResolutionDownBy=this.scaleFor(ep,slot,sender.track,limits.height);
         // Chromium can stay at 180p after its startup estimate. Keep the
@@ -1210,12 +1322,22 @@ export class RoomMedia {
       const report = await ep.pc.getStats();
       if (this.closed || this.endpoints.get(ep.id) !== ep) continue;
       let sent = 0, received = 0, framesDecoded=0, routePair=null, rtt = null, candidateType = '', timestamp = 0;
-      const {samples:video,next}=videoSamples(report,ep.videoHistory);
+      const {samples:rawVideo,next}=videoSamples(report,ep.videoHistory);
       ep.videoHistory=next;
+      const rawVideos=rawVideo.filter(v=>v.direction==='in');
+      const video=rawVideo.flatMap(v=>{
+        const identity=this.endpointMidIdentity(ep,v.mid);
+        if(!identity)return [];
+        if(!ep.screenSubscriptions)return [v];
+        const isolatedCamera=this.videoSource(identity.slot)==='camera'&&!this.visualNeedsSelection(identity.slot);
+        if(identity.role==='camera')return isolatedCamera?[{...v,mid:String(trackIndex(identity.slot,'screen'))}]:[];
+        return isolatedCamera?[]:[v];
+      });
       const videos=video.filter(v=>v.direction==='in');
-      if(this.isHost) for(const sample of videos){
-        const identity=trackIdentity(Number(sample.mid));
-        if(identity?.role==='screen' && identity.slot===ep.remoteSlot && sample.height>0 && this.inputHeights.get(identity.slot)!==sample.height){
+      if(this.isHost) for(const sample of rawVideos){
+        const identity=this.endpointMidIdentity(ep,sample.mid);
+        const role=identity&&ep.screenSubscriptions&&this.videoSource(identity.slot)==='camera'?'camera':'screen';
+        if(identity?.role===role && identity.slot===ep.remoteSlot && sample.height>0 && this.inputHeights.get(identity.slot)!==sample.height){
           this.inputHeights.set(identity.slot,sample.height);
           // Forwarders scale the video that actually arrived. An outgoing
           // congestion ceiling applies even to viewers who selected Original.
@@ -1255,34 +1377,43 @@ export class RoomMedia {
       const senders=ep.pc.getTransceivers();
       const audio=audioContinuity(report,ep.audioHistory || new Map(),new Map(senders.filter(t=>!this.watchBuffer.applied.get(t.receiver)).map(t=>[t.mid,t.receiver])));
       ep.audioHistory=audio.next;
+      const audioTracks={voice:0,system:0};
+      const voicePressure=Date.now()<(ep.remoteVoicePressureUntil||0);
       if(ep.quality && ep.pc.connectionState==='connected'){
         const screens=new Map();
-        for(const {mid,sender} of senders){
-          if(sender.track?.kind!=='video' || sender.track.readyState!=='live')continue;
+        for(const [index,{mid,sender}] of senders.entries()){
+          if(!sender.track||sender.track.readyState!=='live')continue;
           const encoding=sender.getParameters().encodings?.[0];
+          const role=this.endpointTrackIdentity(ep,index)?.role;
+          if(sender.track.kind==='audio'&&encoding?.active!==false&&Object.hasOwn(audioTracks,role))audioTracks[role]++;
+          if(sender.track.kind!=='video')continue;
           if(encoding?.active!==false)screens.set(mid,encoding?.maxFramerate);
         }
-        const outbound=video.filter(v=>v.direction==='out' && screens.has(v.mid) && (v.mbps>0 || v.sourceFps>0))
+        const outbound=rawVideo.filter(v=>v.direction==='out' && screens.has(v.mid) && (v.mbps>0 || v.sourceFps>0))
           .map(v=>({...v,fpsLimit:screens.get(v.mid)}));
         const active=new Set(outbound.map(v=>v.mid)).size;
         const rough=audio.samples.some(a=>a.concealedPct>1.5) ||
           videos.some(v=>v.fractionLost>0.05 && v.mbps>0 && v.fps<12);
-        if((rough || ep.reportedRough) && this.sendControl(ep.id,{kind:'playout-pressure',rough}))ep.reportedRough=rough;
+        ep.voicePressureSamples=voicePlayoutPressure(audio.samples)?Math.min(2,(ep.voicePressureSamples||0)+1):0;
+        const voice=ep.voicePressureSamples>=2;
+        if((rough||voice||ep.reportedRough||ep.reportedVoicePressure) && this.sendControl(ep.id,{kind:'playout-pressure',rough,voice})){
+          ep.reportedRough=rough;ep.reportedVoicePressure=voice;
+        }
         const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,
-          video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0)});
+          video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks,voicePressure});
         if(changed)await this.applyEncoding(ep);
       }
       const adaptive=ep.quality?.limits(this.content);
       const previous = this.statHistory.get(ep.id);
       const seconds = previous ? (timestamp - previous.timestamp) / 1000 : 0;
       this.statHistory.set(ep.id, { sent, received, timestamp });
-      const inbound=inboundCounters(report);
+      const inbound=inboundCounters(report,mid=>this.endpointMidIdentity(ep,mid));
       this.watchBuffer.alignOutput(ep,report,inbound);
       this.onStats({ peerId: ep.id, state: ep.pc.connectionState, rttMs: rtt === null ? null : Math.round(rtt * 1000),
         outgoingMbps: seconds > 0 ? Math.max(0, (sent - previous.sent) * 8 / seconds / 1e6) : 0,
         incomingMbps: seconds > 0 ? Math.max(0, (received - previous.received) * 8 / seconds / 1e6) : 0,
         candidateType, protocol, relayProtocol, available, video, videos, bitrateLimit:this.bitrate, fpsLimit:this.fps, localCandidates, inbound, sampledAt: new Date().toISOString(),
-        audio:audio.samples,adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
+        audio:audio.samples,audioReserveBps:mediaAudioReserve(audioTracks),voicePressure,adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
         tcpFallback:!!ep.tcpFallback,linkRelayState:linkRelaySelected?'active':ep.linkRelay?.state||'unsupported',
         linkRelayAttempts:ep.linkRelay?.attempts||0,recoveryReason:ep.recoveryReason||null,iceFailures:ep.iceFailures||0,iceTimeouts:ep.iceTimeouts||0,
         routeAge:Date.now()-ep.createdAt,iceErrors:[...(ep.iceErrors || [])],localTypes:[...localTypes],remoteTypes:[...remoteTypes],chatState:ep.channel?.readyState || '—',
@@ -1330,7 +1461,7 @@ export class RoomMedia {
     }
     this.speakers.delete(id);
     if (this.isHost && Number.isInteger(slot)) {
-      for (const role of ROLES) {
+      for (const role of VISUAL_ROLES) {
         this.rawTracks.delete(`${slot}:${role}`);this.tracks.delete(`${slot}:${role}`);
         this.onTrack({ slot, role, track: null });
         await this.forwardTrack(slot, role, null);

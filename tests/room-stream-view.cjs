@@ -56,6 +56,11 @@ module.exports=async function roomStreamView(host,guest,language,tr){
   await host.click('#linkHost');await guest.evaluate(()=>roomFixture.enter());
   for(const page of [guest,host])await page.evaluate(()=>roomFixture.roster());
   await share(guest);
+  const watch=host.locator('.voice-tile[data-slot="1"] .tile-watch');
+  await watch.waitFor();
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  assert.deepEqual(await host.evaluate(()=>receivedScreen()),{bytes:0,frames:0},'no screen RTP before explicit watch');
+  await host.bringToFront();await watch.click();
   await host.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
   await host.locator('.voice-tile[data-slot="1"] canvas').waitFor();
   const speakers=host.locator('#streamSpeakers li');
@@ -91,9 +96,12 @@ module.exports=async function roomStreamView(host,guest,language,tr){
   });
   await host.click('#navChats');await host.locator('#roomPage').waitFor({state:'hidden'});
   const beforeChat=await host.evaluate(()=>qaThumbnailDraws);
+  await new Promise(resolve=>setTimeout(resolve,1200));
+  const paused=await host.evaluate(()=>receivedScreen());
   await new Promise(resolve=>setTimeout(resolve,1800));
   assert.equal(await host.evaluate(()=>qaThumbnailDraws),beforeChat,'hidden filmstrip rendered while in personal chats');
-  await host.click('#navRoom');await host.waitForFunction(before=>qaThumbnailDraws>before,beforeChat);
+  assert.deepEqual(await host.evaluate(()=>receivedScreen()),paused,'hidden room received video after pause');
+  await host.click('#navRoom');await watch.waitFor();await watch.click();await host.waitForFunction(before=>qaThumbnailDraws>before,beforeChat);
   const first=await host.evaluate(()=>receivedScreen());
   let last=first;
   const deadline=Date.now()+12000;
@@ -105,6 +113,16 @@ module.exports=async function roomStreamView(host,guest,language,tr){
   assert.equal(await host.textContent('#stageTitle'),tr('Экран · ')+'Борис');
   assert.equal(await host.textContent('#stageBadge'),tr('В эфире'));
   assert.equal(await host.locator('.tile-watch:visible').count(),0);
+  await host.click('#closeScreenView');await watch.waitFor();
+  await host.waitForFunction(()=>document.querySelector('#remoteVideo').srcObject===null);
+  await new Promise(resolve=>setTimeout(resolve,1200));const stopped=await host.evaluate(()=>receivedScreen());
+  await new Promise(resolve=>setTimeout(resolve,1600));assert.deepEqual(await host.evaluate(()=>receivedScreen()),stopped,'stop watch left screen RTP active');
+  await watch.click();await host.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
+  await host.evaluate(()=>roomFixture.emit({type:'window-hidden'}));
+  await watch.waitFor();await host.waitForFunction(()=>document.querySelector('#remoteVideo').srcObject===null);
+  await new Promise(resolve=>setTimeout(resolve,1200));const minimized=await host.evaluate(()=>receivedScreen());
+  await new Promise(resolve=>setTimeout(resolve,1600));assert.deepEqual(await host.evaluate(()=>receivedScreen()),minimized,'minimized window kept receiving screen RTP');
+  await watch.click();await host.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
   await host.setViewportSize({width:1426,height:933});await roomChat(host);
   await host.fill('#chatInput','Всё видно');await host.press('#chatInput','Enter');
   await guest.locator('#chatMessages').getByText('Всё видно',{exact:true}).waitFor();
@@ -117,10 +135,10 @@ module.exports=async function roomStreamView(host,guest,language,tr){
     await host.screenshot({path:path.join(process.env.LINK_UI_QA_IMAGES,'live-room-'+language+'.png')});
   }
   await share(host);
-  await host.waitForFunction(()=>document.querySelectorAll('.tile-watch:not([hidden])').length===2);
+  await host.waitForFunction(()=>document.querySelectorAll('.tile-watch:not([hidden])').length===1);
   const remoteScreen=host.getByRole('button',{name:tr('Смотреть трансляцию ')+'Борис',exact:true});
   await remoteScreen.focus();await remoteScreen.press('Enter');
-  assert.equal(await remoteScreen.getAttribute('aria-pressed'),'true');
+  assert.equal(await watch.getAttribute('aria-pressed'),'true');
   assert.equal(await host.textContent('#stageTitle'),tr('Экран · ')+'Борис');
   await host.click('#stopShareBtn');await guest.click('#stopShareBtn');
   await host.waitForFunction(()=>!document.querySelector('#stageEmpty').hidden||document.querySelector('#streamStage .voice-tile'));

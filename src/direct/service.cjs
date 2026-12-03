@@ -531,7 +531,7 @@ class DirectService {
     if(this.out?.expires<now)this.cancel(tr('Друг не ответил.'));
     for(const [id,g] of this.grants)if(this.roomInfo()?.invite!==g.invite)this.grants.delete(id);else if(this.linksTo(g.person).some(l=>l.card.device===id && l.wire))g.until=now+150000;else if(g.until<now)this.grants.delete(id);
   }
-  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,fileChunks:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
+  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
   message(l,m){
     const c=l.card,f=this.contact(c.id);
     if(this.strict||this.paused||!this.links.has(l)||l.socket.destroyed||this.blocked(c.id))return;
@@ -579,7 +579,7 @@ class DirectService {
       l.largeFiles=m.largeFiles===1;
       l.filesCapable=files;
       l.captions=files && m.captions===1;
-      l.readReceipts=capable&&m.readReceipts===1;l.fileChunks=files&&m.fileChunks===1;
+      l.readReceipts=capable&&m.readReceipts===1;l.replyCapable=capable&&m.replies===1;l.fileChunks=files&&m.fileChunks===1;
       if(l.chatCapable!==capable){l.chatCapable=capable;this.update();}
       if(filesChanged && files)this.chats.changed(c.id);
       l.lastSeen=performance.now();this.chats.flush(c.id);return;

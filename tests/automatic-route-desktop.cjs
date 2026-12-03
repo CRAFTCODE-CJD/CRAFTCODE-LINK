@@ -81,6 +81,7 @@ async function open(account){
   await apps[0].evaluate(({desktopCapturer})=>{desktopCapturer.getSources=async()=>[{id:'screen:88:0',name:'Тестовый экран'}];});
   await a.click('#shareBtn');await a.click('#screenTabBtn');if(await a.isChecked('#withSystemAudio'))await a.uncheck('#withSystemAudio');
   await a.locator('#sourcesGrid .source-card').first().click();await a.click('#startShare');
+  await b.locator('.voice-tile[data-slot="0"] .tile-watch').click();
   if(upgrade){
     await wait(b,'chatStatus','зашифровано');await wait(b,'stageTitle','Тестовый экран');
     // If Chromium exposes host addresses, the remote client sees an unreachable test address.

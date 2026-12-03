@@ -76,6 +76,7 @@ async function launch(name){
   }
   const levels=()=>guest.waitForFunction(()=>{const v=window.qaLevel?.();return v&&v[0]>-45&&v[0]-v[1]>30?v:false;},null,{timeout:16000}).then(h=>h.jsonValue());
   await share('#screenTabBtn',true);
+  await guest.locator('.voice-tile[data-slot="0"] .tile-watch').click();
   assert.equal(await host.textContent('#broadcastStatus'),'Ваш показ · со звуком');
   const first=await levels();report('Receiver measures game tone over real RTP and rejects the injected display-loopback tone: '+JSON.stringify(first));
   await roomMix(host,0);

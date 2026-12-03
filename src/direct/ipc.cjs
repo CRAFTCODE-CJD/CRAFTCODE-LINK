@@ -140,6 +140,8 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     if(switching||paused&&!['state'].includes(op))throw Error(tr('Сначала войдите в профиль LINK.'));
     if(strict && (['take','join','call','request-room','host'].includes(op)||op==='settings'&&(raw.dht===true||raw.lan)))throw Error(tr('Строгий режим разрешает звонки через настроенный TURN в разделе Jabber.'));
     if(op==='state')return s.snapshot();
+    if(op==='transfer-status')return require('./transfer-status.cjs').transferStatus(s,raw);
+    if(op==='transfer-action')return require('./transfer-status.cjs').transferAction(s,raw);
     if(op==='media-relay-ice'){
       if(!['ice-failed','timeout','retry','remote'].includes(raw.reason)||!require('../media/peer-turn.cjs').available())return [];
       const token=roomToken(),owner=s.me?.id,initial=s.mediaRoute(raw.peerId);

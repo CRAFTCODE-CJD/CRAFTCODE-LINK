@@ -91,6 +91,9 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
       tr(' · транспорт ')+(sample.protocol || '—')+(sample.relayProtocol?tr(' · до TURN ')+sample.relayProtocol:'')+
       tr(' · оценка доступной отдачи ')+metric(sample.available>0?sample.available/1e6:null,2)+tr(' Мбит/с'));
     if(sample.adaptiveHeight)lines.push(tr('Предел видео при адаптации · ')+sample.adaptiveHeight+'p / '+sample.adaptiveFps+' FPS'+(Number.isFinite(sample.adaptiveRate)?' / '+metric(sample.adaptiveRate/1e6,2)+tr(' Мбит/с'):''));
+    if(Number.isFinite(sample.audioReserveBps)&&sample.audioReserveBps>0&&sample.audioReserveBps<=2464000)
+      lines.push(tr('Расчётный резерв полосы для звука')+' · '+Math.round(sample.audioReserveBps/1000)+tr(' кбит/с'));
+    if(sample.voicePressure===true)lines.push(tr('Приоритет голоса: получен сигнал ухудшения воспроизведения'));
     for(const a of sample.audio || []){
       const role=Number(a.mid)%3===0?tr('Голос'):tr('Звук экрана');
       lines.push(role+tr(' · слот ')+Math.floor(Number(a.mid)/3)+tr(' · маскирование потерь ')+metric(a.concealedPct)+tr('% · джиттер ')+metric(a.jitterMs)+tr(' мс · буфер ')+metric(a.bufferMs)+tr(' мс'));

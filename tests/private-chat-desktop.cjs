@@ -41,7 +41,7 @@ async function run(){
           return lane;
         };
       }
-      if(process.env.LINK_QA_DM_ATTACHMENTS==='1'){
+      if(process.env.LINK_QA_DM_ATTACHMENTS==='1'||process.env.LINK_QA_TRANSFER_CENTER==='1'){
         const {PersonalAttachments}=ownRequire('./src/direct/personal-attachments.cjs');
         const block=PersonalAttachments.prototype.block;
         PersonalAttachments.prototype.block=async function(...args){
@@ -232,6 +232,10 @@ async function run(){
       await require('./identity-verification-desktop.cjs')({a,b});
       assert.deepEqual(errors,[]);return;
     }
+    if(process.env.LINK_QA_DM_REPLIES==='1'){
+      await require('./chat-replies-desktop.cjs')({a,b});
+      assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_LAN_CHAT==='1'){
       await require('./lan-chat-desktop.cjs')({a,b});assert.deepEqual(errors,[]);return;
     }
@@ -243,6 +247,10 @@ async function run(){
     }
     if(process.env.LINK_QA_DM_ATTACHMENTS==='1'){
       await require('./private-attachment-desktop.cjs')({a,b});
+      assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_TRANSFER_CENTER==='1'){
+      await require('./transfer-center-desktop.cjs')({a,b});
       assert.deepEqual(errors,[]);return;
     }
     function observeChimes(page){return page.evaluate(()=>{

@@ -472,3 +472,29 @@ dialog #requestNotice {position:static;width:auto;margin:0 0 14px;box-shadow:non
 .coffee-support p {grid-column:1 / -1;margin:0}
 .coffee-support img {display:block;max-width:100%;height:auto;margin-top:8px;image-rendering:pixelated}
 .coffee-support details {min-width:0}
+
+/* Central transfers: no fixed heights or filename-dependent layout. */
+#groupRail #transferRail {color:var(--muted);background:transparent}
+#groupRail #transferRail:hover {background:var(--surface-hover);color:var(--text)}
+#transferCenter {width:min(740px,calc(100vw - 32px));background:var(--panel);border-color:var(--border);padding:clamp(16px,2vw,26px)}
+#transferCenter .modal-header {align-items:center;margin-bottom:8px}
+#transferCenter .transfer-intro,#transferCenter .transfer-footnote {color:var(--muted);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+#transferCenter .transfer-filters {display:flex;flex-wrap:wrap;gap:6px;margin-block:16px 10px}
+#transferCenter .transfer-filters button {min-height:32px;padding:7px 10px;font-size:12px;color:var(--text);border-color:var(--border)}
+#transferCenter .transfer-filters button[aria-pressed=true] {color:var(--accent);border-color:var(--accent);background:var(--soft)}
+#transferCenter .transfer-list {display:grid;align-content:start;gap:8px;max-height:min(50vh,460px);min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:3px 6px 3px 3px;margin:0 -3px}
+#transferCenter .transfer-row {display:grid;gap:7px;padding:12px;border:1px solid var(--border-soft);border-radius:11px;background:var(--surface)}
+#transferCenter .transfer-row-top {display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#transferCenter .transfer-main {min-width:0;flex:1 1 180px;display:grid;gap:4px}
+#transferCenter .transfer-name {font-size:14px;overflow-wrap:anywhere}
+#transferCenter .transfer-location,#transferCenter .transfer-detail {color:var(--muted);font-size:12px;overflow-wrap:anywhere;line-height:1.45;font-variant-numeric:tabular-nums}
+#transferCenter .transfer-state {max-width:100%;font-size:12px;color:var(--muted);font-weight:550;overflow-wrap:anywhere;border-radius:6px;background:var(--panel);padding:4px 8px}
+#transferCenter .transfer-row[data-category=active] .transfer-state,#transferCenter .transfer-row[data-category=complete] .transfer-state {color:var(--accent)}
+#transferCenter .transfer-meter {width:100%;height:8px;border:0;border-radius:4px;overflow:hidden;background:var(--panel);accent-color:var(--accent)}
+#transferCenter .transfer-meter::-webkit-progress-bar {background:var(--panel)}
+#transferCenter .transfer-meter::-webkit-progress-value {background:var(--accent);border-radius:4px}
+#transferCenter .transfer-actions {display:flex;flex-wrap:wrap;gap:6px}
+#transferCenter .transfer-actions button {color:var(--text);border-color:var(--border);min-height:32px;padding:7px 10px}
+#transferCenter .transfer-notice {border:1px solid var(--border);background:var(--surface);color:var(--text);margin:7px 0;padding:9px 10px;border-radius:8px;font-size:12px;line-height:1.5}
+#transferCenter .transfer-empty {padding:32px 10px;text-align:center;color:var(--muted)}
+#transferCenter .transfer-footnote {margin-top:12px}

@@ -1,5 +1,5 @@
 'use strict';
-// node tests/stream-network-desktop.cjs [sender-entry] [--game-scene] [--audio] [--ordered] [--startup-only] [--qhd60] [--frame-source] [--prefer-h264]
+// node tests/stream-network-desktop.cjs [sender-entry] [--game-scene] [--audio] [--voice] [--ordered] [--startup-only] [--qhd60] [--frame-source] [--prefer-h264]
 // LINK_QA_VIEWER_ENTRY selects a second product version for compatibility checks.
 
 const assert = require('node:assert/strict');
@@ -12,6 +12,7 @@ const { _electron } = require(require.resolve('playwright', { paths: [__dirname,
 const { localNat, useTestNetwork } = require('./nat-fixture.cjs');
 const { testRuntime } = require('./electron-runtime.cjs');
 const { clickPath } = require('./qa-navigation.cjs');
+const receivedVoice = require('./received-voice.cjs');
 
 const entry = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || path.join(__dirname, '../src/entry.cjs'));
 const viewerEntry = path.resolve(process.env.LINK_QA_VIEWER_ENTRY || entry);
@@ -19,6 +20,7 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'link-stream-network-'))
 const apps = [];
 const startupOnly = process.argv.includes('--startup-only');
 const withAudio = process.argv.includes('--audio');
+const withVoice = process.argv.includes('--voice');
 const ordered = process.argv.includes('--ordered');
 const gameScene = process.argv.includes('--game-scene');
 const qhd60 = process.argv.includes('--qhd60');
@@ -164,6 +166,13 @@ async function sample(outbound) {
   const params = sender?.getParameters();
   const source = stats.get(media.mediaSourceId);
   const audio = rows.find(r => r.type === 'inbound-rtp' && r.kind === 'audio' && r.mid === '2');
+  const voice = rows.find(r => r.type === 'inbound-rtp' && r.kind === 'audio' && r.mid === '0');
+  let voiceRms = 0;
+  if (window.qaMicMeter) {
+    const {analyser,buffer}=window.qaMicMeter;
+    analyser.getFloatTimeDomainData(buffer);
+    voiceRms=Math.sqrt(buffer.reduce((sum,n)=>sum+n*n,0)/buffer.length);
+  }
   let rms = 0;
   if (window.qaAudioAnalyser) {
     const samples = new Float32Array(window.qaAudioAnalyser.fftSize);
@@ -180,6 +189,8 @@ async function sample(outbound) {
       scale: params.encodings[0]?.scaleResolutionDownBy, preference: params.degradationPreference} : undefined,
     priority: params?.encodings[0]?.priority, qp: media.qpSum, qualityChanges: media.qualityLimitationResolutionChanges,
     audioBytes: audio?.bytesReceived, soundRms: rms, rawFps: source?.framesPerSecond, sourceFrames: source?.frames, sourceSize: source ? [source.width, source.height].join('x') : undefined, audioSamples: audio?.totalSamplesReceived,
+    voiceBytes: voice?.bytesReceived, voiceSamples: voice?.totalSamplesReceived, voiceConcealed: voice?.concealedSamples,
+    voiceSilentConcealed: voice?.silentConcealedSamples, voiceJitterMs: voice?.jitter*1000, voiceRms,
     detail: window.qaReadDetail?.(), t: media.timestamp, bytes: media.bytesSent ?? media.bytesReceived, frames: media.framesEncoded ?? media.framesDecoded,
     width: media.frameWidth, height: media.frameHeight, freezes: media.freezeCount, freezeSeconds: media.totalFreezesDuration,
     lost: media.packetsLost, received: media.packetsReceived, discarded: media.framesDropped, limitation: media.qualityLimitationReason,
@@ -209,6 +220,15 @@ async function run(nat) {
   await viewer.fill('#nameInput', 'Stream viewer');
   await viewer.click('#roomSubmitBtn');
   await host.waitForFunction(() => document.querySelector('#participantsCount').textContent === '2 / 8');
+  if (withVoice) {
+    if (await host.getAttribute('#micBtn','aria-pressed')==='true') await host.click('#micBtn');
+    await host.evaluate(receivedVoice.installTestVoice);
+    if (await host.getAttribute('#micBtn','aria-pressed')!=='true') await host.click('#micBtn');
+    await host.waitForFunction(()=>document.querySelector('#micBtn').getAttribute('aria-pressed')==='true');
+    await viewer.waitForFunction(()=>!!window.qaPC);
+    await viewer.evaluate(()=>{window.qaConnections=[window.qaPC];});
+    await receivedVoice(viewer,'0');
+  }
   await host.exposeBinding('qaConsumeSelection', () => app.evaluate(({BrowserWindow}) => new Promise((resolve, reject) =>
     globalThis.qaDisplayRequest({frame: BrowserWindow.getAllWindows()[0].webContents.mainFrame, videoRequested: true},
       source => source?.video?.name === 'QA timing chart' ? resolve(true) : reject(Error('Test source was not selected'))))));
@@ -231,6 +251,10 @@ async function run(nat) {
   await host.setChecked('#withSystemAudio', withAudio);
   await host.locator('#sourcesGrid .source-card').first().click();
   await host.click('#startShare');
+  const watch=viewer.locator('.voice-tile[data-slot="0"] .tile-watch');
+  await Promise.race([watch.waitFor({state:'visible',timeout:40000}),
+    viewer.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0,null,{timeout:40000})]);
+  if (await watch.isVisible()) await watch.click();
   await viewer.waitForFunction(() => document.querySelector('#remoteVideo').videoWidth > 0, null, {timeout: 40000});
   if (gameScene) await viewer.evaluate(format => {
     const strip = document.createElement('canvas');
@@ -294,6 +318,14 @@ async function run(nat) {
     });
     const smooth = smoothWindows.findIndex((good, i) => good && smoothWindows[i + 1] && smoothWindows[i + 2]);
     const encodedFrames = last.tx.frames - settled.tx.frames;
+    const voiceSamples=(last.rx.voiceSamples-first.rx.voiceSamples)||0;
+    const concealed=(last.rx.voiceConcealed-first.rx.voiceConcealed)-(last.rx.voiceSilentConcealed-first.rx.voiceSilentConcealed);
+    const voiceWindows=withVoice?observations.slice(1).map((o,i)=>({
+      duration:(o.rx.t-observations[i].rx.t)/1000,
+      received:o.rx.voiceBytes>observations[i].rx.voiceBytes&&o.rx.voiceSamples>observations[i].rx.voiceSamples
+    })):[];
+    let noProgress=0,longestVoiceGap=0;
+    for(const window of voiceWindows){noProgress=window.received?0:noProgress+window.duration;longestVoiceGap=Math.max(noProgress,longestVoiceGap);}
     const result = {name, shape,
       encodeMsPerFrameLast12s: encodedFrames > 0 && Number.isFinite(settled.tx.totalEncodeTime) && Number.isFinite(last.tx.totalEncodeTime)
         ? +(1000 * (last.tx.totalEncodeTime - settled.tx.totalEncodeTime) / encodedFrames).toFixed(2) : null,
@@ -306,6 +338,12 @@ async function run(nat) {
       firstFullHeightSeconds: restored ? +((restored.rx.t - first.rx.t) / 1000).toFixed(1) : null,
       audioSamples: (last.rx.audioSamples - first.rx.audioSamples) || 0, audioBytes: (last.rx.audioBytes - first.rx.audioBytes) || 0,
       audioRms: Math.max(...observations.map(o => o.rx.soundRms)), initialSender: first.tx,
+      voice: withVoice ? {bytes:(last.rx.voiceBytes-first.rx.voiceBytes)||0,samples:voiceSamples,
+        nonSilentConcealmentPct:voiceSamples>0&&Number.isFinite(concealed)?+(100*Math.max(0,concealed)/voiceSamples).toFixed(2):null,
+        meanJitterMs:+(observations.reduce((sum,o)=>sum+(o.rx.voiceJitterMs||0),0)/observations.length).toFixed(2),
+        advancingWindows:voiceWindows.filter(w=>w.received).length,totalWindows:voiceWindows.length,
+        maxObservedNoProgressSeconds:+longestVoiceGap.toFixed(2),
+        maxRms:Math.max(...observations.map(o=>o.rx.voiceRms))} : undefined,
       meanQPLast12s: Math.round((last.tx.qp - settled.tx.qp) / Math.max(1, last.tx.frames - settled.tx.frames)),
       resolutionTimeline: observations.filter((o,i) => i === 0 || observations[i-1].rx.height !== o.rx.height)
         .map(o => [Math.round((o.rx.t-first.rx.t)/1000),o.rx.width,o.rx.height]), duration: Math.round((last.rx.t - first.rx.t) / 1000), frames: last.rx.frames - first.rx.frames,
@@ -323,6 +361,7 @@ async function run(nat) {
     if (preferH264) assert.equal(last.tx.codec, 'video/H264', 'H.264 trial negotiated a different codec');
     assert(result.frames > 0 && result.forwarded > 0 && result.kbpsLast12s > 0 && result.decodedFpsLast12s > 0);
     if (withAudio) assert(result.audioSamples > 0 && result.audioBytes > 0 && result.audioRms > .001, 'No incoming non-silent screen audio');
+    if (withVoice) assert(result.voice.samples>0&&result.voice.bytes>0&&result.voice.maxRms>.005,'No incoming decoded non-silent voice');
     if (name === 'weak') {
       assert(result.droppedByFixture > 0, 'Weak network must drop some packets');
       if (ordered) assert.equal(result.reorderedByFixture, 0, 'FIFO reordered UDP packets');
@@ -331,7 +370,7 @@ async function run(nat) {
 
   }
   const version = file => require(path.join(path.dirname(file), '../package.json')).version;
-  console.log('PASS ' + JSON.stringify({senderVersion: version(entry), viewerVersion: version(viewerEntry), withAudio, ordered, gameScene, frameSource, format, preferH264}));
+  console.log('PASS ' + JSON.stringify({senderVersion: version(entry), viewerVersion: version(viewerEntry), withAudio, withVoice, ordered, gameScene, frameSource, format, preferH264}));
 }
 
 (async () => {

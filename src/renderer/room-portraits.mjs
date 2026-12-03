@@ -118,13 +118,15 @@ export function roomPortraits({grid,speakers,state,direct,mixer,mix,soundMenu,wa
     for(const [id,item] of tiles){
       const share=shares.find(p=>p.id===id),active=!!share && id===selected;
       item.tile.classList.toggle('selected-screen',active);
-      item.screen.hidden=!share || shares.length<2;
+      const needsView=share&&share.id!==state.session?.selfId&&(state.media?.visualNeedsSelection(share.slot)??true);
+      item.screen.hidden=!!state.controlLost || !share || active || (!needsView&&shares.length<2);
       if(share){
         const label=tr('Смотреть трансляцию ')+share.name;
         item.screen.setAttribute('aria-label',label);item.screen.title=label;
         item.screen.setAttribute('aria-pressed',String(active));
+        item.screen.textContent=tr('Смотреть');
       }
-      if((!share || share.shareTitle!==item.source || state.controlLost) && item.thumbnail){
+      if((!active || !share || share.shareTitle!==item.source || state.controlLost) && item.thumbnail){
         item.thumbnail.remove();item.thumbnail=null;
       }
       item.source=share?.shareTitle;

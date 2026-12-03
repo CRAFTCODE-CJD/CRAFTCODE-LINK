@@ -17,7 +17,7 @@ const rate=t=>t?.started?Math.round(t.done*1000/Math.max(1,performance.now()-t.s
 
 class GroupFiles{
   constructor(groups,io){
-    this.groups=groups;this.io=io;this.tasks=new Map();this.saved=new Map();this.generation=0;this.changedGroups=new Map();this.work=new Set();this.previews=0;
+    this.groups=groups;this.io=io;this.tasks=new Map();this.saved=new Map();this.recent=new Map();this.generation=0;this.changedGroups=new Map();this.work=new Set();this.previews=0;
     this.reader=new GroupBlockReader();
     this.blobs=new GroupBlobs(io.directory,()=>groups.s.profile.device,(id,bucket,file)=>{
       const r=groups.records.get(id);
@@ -75,8 +75,9 @@ class GroupFiles{
   }
   add(t){
     if(this.tasks.size>=16||this.tasks.has(t.meta.id))throw invalid();
-    t.done=0;t.generation=this.generation;t.controller=new AbortController();this.tasks.set(t.meta.id,t);
-    t.timer=setTimeout(()=>{this.cancelTask(t).catch(()=>{});},10*60000);t.timer.unref();
+    const r=this.groups.records.get(t.group);
+    t.done=0;t.time=Date.now();t.generation=this.generation;t.scopeEpoch=r?.epoch;t.scopeOwner=r?.owner;t.scopeDevice=r?.device;t.controller=new AbortController();this.tasks.set(t.meta.id,t);
+    t.timer=setTimeout(()=>{this.cancelTask(t,'failed').catch(()=>{});},10*60000);t.timer.unref();
     this.changed(t.group,t.channel);return t;
   }
   changed(group,channel){
@@ -88,12 +89,58 @@ class GroupFiles{
       for(const [id,channels] of updates)for(const channel of channels)this.groups.filesChanged(id,channel);
     },180);this.notifyTimer.unref();}
   }
-  async cancelTask(t){
+  async cancelTask(t,status='cancelled'){
     if(!t)return;
+    if(!t.cancelled&&t.generation===this.generation){
+      const key=[t.group,t.channel,t.meta.id].join('/');
+      this.recent.delete(key);
+      if(this.recent.size>=100)this.recent.delete(this.recent.keys().next().value);
+      this.recent.set(key,{group:t.group,channel:t.channel,meta:metadata(t.meta),author:t.author,done:t.done,ownerUpload:t.ownerUpload,scopeEpoch:t.scopeEpoch,scopeOwner:t.scopeOwner,scopeDevice:t.scopeDevice,
+        direction:t.status==='downloading'||t.ownerUpload&&t.author!==this.groups.s.me?.id?'in':'out',status,time:t.time});
+    }
     t.cancelled=true;t.controller.abort(lost());clearTimeout(t.timer);if(!t.running&&this.tasks.get(t.meta.id)===t)this.tasks.delete(t.meta.id);
     await t.shelf?.close();this.changed(t.group,t.channel);
   }
+  transferContext(t){
+    const r=this.groups.records.get(t.group),me=this.groups.s.me?.id;
+    if(!r||!me||r.move||!this.groups.active||r.epoch!==t.scopeEpoch||r.owner!==t.scopeOwner||r.device!==t.scopeDevice)return null;
+    const local=this.groups.mine(r),view=local?r.group:r.view;
+    if(!view||view.transferring||!local&&!this.groups.friend(r.owner))return null;
+    const channel=view.channels.find(c=>c.id===t.channel&&c.type==='text');
+    if(!channel||local&&!this.groups.access(t.group,t.channel,me,'text'))return null;
+    if(t.ownerUpload&&t.author!==me&&(!local||!this.groups.access(t.group,t.channel,t.author,'text')))return null;
+    return {location:(r.name||view.name||'')+' · '+channel.name,local,online:local||!!this.groups.link(r.owner,r.device)};
+  }
+  transferSnapshot(){
+    if(this.groups.s.paused||this.groups.s.strict)return [];
+    const rows=[],active=new Set();
+    const append=(t,status,actions,bytesPerSecond=0)=>{
+      const context=this.transferContext(t);if(!context)return;
+      rows.push({scope:'group',group:t.group,channel:t.channel,id:t.meta.id,name:t.meta.name,location:context.location,size:t.meta.size,
+        done:t.done,rate:bytesPerSecond,status,direction:t.direction||(t.status==='downloading'||t.ownerUpload&&t.author!==this.groups.s.me.id?'in':'out'),actions,time:t.time});
+    };
+    for(const t of this.tasks.values()){
+      if(t.cancelled)continue;
+      const key=[t.group,t.channel,t.meta.id].join('/');active.add(key);
+      try{this.validTask(t);}catch{continue;}
+      const actions=['cancel'];
+      if(t.ownerUpload&&t.status==='offered'&&t.author!==this.groups.s.me.id)actions.unshift('accept');
+      const currentRate=Number.isFinite(t.lastProgress)&&performance.now()-t.lastProgress<4000?rate(t):0;
+      append(t,t.status==='downloading'?'receiving':t.status==='uploading'?(t.ownerUpload&&t.author!==this.groups.s.me.id?'receiving':'sending'):t.status,actions,currentRate);
+    }
+    for(const [key,t] of this.recent){
+      if(active.has(key))continue;
+      const context=this.transferContext(t);if(!context){this.recent.delete(key);continue;}
+      const saved=t.status==='saved'&&this.saved.has(key);
+      // Reveal still revalidates the file's metadata and membership in the existing command.
+      if(t.status==='saved'&&!saved){this.recent.delete(key);continue;}
+      const visible=saved && (!context.local||entries(this.groups.authority(t.group)).some(row=>row.channel===t.channel&&row.file.id===t.meta.id));
+      append(t,t.status,visible&&context.online?['reveal']:[]);
+    }
+    return rows;
+  }
   permissionsChanged(group){
+    for(const [key,row] of this.recent)if(row.group===group&&!this.transferContext(row))this.recent.delete(key);
     for(const task of this.tasks.values()){
       if(task.group!==group||task.cancelled)continue;
       try{
@@ -144,7 +191,7 @@ class GroupFiles{
       t=this.add({group,channel,author:me,meta:m,caption,ownerUpload:!!own,shelf,link,status:own?'uploading':'offered'});
       if(own)await this.track(this.storeUpload(t));
       else await this.wire.request(link,'offer',{group,channel,meta:m,...(caption?{caption}:{})});
-    }catch(error){await this.cancelTask(t);await shelf.close();throw error;}
+    }catch(error){await this.cancelTask(t,'failed');await shelf.close();throw error;}
   }
   async storeUpload(t){
     const {group,channel,author,meta:m}=t;let w,committed=false;
@@ -155,7 +202,7 @@ class GroupFiles{
       const read=pos=>t.shelf?t.shelf.readBytes(m.id,pos,BLOCK):this.remoteBlock(t,'source',pos);
       for await(const {pos,bytes} of this.reader.blocks(m.size,false,t.link,t.controller.signal,read)){
         this.validTask(t);this.auth(group,channel,author);
-        await this.blobs.write(w,pos,bytes);t.done=w.pos;this.changed(group,channel);
+        await this.blobs.write(w,pos,bytes);t.done=w.pos;t.lastProgress=performance.now();this.changed(group,channel);
       }
       this.validTask(t);this.auth(group,channel,author);await this.blobs.finish(w);
       this.validTask(t);this.auth(group,channel,author);
@@ -165,7 +212,7 @@ class GroupFiles{
       if(w && !committed)await this.blobs.abort(w);
       if(t.link)this.wire.request(t.link,'released',{group,channel,file:m.id}).catch(()=>{});
       t.running=false;
-      await this.cancelTask(t);
+      await this.cancelTask(t,committed?'published':'failed');
     }
   }
   async download(group,channel,file){
@@ -173,7 +220,7 @@ class GroupFiles{
     const r=(await this.list(group,channel)).find(m=>m.id===file&&m.canDownload);
     if(!r)throw invalid();
     const link=local?null:this.ownerLink(group),shelf=new ShelfStorage(this.io.downloads(),this.io.journal?.());
-    const t=this.add({group,channel,author:me,meta:metadata(r),link,shelf,status:'downloading',running:true,started:performance.now()});
+    const t=this.add({group,channel,author:me,meta:metadata(r),link,shelf,status:'downloading',running:true,started:performance.now()});let completed=false;
     try{
       const id=await shelf.begin(r,'Group-'+group);
       const check=()=>{
@@ -185,13 +232,13 @@ class GroupFiles{
         check();return r.size?this.blobs.read(group,r,pos):Buffer.alloc(0);
       };
       for await(const {pos,bytes} of this.reader.blocks(r.size,true,link,t.controller.signal,read)){
-        check();const wrote=await shelf.putBytes(id,pos,bytes,check);t.done=wrote.pos;this.changed(group,channel);
+        check();const wrote=await shelf.putBytes(id,pos,bytes,check);t.done=wrote.pos;t.lastProgress=performance.now();this.changed(group,channel);
         if(wrote.done){
           if(this.saved.size>=256)this.saved.delete(this.saved.keys().next().value);
-          this.saved.set([group,channel,file].join('/'),wrote.path);break;
+          this.saved.set([group,channel,file].join('/'),wrote.path);completed=true;break;
         }
       }
-    }finally{t.running=false;await this.cancelTask(t);}
+    }finally{t.running=false;await this.cancelTask(t,completed?'saved':'failed');}
   }
   async remote(l,op,a){
     if(op.startsWith('move-'))return this.handoff.receive(l,op,a);
@@ -199,9 +246,9 @@ class GroupFiles{
     if(!uuid(group)||!uuid(channel)||!['list','offer'].includes(op)&&!uuid(file))throw invalid();
     if(op==='source'||op==='released'){
       const t=this.sourceTask(l,a);
-      if(op==='released'){await this.cancelTask(t);return true;}
+      if(op==='released'){await this.cancelTask(t,t.status==='uploading'&&t.done===t.meta.size?'sent':'cancelled');return true;}
       t.status='uploading';t.started??=performance.now();const data=await t.shelf.readBytes(file,pos,BLOCK);
-      this.validTask(t);t.done=Math.max(t.done,pos+data.length);this.changed(group,channel);return data.toString('base64');
+      this.validTask(t);t.done=Math.max(t.done,pos+data.length);t.lastProgress=performance.now();this.changed(group,channel);return data.toString('base64');
     }
     const g=this.auth(group,channel,person);
     if(op==='list')return this.listed(g,channel,person);
@@ -275,14 +322,21 @@ class GroupFiles{
       if(own){this.auth(group,channel,me);await this.groups.removeFile(group,channel,me,file);}
       else await this.wire.request(this.ownerLink(group),'withdraw',{group,channel,file});
     }else if(op==='reveal'){
-      const dest=this.saved.get([group,channel,file].join('/'));
-      if(!dest||!(await this.list(group,channel)).some(r=>r.id===file)||!(await fs.stat(dest)).isFile())throw invalid();this.io.reveal(dest);
+      const key=[group,channel,file].join('/'),dest=this.saved.get(key),generation=this.generation,device=this.groups.s.me.device,initial=this.groups.records.get(group);
+      const scope=initial&&{epoch:initial.epoch,owner:initial.owner,device:initial.device};
+      if(!dest||!(await this.list(group,channel)).some(r=>r.id===file)||!(await fs.stat(dest)).isFile())throw invalid();
+      if(generation!==this.generation||me!==this.groups.s.me?.id||device!==this.groups.s.me?.device||this.groups.s.paused||this.groups.s.strict||this.saved.get(key)!==dest||!this.groups.active)throw invalid();
+      const record=this.groups.records.get(group);
+      if(!scope||!record||record.epoch!==scope.epoch||record.owner!==scope.owner||record.device!==scope.device)throw invalid();
+      if(own)this.readable(group,channel,me,file);
+      else if(!record?.view||record.move||record.view.transferring||!record.view.channels.some(c=>c.id===channel&&c.type==='text')||!this.groups.link(record.owner,record.device))throw invalid();
+      this.io.reveal(dest);
     }else throw invalid();
     return true;
   }
   receive(link,m){return this.track(this.wire.receive(link,m));}
   disconnected(link){
-    for(const t of this.tasks.values())if(t.link===link)this.cancelTask(t).catch(()=>{});
+    for(const t of this.tasks.values())if(t.link===link)this.cancelTask(t,'failed').catch(()=>{});
     this.wire.disconnected(link);
   }
   reconcile(id,g){
@@ -302,7 +356,7 @@ class GroupFiles{
     this.generation++;this.wire.close();await this.handoff.close();
     await Promise.allSettled([...this.tasks.values()].map(t=>this.cancelTask(t)));
     await Promise.allSettled([...this.work]);
-    clearTimeout(this.notifyTimer);this.notifyTimer=null;this.changedGroups.clear();this.saved.clear();
+    clearTimeout(this.notifyTimer);this.notifyTimer=null;this.changedGroups.clear();this.saved.clear();this.recent.clear();
   }
 }
 module.exports={GroupFiles,unpack};

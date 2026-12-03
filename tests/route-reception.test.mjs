@@ -132,3 +132,13 @@ test('room diagnostics distinguish the forwarded source profile, encoder target 
   assert.match(report,/Источник 1280×720 · 30.0 FPS · настройки до адаптации 30 FPS \/ 4.0/);
   assert.match(report,/Целевой битрейт кодировщика · 0.62/);
 });
+
+test('room diagnostics report a bounded estimated audio budget and a strict voice-pressure flag',()=>{
+  const sample={video:[],inbound:[],audioReserveBps:560000,voicePressure:true};
+  const state={environment:{},session:{role:'host',selfId:'host'},peers:[{id:'host',slot:0},{id:'viewer',slot:1}],
+    stats:new Map([['viewer',sample]])};
+  assert.match(roomReport(state),/Расчётный резерв полосы для звука · 560 кбит\/с/);
+  assert.match(roomReport(state),/Приоритет голоса: получен сигнал ухудшения воспроизведения/);
+  sample.audioReserveBps=Infinity;sample.voicePressure='true';
+  assert.doesNotMatch(roomReport(state),/Расчётный резерв полосы|Приоритет голоса/);
+});

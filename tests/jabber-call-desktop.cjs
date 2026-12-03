@@ -58,6 +58,7 @@ async function chat(p,s){await p.fill('#chatInput',s);await p.click('#sendChatBt
  await b.click('#shareBtn');await b.click('#screenTabBtn');
  if(await b.locator('#withSystemAudio').isChecked())await b.uncheck('#withSystemAudio');
  await b.locator('#sourcesGrid .source-card').first().click();await b.click('#startShare');
+ await a.locator('.tile-watch:visible').click();
  await wait(a,'stageTitle','Тестовый экран');assert(await a.locator('#mediaNotice').isVisible());
  await a.screenshot({path:path.join(output,'jabber-media-pending.png')});
  await capture(a,'media-pending');assert(packets.length>=3 && packets.every(s=>!s.includes('private')));

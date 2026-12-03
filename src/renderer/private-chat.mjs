@@ -27,7 +27,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   let historyView={}, hasMore=false, hasLater=false, searchHit=null, pendingJump=null;
   function resetHistory(view={}){historyView=view;searchHit=pendingJump=null;}
   let clearingFiles=null;
-  const drafts=new Map();
+  const drafts=new Map(),replyDrafts=new Map();
   const attachments=chatAttachments({scope:fileScope,refresh:()=>load(),onError});
   const request=(op, fields={})=>api.direct({op,profileId:owner,...fields});
   const friend=()=>contacts.find(c=>c.id===selected);
@@ -38,8 +38,47 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   }});
   $('dmSecurity').onclick=()=>{$('dmActions').open=false;security.open();};
   const input=$('dmInput'), log=$('dmLog'), scroll=$('dmScroll');
+  const replyDraft=label('div','dm-reply-draft','');replyDraft.id='dmReplyDraft';replyDraft.hidden=true;
+  const draftQuote=makeQuote(),cancelReply=label('button','dm-reply-cancel','×');cancelReply.type='button';
+  cancelReply.setAttribute('aria-label',tr('Отменить ответ'));cancelReply.title=tr('Отменить ответ');
+  replyDraft.append(draftQuote,cancelReply);$('dmForm').before(replyDraft);
+  function makeQuote(){
+    const button=label('button','dm-reply-quote','');button.type='button';
+    button.append(label('strong','dm-reply-author',''),label('span','dm-reply-excerpt',''));
+    return button;
+  }
+  function paintQuote(button,quote,scope,draft=false){
+    const who=quote.direction==='out'?tr('Вы'):scope.name;
+    const text=quote.clip==='voice'?tr('Голосовое сообщение'):quote.clip==='circle'?tr('Видеосообщение'):quote.text;
+    button.children[0].textContent=draft?tr('Ответ текстом')+' · '+who:who;
+    button.children[0].dir=button.children[1].dir='auto';button.children[1].textContent=text;
+    button.title=tr('Открыть исходное сообщение');button.setAttribute('aria-label',button.title+' · '+who+' · '+text);
+    button.onclick=()=>jumpToMessage(quote.id,scope).catch(onError);
+  }
+  function paintReplyDraft(){
+    const quote=replyDrafts.get(selected),scope=searchScope();
+    replyDraft.hidden=!quote||!scope;
+    if(replyDraft.hidden){draftQuote.children[0].textContent=draftQuote.children[1].textContent='';draftQuote.onclick=null;draftQuote.removeAttribute('aria-label');}
+    else paintQuote(draftQuote,quote,scope,true);
+  }
+  function discardReply(id=selected,focus=false){
+    if(replyDrafts.delete(id)&&id===selected){chat.invalidateDraft();if(visible)showInfo();if(focus)input.focus({preventScroll:true});}
+  }
+  cancelReply.onclick=()=>discardReply(selected,true);
+  input.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&!event.isComposing&&replyDrafts.has(selected)){event.preventDefault();event.stopPropagation();discardReply();}
+  });
+  function chooseReply(id,scope){
+    const active=searchScope();
+    if(!sameScope(active,scope)||input.disabled)return;
+    const target=latest.find(m=>m.id===id);
+    if(!target)return;
+    composer?.clearFor('dm');$('dmAttach').open=false;
+    replyDrafts.set(selected,{id,direction:target.direction,text:Array.from(target.text.replace(/\s+/gu,' ').trim()).slice(0,160).join(''),clip:target.attachment?.clip});
+    chat.invalidateDraft();showInfo();input.focus({preventScroll:true});
+  }
   const validateAttachment=bindAttachmentDraft({area:$('dmConversation'),input,onError,
-    scope:()=>visible && (friend()?.chat?.canQueueFiles||friend()?.chat?.files) && !$('strictProxy').checked ?
+    scope:()=>visible && !replyDrafts.has(selected) && (friend()?.chat?.canQueueFiles||friend()?.chat?.files) && !$('strictProxy').checked ?
       {type:'dm',id:selected,profile:owner,key:owner+'/'+selected}:null,
     async publish(target,file,caption){
       const sent=await api.offerSelectedFile(target,file,caption);
@@ -47,14 +86,22 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       return sent;
     }});
   const chat=createChatView({log,input,scroll,form:$('dmForm'),send:$('dmSend'),
-    maxLength:4000,maxMessages:128,dayDividers:true,onError,decorate:attachments.decorate,
-    rowVersion:m=>m.attachment?.state||'',
+    maxLength:4000,maxMessages:128,dayDividers:true,onError,
+    messageActions(card,add){const scope=searchScope();if(scope&&!input.disabled&&latest.some(m=>m.id===card.dataset.id))add(tr('Ответить'),()=>chooseReply(card.dataset.id,scope));},
+    decorate(card,m){
+      attachments.decorate(card,m);
+      const scope=searchScope();if(m.replyTo&&scope){
+        const quote=makeQuote();paintQuote(quote,m.replyTo,scope);card.classList.add('has-reply');card.prepend(quote);
+      }
+    },
+    rowVersion:m=>JSON.stringify([m.attachment?.state,m.replyTo]),
     updateRow:attachments.updateRow,
     async onSend(text,clientId) {
-      const id=selected, person=owner;
+      const id=selected, person=owner,device=ownerDevice,target=replyDrafts.get(id);
       if(!friend() || !visible)return false;
-      await request('chat-send',{id,text,clientId});
-      if(id===selected && owner===person){resetHistory();await load();}
+      await request('chat-send',{id,text,clientId,...(target?{profileDevice:device,replyTo:target.id}:{})});
+      if(owner===person&&device===ownerDevice&&replyDrafts.get(id)===target)replyDrafts.delete(id);
+      if(id===selected && owner===person&&device===ownerDevice){resetHistory();await load();}
       return true;
     }});
   const emoji=$('dmEmoji');
@@ -99,13 +146,14 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       data.friends.some(c=>c.id===selected&&c.state==='friend')&&!data.blocked?.some(c=>c.id===selected)?
       {profileId:owner,device:ownerDevice,id:selected,name:contact.name}:null;
   }
+  const sameScope=(left,right)=>!!left&&!!right&&left.profileId===right.profileId&&left.device===right.device&&left.id===right.id;
+  async function jumpToMessage(id,scope){
+    if(!sameScope(searchScope(),scope))return;
+    resetHistory({around:id});searchHit=pendingJump=id;loading=true;showInfo();await load();
+  }
   const search=conversationSearch({conversation,before:$('dmCall'),api,
     scope:searchScope,
-    async jump(id,scope){
-      const active=searchScope();
-      if(!active||scope.profileId!==active.profileId||scope.device!==active.device||scope.id!==active.id)return;
-      resetHistory({around:id});searchHit=pendingJump=id;loading=true;showInfo();await load();
-    }});
+    jump:jumpToMessage});
   function profileLayout(){
     const focused=document.activeElement;
     const hadProfileFocus=profile.contains(focused);
@@ -161,6 +209,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     validateAttachment();
     security.sync();
     search.sync();
+    paintReplyDraft();
     const c=friend();
     $('dmConversation').hidden=!c; $('dmIdle').hidden=!!c;
     $('messagesPage').classList.toggle('has-dialog',!!c);
@@ -194,10 +243,11 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     $('dmCall').disabled=!online || !!data.outgoing || !!data.incoming || !!state.starting ||
       $('strictProxy').checked || !!(state.session && (state.session.internet || state.session.groupVoice || state.session.role!=='host'));
     const strict=$('strictProxy').checked;
-    const canAttach=!strict && !loading && !loadError && (c.chat?.canQueueFiles===true||c.chat?.files===true);
+    const replying=replyDrafts.has(selected);
+    const canAttach=!replying && !strict && !loading && !loadError && (c.chat?.canQueueFiles===true||c.chat?.files===true);
     dmRecord(canAttach);
     $('dmFileHint').hidden=canAttach;
-    $('dmFileHint').textContent=canAttach?'':tr('Подключите устройство друга с поддержкой вложений.');
+    $('dmFileHint').textContent=canAttach?'':tr(replying?'Сначала отправьте или отмените текстовый ответ.':'Подключите устройство друга с поддержкой вложений.');
     const note=clearingFiles?.owner===owner?'Удаляем скачанные файлы…':loadError?'Не удалось открыть историю.':loading?'Загрузка переписки…':strict?'Личные сообщения LINK недоступны в строгом режиме.':!online?
       'Сообщения будут доставлены, когда друг появится в сети.':!c.chat?.supported?
       'Для доставки личных сообщений другу нужна версия LINK с чатами.':'';
@@ -226,7 +276,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       hasMore=history.hasMore===true;
       hasLater=history.hasLater===true;
       chat.replace(latest.map(m=>({id:m.id,text:m.attachment?.clip==='voice'?tr('Голосовое сообщение'):m.attachment?.clip==='circle'?tr('Видеосообщение'):m.text,attachment:m.attachment,time:m.time,own:m.direction==='out',
-        status:m.direction==='out'?m.status:null})));
+        status:m.direction==='out'?m.status:null,replyTo:m.replyTo})));
       attachments.reconcile();loadError=false; loading=false; showInfo();
       if(position==='end')scroll.scrollTop=scroll.scrollHeight;
       if(position==='start')scroll.scrollTop=0;
@@ -309,14 +359,15 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     if(ownerChanged){
       backgroundChat=null;
       owner=nextOwner;ownerDevice=nextDevice; selected=null; latest=[]; resetHistory(); hasMore=hasLater=false; sequence++; readThrough=readRequest=null; loadError=loading=false;
-      drafts.clear(); chat.reset(); $('dmSearch').value=''; listKey='';
+      drafts.clear();replyDrafts.clear();paintReplyDraft();chat.reset(); $('dmSearch').value=''; listKey='';
       $('dmStorage').open=$('dmActions').open=emoji.open=false;
       $('dmList').replaceChildren(); $('dmTitle').textContent='';paintAvatar($('dmAvatar'),'',null);
     }
     contacts=fresh;
-    if(drafts.size){
+    if(drafts.size||replyDrafts.size){
       const friends=new Set(contacts.map(c=>c.id));
       for(const id of drafts.keys())if(!friends.has(id))drafts.delete(id);
+      for(const id of replyDrafts.keys())if(!friends.has(id))replyDrafts.delete(id);
     }
     if(selected && !friend()){
       const returnToList=visible&&conversation.contains(document.activeElement);
@@ -325,7 +376,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     }
     const unread=contacts.reduce((n,c)=>n+(c.chat?.unread||0),0);
     $('dmBadge').hidden=!unread; $('dmBadge').textContent=unread>99?'99+':String(unread);
-    if(!visible){validateAttachment();return;}
+    if(!visible){validateAttachment();paintReplyDraft();return;}
     const bytes=data.chatStorage?.bytes||0;
     const clearing=!!owner && clearingFiles?.owner===owner;
     $('dmStorage').setAttribute('aria-busy',String(clearing));
@@ -352,7 +403,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     try{result=await request(all?'chat-clear-all':'chat-clear',{...(!all && {id}),deleteDownloads:checkbox.checked});}
     finally{if(clearingFiles===operation){clearingFiles=null;sync(visible);}}
     if(owner!==person)return;
-    if(all)drafts.clear();else drafts.delete(id);
+    if(all){drafts.clear();replyDrafts.clear();}else{drafts.delete(id);replyDrafts.delete(id);}
     if(all || selected===id){sequence++; chat.reset(); latest=[]; resetHistory(); hasMore=hasLater=false; readThrough=null;}
     await direct.sync(); if(visible && selected)await load();
     if(result?.failed)onError(tr('Часть загрузок удалить не удалось. Закройте открытые файлы и повторите очистку.'));
@@ -389,9 +440,10 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const data=direct.raw();
     const open=visible && selected===id;
     if(cleared&&profile===owner){
-      if(id===null)drafts.clear();else drafts.delete(id);
+      if(id===null){drafts.clear();replyDrafts.clear();}else{drafts.delete(id);replyDrafts.delete(id);}
       if(id===null||selected===id){
         search.close();attachments.close();chat.reset();sequence++;latest=[];resetHistory();hasMore=hasLater=false;readThrough=readRequest=null;
+        paintReplyDraft();
       }
     }
     if(incoming && profile===owner && open)backgroundChat=background?id:null;

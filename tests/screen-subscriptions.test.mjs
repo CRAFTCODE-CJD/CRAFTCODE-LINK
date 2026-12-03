@@ -21,8 +21,9 @@ test('screen capability is opt-in and legacy endpoint still receives all ordinar
   assert.equal(legacy.subscriptions.receiveNegotiation(legacy.first,{type:'answer',screenSubscription:1,screenView:null}),false);
   assert.equal(legacy.subscriptions.permits(legacy.first,0,'screen'),true);
   const {subscriptions:s,first,second}=fixture();
-  assert.deepEqual(s.negotiation(first,'offer'),{screenSubscription:1,screenDemand:true}); // second unknown/legacy
-  assert.equal(s.receiveNegotiation(first,{type:'answer',screenSubscription:1,screenView:null}),true);
+  assert.deepEqual(s.negotiation(first,'offer'),{screenSubscription:2,screenDemand:true}); // second unknown/legacy
+  assert.equal(s.receiveNegotiation(first,{type:'answer',screenSubscription:1,screenView:null}),false);
+  assert.equal(s.receiveNegotiation(first,{type:'answer',screenSubscription:2,screenView:null}),true);
   assert.equal(s.permits(first,0,'screen'),false);
   assert.equal(s.permits(second,0,'screen'),true);
   assert.equal(s.permits(first,0,'voice'),true);
@@ -30,8 +31,8 @@ test('screen capability is opt-in and legacy endpoint still receives all ordinar
 
 test('a compatible viewer chooses exactly one current sharing peer; device identities survive slot reuse safely',()=>{
   const {subscriptions:s,media,first,second,denied}=fixture();
-  s.receiveNegotiation(first,{type:'answer',screenSubscription:1,screenView:view('host')});
-  s.receiveNegotiation(second,{type:'answer',screenSubscription:1,screenView:null});
+  s.receiveNegotiation(first,{type:'answer',screenSubscription:2,screenView:view('host')});
+  s.receiveNegotiation(second,{type:'answer',screenSubscription:2,screenView:null});
   assert.equal(s.permits(first,0,'screen'),true);assert.equal(s.permits(first,0,'system'),true);
   assert.equal(s.permits(first,2,'screen'),false);assert.equal(s.permits(second,0,'screen'),false);
   for(const choice of [view('first'),{peerId:'other',slot:2},{peerId:'second',slot:1},{...view('second'),extra:1}])
@@ -45,9 +46,9 @@ test('a compatible viewer chooses exactly one current sharing peer; device ident
 
 test('host aggregates local and compatible remote demand without withholding media from a legacy viewer',()=>{
   const {subscriptions:s,media,first,second}=fixture();
-  s.receiveNegotiation(first,{type:'answer',screenSubscription:1,screenView:null});
+  s.receiveNegotiation(first,{type:'answer',screenSubscription:2,screenView:null});
   assert.equal(s.sourceWanted(first),true); // second has not supplied capability
-  s.receiveNegotiation(second,{type:'answer',screenSubscription:1,screenView:null});
+  s.receiveNegotiation(second,{type:'answer',screenSubscription:2,screenView:null});
   assert.equal(s.sourceWanted(first),false);
   assert.equal(s.selected('first'),true);assert.equal(s.sourceWanted(first),true);
   s.receiveControl(second,{kind:'screen-view-v1',view:view('first')});
@@ -62,7 +63,7 @@ test('guest trusts demand only from the negotiated host, not arbitrary participa
   const {subscriptions:s,first,second,cameras}=fixture(false);
   assert.equal(s.receiveControl(first,{kind:'screen-demand-v1',wanted:false}),false);
   assert.equal(s.permits(first,1,'screen'),true); // unknown host supports legacy
-  assert.equal(s.receiveNegotiation(first,{type:'offer',screenSubscription:1,screenDemand:false}),true);
+  assert.equal(s.receiveNegotiation(first,{type:'offer',screenSubscription:2,screenDemand:false}),true);
   assert.equal(s.permits(first,1,'screen'),false);assert.equal(s.permits(first,1,'system'),false);
   assert.equal(s.permits(first,1,'voice'),true);
   assert.equal(s.receiveControl(second,{kind:'screen-demand-v1',wanted:true}),false);
@@ -70,9 +71,9 @@ test('guest trusts demand only from the negotiated host, not arbitrary participa
   assert.equal(s.receiveControl(first,{kind:'screen-demand-v1',wanted:true}),true);
   assert.equal(s.permits(first,1,'screen'),true);
   assert.equal(s.receiveControl(first,{kind:'screen-demand-v1',wanted:false}),true);
-  assert.equal(s.receiveNegotiation(first,{type:'offer',screenSubscription:1,screenDemand:true}),false);
+  assert.equal(s.receiveNegotiation(first,{type:'offer',screenSubscription:2,screenDemand:true}),false);
   assert.equal(s.permits(first,1,'screen'),false);
-  cameras.add(1);assert.equal(s.permits(first,1,'screen'),true);assert.equal(s.permits(first,1,'system'),false);
+  cameras.add(1);assert.equal(s.permits(first,1,'screen'),false);assert.equal(s.permits(first,1,'camera'),true);assert.equal(s.permits(first,1,'system'),false);
   cameras.delete(1);s.receiveControl(first,{kind:'screen-demand-v1',wanted:true});s.channelClosed(first);
   assert.equal(s.permits(first,1,'screen'),false);
 });
@@ -111,4 +112,47 @@ test('unsubscribed sender encoding is inactive even when native track detach has
   await room.applyEncodingNow(ep);
   assert.equal(senders[0].params.encodings[0].active,true);
   assert.equal(senders[1].params.encodings[0].active,false);assert.equal(senders[2].params.encodings[0].active,false);
+});
+
+test('isolated camera lanes never reinterpret the previous screen receiver as a camera; legacy source requires a view',t=>{
+  const room=new RoomMedia({session:{role:'host',selfId:'host',hostId:'host'},sendSignal:()=>{},screenSubscriptions:true});
+  t.after(()=>room.close());room.peers=roster.slice();
+  const first={id:'first',remoteSlot:1,screenSubscriptions:true,cameraLanes:true,baseSlots:8,pc:{signalingState:'stable',close(){}}};
+  const second={id:'second',remoteSlot:2,screenSubscriptions:true,cameraLanes:true,baseSlots:8,pc:{signalingState:'stable',close(){}}};
+  room.endpoints.set(first.id,first);room.endpoints.set(second.id,second);
+  const oldScreen={kind:'video',readyState:'live'},camera={kind:'video',readyState:'live'};
+  room.tracks.set('1:screen',oldScreen);room.tracks.set('1:camera',camera);
+  room.videoSources.set('first','camera');
+  assert.deepEqual(room.endpointTrackIdentity(first,4),{slot:1,role:'screen'});
+  assert.deepEqual(room.endpointTrackIdentity(first,25),{slot:1,role:'camera'});
+  assert.equal(room.getTrack(1,'screen'),camera);
+  assert.equal(room.screenSubscriptions.permits(second,1,'camera'),true);
+  assert.equal(room.screenSubscriptions.permits(second,1,'screen'),false);
+  room.videoSources.delete('first');
+  assert.equal(room.screenSubscriptions.permits(second,1,'camera'),false);
+  assert.equal(room.screenSubscriptions.permits(second,1,'screen'),false);
+  first.screenSubscriptions=false;first.cameraLanes=false;room.videoSources.set(first.id,'camera');
+  assert.equal(room.visualNeedsSelection(1),true);
+  assert.equal(room.screenSubscriptions.permits(second,1,'camera'),false);
+  assert.equal(room.screenSubscriptions.permits(second,1,'screen'),false);
+  assert.equal(room.screenSubscriptions.receiveControl(second,{kind:'screen-view-v1',view:view('first')}),true);
+  assert.equal(room.screenSubscriptions.permits(second,1,'screen'),true);
+  assert.equal(room.getTrack(1,'screen'),oldScreen);
+});
+
+test('a canceled local visual change cannot attach to a later generation',async t=>{
+  const room=new RoomMedia({session:{role:'host',selfId:'host',hostId:'host'},sendSignal:()=>{},screenSubscriptions:true});
+  t.after(()=>room.close());room.peers=roster.slice();
+  const calls=[];let entered,release;const waiting=new Promise(resolve=>entered=resolve);
+  room.setLocalTrack=async(role,track)=>{
+    calls.push([role,track]);
+    if(calls.length===1){entered();await new Promise(resolve=>release=resolve);}
+  };
+  room.setVideoSource=source=>calls.push(['source',source]);
+  const screen={kind:'video'},camera={kind:'video'};
+  const stale=room.setLocalVisual(screen,null,'screen');await waiting;
+  const replacement=room.setLocalVisual(camera,null,'camera');release();
+  assert.equal(await stale,false);assert.equal(await replacement,true);
+  assert.ok(!calls.some(([,track])=>track===screen));
+  assert.deepEqual(calls.at(-1),['camera',camera]);
 });

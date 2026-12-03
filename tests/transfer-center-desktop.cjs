@@ -1,0 +1,64 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),{randomBytes,createHash}=require('node:crypto');
+
+module.exports=async({a,b})=>{
+  const sender=a.page,receiver=b.page;
+  const output=process.env.LINK_VISUAL_DIR;
+  if(output)await fs.mkdir(output,{recursive:true});
+  const screenshot=async(name)=>{if(output)await receiver.locator('#transferCenter').screenshot({path:path.join(output,name+'.png')});};
+  const name='Match-notes-'+('long-document-name-'.repeat(3))+'verified.bin',source=path.join(a.base,name),bytes=randomBytes(3*1024*1024+31);
+  await fs.writeFile(source,bytes);
+  await a.app.evaluate(()=>globalThis.testFileBlockDelay=180);
+  await receiver.click('#navFriends');
+  await receiver.waitForSelector('#transferRail');
+  await receiver.locator('#transferRail').focus();await receiver.keyboard.press('Enter');
+  const center=receiver.locator('#transferCenter');await center.waitFor({state:'visible'});
+  assert.equal(await center.locator('h2').innerText(),'Передачи файлов');
+  await sender.waitForFunction(()=>!document.querySelector('#dmFile').disabled);
+  await sender.evaluate(()=>{const pick=document.createElement('input');pick.id='transferQaFile';pick.type='file';document.body.append(pick);});
+  await sender.locator('#transferQaFile').setInputFiles(source);
+  await sender.evaluate(()=>{
+    const pick=document.querySelector('#transferQaFile'),dataTransfer=new DataTransfer();dataTransfer.items.add(pick.files[0]);
+    document.querySelector('#dmLog').dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));pick.remove();
+  });
+  await sender.click('#attachmentDraftSend');
+  const row=center.locator('.transfer-row').filter({hasText:name});
+  await row.getByRole('button',{name:'Скачать',exact:true}).waitFor();
+  const downloads=path.join(b.base,'Downloads');assert.deepEqual(await fs.readdir(downloads),[],'no automatic save on receiving an offer');
+  // The receiving client never opened the private conversation.
+  await row.getByRole('button',{name:'Скачать',exact:true}).click();
+  await center.getByRole('button',{name:/Активные передачи · 1/}).waitFor();
+  await center.getByRole('button',{name:/Активные передачи/}).click();
+  await row.locator('progress').waitFor();
+  assert.match(await row.locator('.transfer-detail').innerText(),/%/);
+  await screenshot('active-ru');
+  await center.getByRole('button',{name:/Завершённые · 1/}).waitFor({timeout:60000});
+  await center.getByRole('button',{name:/Завершённые/}).click();
+  await row.getByRole('button',{name:'Показать в папке',exact:true}).waitFor();
+  assert.match(await row.locator('.transfer-state').innerText(),/Сохранено/);
+  const file=(await fs.readdir(downloads,{recursive:true})).find(f=>path.basename(f)===name);
+  assert(file);const actual=await fs.readFile(path.join(downloads,file));
+  assert.deepEqual(actual,bytes);const sha=createHash('sha256').update(actual).digest('hex');
+  assert(!((await row.innerText()).includes(b.base)),'no local path in the transfer UI');
+
+  await receiver.setViewportSize({width:800,height:640});
+  const box=await center.boundingBox();assert(box&&box.x>=0&&box.y>=0&&box.x+box.width<=800&&box.y+box.height<=640);
+  assert(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'long filename must wrap');
+  await screenshot('completed-narrow-ru');
+  await receiver.keyboard.press('Escape');await center.waitFor({state:'hidden'});
+  assert.equal(await receiver.locator('#transferRail').evaluate(el=>el===document.activeElement),true);
+  await receiver.evaluate(()=>localStorage.setItem('craftcode.language','en'));await receiver.reload();
+  await receiver.waitForFunction(()=>document.documentElement.lang==='en'&&!!document.querySelector('#transferRail'));
+  await receiver.locator('#transferRail').focus();await receiver.keyboard.press('Enter');
+  await center.waitFor({state:'visible'});assert.equal(await center.locator('h2').innerText(),'File transfers');
+  await row.getByRole('button',{name:'Show in folder',exact:true}).waitFor();
+  const narrow=await center.boundingBox();assert(narrow&&narrow.x+narrow.width<=800);
+  await screenshot('completed-narrow-en');
+  await receiver.keyboard.press('Escape');await center.waitFor({state:'hidden'});
+  await receiver.click('#profileBtn');await receiver.click('#linkLogout');await receiver.click('#confirmYesBtn');
+  await receiver.waitForFunction(()=>document.querySelector('#profileLabel')?.textContent==='Sign in'||document.querySelector('#linkSessionActions')?.hidden===true);
+  await receiver.click('#transferRail');await center.waitFor({state:'visible'});
+  await center.locator('.transfer-empty').waitFor();assert.equal(await center.locator('.transfer-row').count(),0,'previous profile data must be removed');
+  await receiver.keyboard.press('Escape');
+  console.log('PASS two isolated Electron clients, keyboard, unread offer, explicit download, real bytes, filters, narrow RU/EN and sign-out, sha256='+sha);
+};

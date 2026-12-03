@@ -6,6 +6,12 @@ import {routeProblem,roomReport} from '../src/renderer/diagnostics.mjs';
 
 const relay={urls:'turn:127.0.0.1:45678?transport=tcp',username:'temporary-fixture',credential:'private-fixture'};
 const stun={urls:'stun:stun.example.invalid:3478'};
+// The mock PC already exposes the eight-slot layout. Include that layout in
+// its SDP too, as the real PC does before setRemoteDescription can emit tracks.
+const roomSdp='v=0\r\n'+Array.from({length:24},(_,mid)=>{
+  const video=mid%3===1;
+  return `m=${video?'video':'audio'} 9 UDP/TLS/RTP/SAVPF ${video?96:111}\r\na=mid:${mid}\r\n`;
+}).join('')+'m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:24\r\n';
 test('local media adapter accepts only authenticated loopback TURN/TCP endpoints',()=>{
   assert.deepEqual(localMediaRelayServers([relay]),[relay]);
   for(const value of [null,[],[relay,relay,relay],[{...relay,urls:'turn:example.invalid:45678?transport=tcp'}],
@@ -31,14 +37,14 @@ test('adapter timeout is bounded, automatic retries back off and an explicit ret
   route.close();
 });
 
-function fixture(t,{role='host',session={},request=async()=>[relay]}={}){
+function fixture(t,{role='host',session={},request=async()=>[relay],expectedErrors=[]}={}){
   const configs=[],signals=[],events=[],errors=[];
   let config={iceServers:[stun],iceTransportPolicy:'all'};
   const transceivers=Array.from({length:24},()=>({sender:{replaceTrack:async()=>{},setStreams(){}},receiver:{}}));
   const pc={connectionState:'new',iceConnectionState:'new',signalingState:'stable',iceGatheringState:'complete',remoteDescription:null,
     getConfiguration:()=>config,setConfiguration:value=>{configs.push(value);config=value;events.push('configure');},
-    getTransceivers:()=>transceivers,getStats:async()=>new Map(),createOffer:async()=>({type:'offer',sdp:'v=0\r\n'}),
-    createAnswer:async()=>({type:'answer',sdp:'v=0\r\n'}),addIceCandidate:async()=>{},
+    getTransceivers:()=>transceivers,getStats:async()=>new Map(),createOffer:async()=>({type:'offer',sdp:roomSdp}),
+    createAnswer:async()=>({type:'answer',sdp:roomSdp}),addIceCandidate:async()=>{},
     setLocalDescription:async value=>{pc.localDescription=value;pc.signalingState=value.type==='offer'?'have-local-offer':'stable';},
     setRemoteDescription:async value=>{events.push('remote');pc.remoteDescription=value;pc.signalingState=value.type==='offer'?'have-remote-offer':'stable';},
     close(){pc.signalingState='closed';},addTransceiver(){return {sender:{}};}};
@@ -48,7 +54,7 @@ function fixture(t,{role='host',session={},request=async()=>[relay]}={}){
   media.scheduleRestart=()=>{};
   media.peers=[{id:'host',slot:0},{id:'guest',slot:1}];
   const ep=media.createEndpoint(role==='host'?'guest':'host',role==='host'?1:0);
-  t.after(()=>{media.close();assert.deepEqual(errors,[]);});
+  t.after(()=>{media.close();assert.deepEqual(errors,expectedErrors);});
   return {media,ep,pc,configs,signals,events};
 }
 test('failed direct ICE prepares one scoped LINK route and negotiates without changing tracks or rights',async t=>{
@@ -86,19 +92,19 @@ test('unsupported backend, manual IP rooms, group calls and strict mode retain t
 });
 test('guest prepares its adapter before answering a LINK fallback offer',async t=>{
   const f=fixture(t,{role:'guest',request:async()=>{f.events.push('adapter');return [relay];}});
-  await f.media.acceptSignal('host',{type:'offer',sdp:'v=0\r\n',round:1,mediaRelay:true});
+  await f.media.acceptSignal('host',{type:'offer',sdp:roomSdp,round:1,mediaRelay:true});
   assert.deepEqual(f.events.slice(0,3),['adapter','configure','remote']);
   assert.equal(f.signals.at(-1).data.type,'answer');assert.equal(f.signals.at(-1).data.mediaRelay,true);
 });
 test('a remote fallback flag cannot switch a healthy direct path',async t=>{
   let calls=0;const f=fixture(t,{role:'guest',request:()=>{calls++;return [relay];}});
   f.pc.connectionState='connected';f.pc.iceConnectionState='completed';
-  await f.media.acceptSignal('host',{type:'offer',sdp:'v=0\r\n',round:1,mediaRelay:true});
+  await f.media.acceptSignal('host',{type:'offer',sdp:roomSdp,round:1,mediaRelay:true});
   assert.equal(calls,0);assert.equal(f.ep.linkRelayActive,undefined);assert.equal(f.signals.at(-1).data.mediaRelay,undefined);
 });
 test('synthetic addresses stay out of ordinary remote SDP and trickled candidates',async t=>{
   const candidate='candidate:demo 1 udp 1234 198.18.0.2 40000 typ relay';
-  const sdp='v=0\r\nc=IN IP4 198.18.0.2\r\na='+candidate+'\r\n';
+  const sdp=roomSdp+'c=IN IP4 198.18.0.2\r\na='+candidate+'\r\n';
   assert.equal(isMediaRelayCandidate(candidate),true);
   assert.equal(isMediaRelayCandidate('candidate:vpn 1 udp 1234 198.18.0.1 45832 typ host'),false);
   assert.doesNotMatch(mediaRelayDescription(sdp,false),/198\.18\.0\.[12]/);
@@ -112,10 +118,17 @@ test('synthetic addresses stay out of ordinary remote SDP and trickled candidate
   f.ep.candidates.push({candidate});await f.media.flushCandidates(f.ep);
   assert.equal(iceCalls,0,'queued synthetic candidates cannot survive a return to ordinary ICE');
 });
+test('a guest rejects an incompatible layout before accepting remote media tracks',async t=>{
+  const f=fixture(t,{role:'guest',expectedErrors:['Медиа: Несовместимая версия структуры медиа']});
+  await f.media.acceptSignal('host',{type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n',round:1});
+  assert.equal(f.pc.remoteDescription,null);
+  assert.equal(f.signals.length,0);
+  assert(!f.events.includes('remote'));
+});
 test('a host returns to ordinary ICE when an older counterpart does not acknowledge the fallback',async t=>{
   const f=fixture(t);f.pc.connectionState='failed';f.media.maybeRestart(f.ep);await f.ep.queue;
   const round=f.ep.round;assert.equal(f.ep.offerRelay,true);
-  await f.media.acceptSignal('guest',{type:'answer',sdp:'v=0\r\n',round});
+  await f.media.acceptSignal('guest',{type:'answer',sdp:roomSdp,round});
   assert.equal(f.ep.linkRelayActive,false);assert.deepEqual(f.configs.at(-1).iceServers,[stun]);
   assert.equal(f.signals.at(-1).data.mediaRelay,undefined);assert(f.ep.round>round);
 });

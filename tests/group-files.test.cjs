@@ -8,6 +8,7 @@ const {createRoomCertificate,fingerprintOf}=require('../src/core/certificate.cjs
 const {GroupFiles}=require('../src/groups/files.cjs');
 const {GroupBlobs,validMeta,MAX}=require('../src/groups/file-blobs.cjs');
 const {BLOCK}=require('../src/files/storage.cjs');
+const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
 async function until(fn){for(let i=0;i<700;i++){const v=await fn();if(v)return v;await new Promise(r=>setTimeout(r,12));}throw Error('Condition timed out');}
 
 test('an authenticated connection without a current trusted device cannot read group history or join voice',async t=>{
@@ -114,7 +115,12 @@ test('group files require host acceptance and recipient download, and the next o
   const [damaged]=await fileAction(owner,'list');await assert.rejects(fileAction(owner,'accept',{file:damaged.id}),/Контрольная сумма/);
   await until(()=>!member.groups.files.tasks.size);assert.equal((await fileAction(owner,'list')).length,0);
   await fileAction(member,'offer');const [offer]=await fileAction(owner,'list');
-  assert(offer.canAccept);await fileAction(owner,'accept',{file:offer.id});
+  const scope=s=>({profileId:s.me.id,profileDevice:s.me.device});
+  const rows=s=>transferStatus(s,{op:'transfer-status',...scope(s)});
+  const transfer=(s,action,file)=>transferAction(s,{op:'transfer-action',...scope(s),scope:'group',group:id,channel,id:file,action});
+  assert(offer.canAccept);assert.deepEqual(rows(owner).find(r=>r.id===offer.id).actions,['accept','cancel']);
+  assert.equal(rows(outsider).length,0);await assert.rejects(transfer(outsider,'accept',offer.id));
+  await transfer(owner,'accept',offer.id);assert.equal(rows(owner).find(r=>r.id===offer.id).status,'published');
   await until(()=>!member.groups.files.tasks.size);const [ready]=await fileAction(member,'list');
   assert.equal(ready.sha,sha);assert.equal(ready.status,'available');
   assert.deepEqual((await fs.readdir(path.join(base,'Member','Downloads'),{recursive:true,withFileTypes:true})).filter(e=>e.isFile()),[]);
@@ -122,7 +128,7 @@ test('group files require host acceptance and recipient download, and the next o
   const ciphertext=await fs.readFile(blob);assert(!ciphertext.includes(data.subarray(0,64)));
   const stranger=outsider.groups.link(owner.me.id,owner.me.device);
   await assert.rejects(outsider.groups.files.wire.request(stranger,'read',{group:id,channel,file:ready.id,pos:0}));
-  await fileAction(member,'download',{file:ready.id});await fileAction(member,'reveal',{file:ready.id});
+  await fileAction(member,'download',{file:ready.id});assert.equal(rows(member).find(r=>r.id===ready.id).status,'saved');await transfer(member,'reveal',ready.id);
   assert.deepEqual(await fs.readFile(member.revealed),data);
   // Deny unapproved handoffs; the group owner has not offered one yet.
   const toMember=owner.groups.link(member.me.id,member.me.device);
@@ -204,6 +210,13 @@ test('in-flight group file reads stop on corrupt data, local cancellation and ch
   };
   await assert.rejects(fileAction(member,'download',file));
   assert.deepEqual(await entries(),[]);assert.equal(peer.wire.pending.size,0);
+  const transferRows=()=>transferStatus(member,{op:'transfer-status',profileId:member.me.id,profileDevice:member.me.device});
+  assert.equal(transferRows().find(r=>r.id===meta.id)?.status,'failed');
+  const lookup=member.groups.link;
+  member.groups.link=()=>undefined;
+  try{assert.deepEqual(transferRows().find(r=>r.id===meta.id)?.actions,[]);assert.equal(transferRows().find(r=>r.id===meta.id)?.status,'failed');}
+  finally{member.groups.link=lookup;}
+  assert.equal(transferRows().find(r=>r.id===meta.id)?.status,'failed','a lost route does not erase the terminal status');
   peer.wire.request=request;
   const read=host.blobs.read.bind(host.blobs);
   for(const revoke of [false,true]){
@@ -216,6 +229,7 @@ test('in-flight group file reads stop on corrupt data, local cancellation and ch
         await act(owner,'channel-access',{id,channel,access:'staff'});
         await until(()=>!member.groups.records.get(id).view.channels.some(c=>c.id===channel));
         assert.equal(peer.wire.pending.size,0,'local revocation aborts requests even while the server is still reading');
+        assert(!transferRows().some(r=>r.id===meta.id),'revocation removes previous and active file metadata');
       }else{
         await fileAction(member,'cancel',file);
         assert.equal(peer.wire.pending.size,0);

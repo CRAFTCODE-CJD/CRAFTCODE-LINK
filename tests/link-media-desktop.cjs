@@ -48,6 +48,7 @@ module.exports=async(host,guest)=>{
   await host.page.locator('#sourcesGrid button').first().click();
   if(await host.page.locator('#withSystemAudio').isEnabled())await host.page.uncheck('#withSystemAudio');
   await host.page.click('#startShare');
+  await guest.page.locator('.voice-tile[data-slot="0"] .tile-watch').click();
   await guest.page.waitForFunction(()=>document.querySelector('#remoteVideo')?.videoWidth>0,null,{timeout:40000});
   const before=await guest.page.evaluate(sample);await wait(1800);const after=await guest.page.evaluate(sample);
   assert.equal(after.local,'relay');assert.equal(after.remote,'relay');assert.equal(after.protocol,'tcp');

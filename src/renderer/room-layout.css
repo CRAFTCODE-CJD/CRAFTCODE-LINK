@@ -103,9 +103,11 @@
 #roomFilmstrip .tile-sound-button {width:24px;height:24px;padding:4px}
 #roomFilmstrip .tile-sound-button svg {width:15px;height:15px}
 #roomFilmstrip .voice-tile.selected-screen {border-color:var(--accent)}
-#roomFilmstrip .tile-watch {position:absolute;inset:0;z-index:1;border:0;border-radius:inherit;background:transparent;cursor:pointer}
-#roomFilmstrip .tile-watch:hover {box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--text) 7%,transparent)}
-#roomFilmstrip .tile-watch:focus-visible {outline-offset:-3px}
+.tile-watch {position:absolute;z-index:2;bottom:54px;right:12px;padding:5px 9px;border:1px solid var(--border-soft);border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:600;cursor:pointer}
+#roomFilmstrip .tile-watch {position:static;z-index:1;font-size:12px;flex:none;padding:4px 6px}
+#roomFilmstrip .voice-tile:has(.tile-watch:not([hidden])) {flex-basis:clamp(198px,20vw,248px)}
+.tile-watch:hover {filter:brightness(.93)}
+.tile-watch:focus-visible {outline-offset:2px}
 #roomFilmstrip .tile-actions {z-index:2}
 #roomFilmstrip .tile-screen-image {background:#101419;border-radius:4px;width:43px;height:29px;flex:none}
 #roomFilmstrip .voice-tile:has(.tile-screen-image) .room-avatar {position:absolute;left:37px;bottom:5px;width:17px;height:17px;font-size:8px}

@@ -1,6 +1,6 @@
 import {tr} from './locale.mjs';
 
-export function chatContext(log,onError,options){
+export function chatContext(log,onError,options,messageActions){
   const menu=document.createElement('div');
   menu.className='chat-context-menu';menu.popover='auto';menu.setAttribute('role','menu');
   menu.ariaLabel=tr('Действия с сообщением');document.body.append(menu);
@@ -23,6 +23,7 @@ export function chatContext(log,onError,options){
       };
       menu.append(b);
     };
+    messageActions?.(card,add);
     const message=card.querySelector('.attachment-caption,.link-chat-body:not([hidden])')?.textContent||
       card.querySelector('.file-name')?.textContent;
     if(message)add(tr('Копировать текст'),()=>window.craftlink.copyText(message));

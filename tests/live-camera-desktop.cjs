@@ -36,8 +36,11 @@ async function frames(page){
   let prior;
   for(let i=0;i<100;i++){
     const row=await page.evaluate(async()=>{
+      const viewing=document.querySelector('#remoteVideo')?.srcObject?.getVideoTracks()[0]?.id;
       for(const pc of window.qaConnections){if(pc.connectionState!=='connected')continue;
-        const stats=await pc.getStats(),video=[...stats.values()].find(row=>row.type==='inbound-rtp'&&row.kind==='video'&&row.framesDecoded>2);
+        const receiver=pc.getReceivers().find(r=>r.track.id===viewing);
+        if(!receiver)continue;
+        const stats=await receiver.getStats(),video=[...stats.values()].find(row=>row.type==='inbound-rtp'&&row.kind==='video'&&row.framesDecoded>2);
         if(video)return{bytes:video.bytesReceived,frames:video.framesDecoded,width:video.frameWidth,height:video.frameHeight};
       }return null;
     });
@@ -54,13 +57,15 @@ async function audioFrames(page,mid){
   }throw Error('No decoded voice with camera: '+JSON.stringify(before));
 }
 async function association(page,slot,camera){
-  const read=()=>page.evaluate(slot=>{
+  const read=()=>page.evaluate(({slot,camera})=>{
     const pc=window.qaConnections.findLast(pc=>pc.connectionState==='connected');
     if(!pc?.localDescription)return null;
     const sections=pc.localDescription.sdp.split(/\r?\nm=/);
     const stream=mid=>sections.find(section=>new RegExp('(?:^|\\r?\\n)a=mid:'+mid+'(?:\\r?\\n|$)').test(section))?.match(/(?:^|\r?\n)a=msid:([^\s]+)/)?.[1]||null;
-    return {voice:stream(slot*3),video:stream(slot*3+1),system:stream(slot*3+2)};
-  },slot);
+    const ep=[...window.qaRoom.endpoints.values()].find(ep=>ep.pc===pc);
+    const videoMid=camera&&ep?.cameraLanes?pc.getTransceivers()[ep.baseSlots*3+slot]?.mid:slot*3+1;
+    return {voice:stream(slot*3),video:stream(videoMid),system:stream(slot*3+2)};
+  },{slot,camera});
   let value;
   for(let i=0;i<100;i++){
     value=await read();
@@ -169,6 +174,14 @@ async function run({a,b,open,create}){
   if(await a.page.locator('#withSystemAudio').isEnabled())await a.page.uncheck('#withSystemAudio');
   await a.page.click('#startShare');await a.page.locator('#sourceDialog').waitFor({state:'hidden'});
   assert(await a.page.evaluate(()=>window.qaCameraTracks.every(track=>track.readyState==='ended')));
+  const watch=b.page.locator('.voice-tile[data-slot="0"] .tile-watch');
+  await watch.waitFor();
+  const screenBytes=()=>b.page.evaluate(async()=>{
+    const r=await window.qaConnections.find(pc=>pc.connectionState==='connected').getStats();
+    return [...r.values()].filter(s=>s.type==='inbound-rtp'&&s.mid==='1').reduce((sum,s)=>sum+(s.bytesReceived||0),0);
+  });
+  const unseen=await screenBytes();await new Promise(resolve=>setTimeout(resolve,1500));assert.equal(await screenBytes(),unseen,'camera-to-screen must not send unselected screen bytes');
+  await watch.click();
   evidence.frames.screenToB=await frames(b.page);check('camera to screen releases camera and continues decoded video');
   evidence.screenAssociation=await association(a.page,0,false);
   await b.page.locator('#watchBufferBox').waitFor();await b.page.selectOption('#watchBuffer','1000');

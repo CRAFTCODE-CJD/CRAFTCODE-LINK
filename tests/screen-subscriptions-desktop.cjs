@@ -14,14 +14,15 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(check,label,ms=20000){const limit=Date.now()+ms;while(Date.now()<limit){const found=await check();if(found)return found;await delay(200);}throw Error('Timed out: '+label);}
 const connection=(snap,source)=>snap.connections.find(c=>c.id===(snap.slot===0?source.id:'host'));
 const counter=(snap,source,role)=>{
-  const rows=connection(snap,source)?.inbound.filter(s=>Number(s.mid)===source.slot*3+role)||[];
+  const c=connection(snap,source),mid=role===3?c?.senders.find(s=>s.slot===source.slot&&s.role==='camera')?.mid:String(source.slot*3+role);
+  const rows=c?.inbound.filter(s=>s.mid===mid)||[];
   return {bytes:rows.reduce((n,s)=>n+(s.bytes||0),0),frames:rows.reduce((n,s)=>n+(s.frames||0),0),samples:rows.reduce((n,s)=>n+(s.totalSamplesReceived||0),0)};
 };
-const sender=(snap,to,slot,role)=>snap.connections.find(c=>c.id===to)?.senders.find(s=>s.index===slot*3+role)?.trackId;
+const sender=(snap,to,slot,role)=>snap.connections.find(c=>c.id===to)?.senders.find(s=>s.slot===slot&&s.role===['voice','screen','system','camera'][role])?.trackId;
 const media=(snap,source)=>counter(snap,source,1).frames>2&&counter(snap,source,1).bytes>100&&counter(snap,source,2).bytes>100;
 const voice=(snap,source)=>{const tone=snap.peaks[source.id+':voice'];return counter(snap,source,0).bytes>100&&!!tone&&tone.db>-65&&Math.abs(tone.hz-(220+source.slot*137))<30;};
 function paused(before,after,source){for(const role of [1,2]){const a=counter(before,source,role),b=counter(after,source,role);assert.ok(b.bytes<=a.bytes,'No new bytes on a paused screen/system RTP sender');assert.ok(b.frames<=a.frames,'No new decoded frames while paused');}}
-function advances(before,after,source,role){const a=counter(before,source,role),b=counter(after,source,role);assert.ok(b.bytes>a.bytes);if(role===1)assert.ok(b.frames>a.frames);else assert.ok(b.samples>a.samples);}
+function advances(before,after,source,role){const a=counter(before,source,role),b=counter(after,source,role);assert.ok(b.bytes>a.bytes);if(role===1||role===3)assert.ok(b.frames>a.frames);else assert.ok(b.samples>a.samples);}
 
 (async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-screen-qa-'));
@@ -70,18 +71,26 @@ function advances(before,after,source,role){const a=counter(before,source,role),
 
   await call(b,'watchScreen',null);
   await call(a,'stopVideo');await call(a,'videoSource','camera');await call(a,'startVideo');
-  await until(async()=>{const [p,q,r]=await Promise.all([snap(h),snap(a),snap(b)]);return !!sender(q,'host',1,1)&&sender(q,'host',1,2)===null&&!!sender(p,'g2',1,1)&&sender(p,'g2',1,2)===null&&counter(r,first,1).frames>2;},'camera without explicit viewing');
-  await delay(1000);r=await snap(b);await delay(1500);const cam=await snap(b);advances(r,cam,first,1);advances(r,cam,first,0);assert.ok(counter(cam,first,2).bytes<=counter(r,first,2).bytes);
+  await until(async()=>{const [p,q,r]=await Promise.all([snap(h),snap(a),snap(b)]);return !!sender(q,'host',1,3)&&sender(q,'host',1,1)===null&&sender(q,'host',1,2)===null&&!!sender(p,'g2',1,3)&&sender(p,'g2',1,2)===null&&counter(r,first,3).frames>2;},'camera without explicit viewing');
+  await delay(1000);r=await snap(b);await delay(1500);const cam=await snap(b);advances(r,cam,first,3);advances(r,cam,first,0);paused(r,cam,first);
   console.log('PASS camera and microphone continue without a screen selection; system sender remains detached');
   await call(a,'stopVideo');await call(a,'videoSource','screen');await call(a,'startVideo');
-  await until(async()=>sender(await snap(a),'host',1,1)===null,'camera returned to unsubscribed screen');
+  await until(async()=>{const x=await snap(a);return sender(x,'host',1,1)===null&&sender(x,'host',1,3)===null;},'camera returned to unsubscribed screen');
 
   // Legacy guest on a fresh endpoint. Host leaves the original compatible
   // sender behavior intact for this endpoint and requests guest-source upload
   // on behalf of the legacy viewer.
   await call(h,'roster',roster2);await call(a,'roster',roster2);await call(b,'close');
   await init(b,second,slots,false);await call(a,'roster',slots);await call(b,'roster',slots);await call(h,'roster',slots);
-  await until(async()=>{const [hostSnap,bSnap]=await Promise.all([snap(h),snap(b)]);return hostSnap.connections.find(c=>c.id==='g2')?.screenSubscriptions===false&&media(bSnap,host)&&media(bSnap,first);},'legacy endpoint media');
+  try{
+    await until(async()=>{const [hostSnap,bSnap]=await Promise.all([snap(h),snap(b)]);return hostSnap.connections.find(c=>c.id==='g2')?.screenSubscriptions===false&&media(bSnap,host)&&media(bSnap,first);},'legacy endpoint media');
+  }catch(error){
+    for(const page of [h,a,b]){
+      const sample=await snap(page);
+      console.error(JSON.stringify({id:sample.id,errors:sample.errors,connections:sample.connections.map(c=>({id:c.id,state:c.state,screenSubscriptions:c.screenSubscriptions,screenDemand:c.screenDemand,screenView:c.screenView,senderRoles:c.senders.filter(t=>t.trackId).map(t=>[t.slot,t.role]),inbound:c.inbound.map(r=>({mid:r.mid,bytes:r.bytes,frames:r.frames}))}))}));
+    }
+    throw error;
+  }
   r=await snap(b);await delay(1600);const legacy=await snap(b);for(const source of [host,first])for(const role of [0,1,2])advances(r,legacy,source,role);
   assert.equal(sender(await snap(h),'g1',0,1),null);
   console.log('PASS mixed legacy endpoint still receives all screen/system media without a new control message');

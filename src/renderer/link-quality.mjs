@@ -7,6 +7,18 @@ const levels = [
   { budget:3000000, rate:1550000, motion:[720,30], detail:[1080,15] },
   { budget:5200000, rate:3000000, motion:[900,40], detail:[1440,20] },
 ];
+// Approximate RTP/Opus cost including framing. Only the sending endpoint's
+// currently active audio roles count; no global or remote-provided budget.
+const trackCount=value=>Number.isSafeInteger(value)&&value>=0?Math.min(value,8):0;
+export function mediaAudioReserve(tracks){
+  return Math.max(84000,trackCount(tracks?.voice??1)*84000+trackCount(tracks?.system??0)*224000);
+}
+// A receiver reports specifically *voice* discontinuity, not every silent
+// concealment or a rough video. Fresh sample deltas come from audioContinuity.
+export function voicePlayoutPressure(samples=[]){
+  return samples.some(s=>/^\d+$/.test(s.mid)&&Number(s.mid)%3===0&&
+    Number.isFinite(s.concealedPct)&&s.concealedPct>1.5&&Number.isFinite(s.jitterMs)&&s.jitterMs>12);
+}
 export class LinkQuality {
   constructor(){
     this.level=levels.length;this.bad=0;this.good=0;this.cpu=false;this.cpuCount=0;this.cpuGood=0;
@@ -20,7 +32,7 @@ export class LinkQuality {
     // Keep the sender ceiling until the new path has delivered clean samples.
   }
 
-  sample({available,rttMs,video,active,receiverPressure=false,pairId}){
+  sample({available,rttMs,video,active,receiverPressure=false,voicePressure=false,audioTracks,pairId}){
     this.observeRoute(pairId);
     const before=this.level,oldCpu=this.cpu;
     if(!active || !video.length){
@@ -39,14 +51,15 @@ export class LinkQuality {
     this.cpuCount=cpu?this.cpuCount+1:0;this.cpuGood=cpu?0:this.cpuGood+1;
     if(this.cpuCount>=3)this.cpu=true;
     if(this.cpuGood>=5)this.cpu=false;
-    const budget=available>0?(available*.82-84000)/active:Infinity;
+    const measured=Number.isFinite(available)&&available>0;
+    const budget=measured?Math.max(0,(available*.82-mediaAudioReserve(audioTracks))/active):Infinity;
     let wanted=levels.findIndex(v=>budget<v.budget);
     if(wanted<0)wanted=levels.length;
     // A VPN can change the network below the existing ICE pair. Relearn the
     // RTT floor only after sustained headroom and clean, consistently higher RTT.
     let queued=Number.isFinite(rttMs) && rttMs>(this.baseRtt??rttMs)+85;
-    const headroom = available > 0 && budget > (levels[this.level]?.budget ?? levels.at(-1).budget);
-    if (queued && headroom && !loss && !receiverPressure && video.every(v=>(v.reason==='none' || v.reason==='bandwidth') && v.fps>0)) {
+    const headroom = measured && budget > (levels[this.level]?.budget ?? levels.at(-1).budget);
+    if (queued && headroom && !loss && !receiverPressure && !voicePressure && video.every(v=>(v.reason==='none' || v.reason==='bandwidth') && v.fps>0)) {
       this.stableRtts ??= [];
       this.stableRtts.push(rttMs);
       if (this.stableRtts.length >= 8) {
@@ -60,18 +73,22 @@ export class LinkQuality {
     } else this.stableRtts = [];
     // Chromium can already be reducing spatial detail while meeting the requested
     // cadence. A low estimate and that label alone must not impose another ceiling.
-    const pressured=receiverPressure || loss || queued || bandwidthSlow;
+    const pressured=receiverPressure || voicePressure || loss || queued || bandwidthSlow;
     if(receiverPressure && (loss || queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-2));
     else if(loss && (queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-1));
+    // Voice can be starved before video visibly loses frames. After sustained
+    // measured voiced-sample concealment, yield one additional video rung on
+    // this recipient's link, even when the bandwidth estimate is still high.
+    if(voicePressure)wanted=Math.min(wanted,Math.max(0,this.level-1));
     if(pressured && wanted<this.level){
       this.good=0;this.bad+=receiverPressure && loss?2:1;
       if(this.bad>=2){this.level=wanted;this.bad=0;}
     }else{
       this.bad=0;
       const delivering=video.some(v=>v.fps>0 && (Number.isFinite(v.fractionLost) || Number.isFinite(rttMs)));
-      const clean=delivering && !receiverPressure && !loss && !queued && !cpu && (!bandwidthSlow || headroom);
+      const clean=delivering && !receiverPressure && !voicePressure && !loss && !queued && !cpu && (!bandwidthSlow || headroom);
       this.good=clean?this.good+1:0;
-      const measuredHeadroom=available>0 && wanted>this.level;
+      const measuredHeadroom=measured && wanted>this.level;
       if(this.level<levels.length && this.good>=(measuredHeadroom?3:7)){
         // A measured recovery can skip intermediate caps. With no independent
         // capacity estimate, only release one rung at a time as a probe.

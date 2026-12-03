@@ -16,7 +16,7 @@ export function chatTimestamp(time){
   stamp.textContent=clock.format(date);stamp.title=dayAndTime.format(date);return stamp;
 }
 
-function messageCard({id,author,text,attachment,file,own=false,time,status},links){
+function messageCard({id,author,text,attachment,file,own=false,time,status,replyTo},links){
   const card=document.createElement('article');
   card.tabIndex=0;
   card.className='link-chat-message chat-message'+(own?' is-own self':'');
@@ -29,9 +29,9 @@ function messageCard({id,author,text,attachment,file,own=false,time,status},link
   const body=document.createElement('p');
   body.className='link-chat-body chat-body';
   if(attachment)appendChatText(body,text);
-  if(!attachment&&!file&&text&&singleEmoji(text))card.classList.add('emoji-message');
+  if(!attachment&&!file&&!replyTo&&text&&singleEmoji(text))card.classList.add('emoji-message');
   const preview=attachment?null:links.render(body,text||'');
-  if(!attachment&&!file&&!preview)card.classList.add('text-message');
+  if(!attachment&&!file&&!preview&&!replyTo)card.classList.add('text-message');
   card.append(body);
   if(preview)card.append(preview);
   const meta=document.createElement('footer');
@@ -59,11 +59,11 @@ function updateReceipt(meta,status){
   }else old?.remove();
 }
 
-export function createChatView({log,input,form,send,onSend,maxLength=600,onError,empty,scroll=log,maxMessages=300,dayDividers=false,decorate,rowVersion,updateRow}){
+export function createChatView({log,input,form,send,onSend,maxLength=600,onError,empty,scroll=log,maxMessages=300,dayDividers=false,decorate,rowVersion,updateRow,messageActions}){
   const events=new AbortController();
   const options={signal:events.signal};
   const links=chatLinks(log,onError,options);
-  const context=chatContext(log,onError,options);
+  const context=chatContext(log,onError,options,messageActions);
   const metadataSize=new ResizeObserver(entries=>{
     for(const {target} of entries)target.closest('article')?.style.setProperty('--chat-meta-width',Math.ceil(target.getBoundingClientRect().width)+'px');
   });
@@ -186,6 +186,7 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
   form.addEventListener('submit',event=>{event.preventDefault();void submit();},options);
   refresh();
   return {append,replace,reset,refresh,
+    invalidateDraft(){draft.clientId=null;},
     setEnabled(enabled){input.disabled=!enabled;refresh();},
     destroy(){draft=blankDraft();events.abort();metadataSize.disconnect();},
   };

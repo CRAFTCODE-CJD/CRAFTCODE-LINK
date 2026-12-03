@@ -439,15 +439,18 @@ async function assertNoControlClipping(page, label) {
     assert.equal(await p2.locator('.stage-column video').count(), 1);
     check('Single broadcast has one video element and the closed picker releases all previews');
     await shareSynthetic('#screenTabBtn', pHost);
-    const choices = p1.locator('.tile-watch:visible');
     await p1.waitForFunction(() => document.querySelectorAll('.tile-watch:not([hidden])').length === 2);
-    for (const button of await choices.all()) {
+    const selectors=await p1.locator('.tile-watch:visible').evaluateAll(nodes=>nodes.map(node=>node.closest('.voice-tile').dataset.slot));
+    for (const slot of selectors) {
+      const button=p1.locator(`.voice-tile[data-slot="${slot}"] .tile-watch`);
       await button.click();
       assert.equal(await button.getAttribute('aria-pressed'), 'true');
       assert.equal(await button.getAttribute('aria-label'),'Смотреть трансляцию '+await p1.textContent('#stageName'));
     }
     assert.equal(await p1.locator('.stage-column video').count(), 1);
     await pHost.click('#stopShareBtn');
+    const remaining=p1.locator('.tile-watch:visible');
+    if(await remaining.count())await remaining.click();
     await p1.waitForFunction(() => !document.querySelector('.tile-watch:not([hidden])'));
     check('Two broadcasters switch by name in one player and the chooser disappears after one stops');
     await shareSynthetic('#windowTabBtn');
@@ -473,6 +476,7 @@ async function assertNoControlClipping(page, label) {
       await pHost.waitForFunction(old=>[...document.querySelectorAll('.voice-tile')].some(card=>card.textContent.includes('Друг два QA') && card.dataset.peerId!==old),oldPeer);
       await p2.waitForFunction(()=>document.querySelector('#micBtn').getAttribute('aria-pressed')==='true' && !document.querySelector('#stopShareBtn').hidden);
       await sendChat(p2,'После потери TCP');await waitChat(pHost,'После потери TCP');
+      await p2.getByRole('button',{name:'Смотреть трансляцию Анна QA',exact:true}).click();
       await p2.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0 &&
         window.qaAudio.some(el=>!window.qaOldPlayback.includes(el) && el.srcObject?.getAudioTracks().length));
       await pHost.click('#stopShareBtn');

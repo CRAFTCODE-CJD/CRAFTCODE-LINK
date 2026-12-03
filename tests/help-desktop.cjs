@@ -112,6 +112,11 @@ module.exports=async({a,b})=>{
   await a.page.fill('#helpSearch','Искать дальше');
   assert(await a.page.locator('[data-help-topic=messages]').isVisible());
   assert((await a.page.locator('[data-help-topic=messages]').innerText()).includes('Ctrl+F'));
+  await a.page.fill('#helpSearch','цитату');
+  assert(await a.page.locator('[data-help-topic=messages]').isVisible());
+  assert.match(await a.page.locator('[data-help-topic=messages]').innerText(),/«Ответить»/);
+  await a.page.fill('#helpSearch','Передачи файлов');
+  assert(await a.page.locator('[data-help-topic=attachments]').isVisible());
   await a.page.fill('#helpSearch','no-such-topic-0714');assert(await a.page.locator('#helpNothing').isVisible());
   await a.page.fill('#helpSearch','');await a.page.click('#closeNetworkDialog');
   await a.page.click('#networkHelpBtn');assert.equal(await a.page.locator('#helpSearch').inputValue(),'');
@@ -185,7 +190,11 @@ module.exports=async({a,b})=>{
     await a.page.press('#dmInput','Enter');await pause(2000);
     cue('Правый клик по сообщению открывает доступные действия.','Right-click a message to open its available actions.');
     await point(a,'#dmLog article');await a.page.locator('#dmLog article').first().click({button:'right'});await pause(2500);
-    await a.page.keyboard.press('Escape');await pause(1000);
+    cue('Выберите «Ответить», напишите текст и отправьте.','Choose Reply, type your answer and send it.');
+    await a.page.getByRole('menuitem',{name:'Ответить',exact:true}).click();
+    await a.page.locator('#dmReplyDraft').waitFor({state:'visible'});
+    await a.page.fill('#dmInput','Да, встречаемся!');await pause(1400);await a.page.press('#dmInput','Enter');
+    await a.page.locator('#dmLog .has-reply').getByText('Да, встречаемся!').waitFor();await pause(1800);
     cue('Лупа или Ctrl+F открывает поиск по локальной истории чата.','The magnifying glass or Ctrl+F opens search in the local chat history.');
     await click(a,'#dmFind');await a.page.fill('#dmFindQuery','вечером');await pause(900);await click(a,'#dmFindSubmit');
     const match=a.page.locator('#dmFindResults button').filter({hasText:'Соберёмся вечером?'});await match.waitFor();markPoster();await pause(2000);
@@ -206,12 +215,15 @@ module.exports=async({a,b})=>{
   });
   await a.page.click('#leaveBtn');await a.page.click('#confirmYesBtn');
   for(const client of [a,b])await client.page.click('#navGame');
-  await record('lan',a,async(markPoster,show)=>{
+  await record('lan',a,async(markPoster,show,cue)=>{
+    cue('Откройте «Игровая LAN» и создайте встречу.','Open Game LAN and create a session.');
     await pause(1000);await point(a,'#gameTitle');await a.page.fill('#gameTitle','Вечерний матч');await pause(1000);
+    cue('Пригласите друга в игровую комнату.','Invite a friend to the game room.');
     await click(a,'#gameCreate button');await pause(1500);await click(a,'#gameSendInvite');
     const accept=b.page.locator('#gameInvites').getByRole('button',{name:'Принять',exact:true});
-    await accept.waitFor();show(b);await pause(2000);await accept.click();
+    await accept.waitFor();show(b);cue('Друг самостоятельно принимает приглашение.','Your friend accepts the invitation themselves.');await pause(2000);await accept.click();
     await a.page.waitForFunction(()=>document.querySelector('#gameCount').textContent==='2');show(a);await pause(2000);
+    cue('Договоритесь в чате. Игровая сеть ещё выключена.','Arrange the match in chat. The game network is still off.');
     await point(a,'#gameMessage');await a.page.fill('#gameMessage','Кто создаёт матч?');await a.page.press('#gameMessage','Enter');
     await b.page.fill('#gameMessage','Я создам.');await b.page.press('#gameMessage','Enter');await a.page.locator('#gameHistory').getByText('Я создам.',{exact:true}).waitFor();markPoster();await pause(3500);
   });
@@ -291,6 +303,10 @@ module.exports=async({a,b})=>{
   await b.page.fill('#helpSearch','Search older messages');
   assert(await b.page.locator('[data-help-topic=messages]').isVisible());
   assert((await b.page.locator('[data-help-topic=messages]').innerText()).includes('Ctrl+F'));
+  await b.page.fill('#helpSearch','quotation');
+  assert(await b.page.locator('[data-help-topic=messages]').isVisible());
+  await b.page.fill('#helpSearch','File transfers');
+  assert(await b.page.locator('[data-help-topic=attachments]').isVisible());
   await b.page.fill('#helpSearch','download');assert(await b.page.locator('[data-help-topic=storage]').isVisible());
   await b.page.fill('#helpSearch','');await screenshot(b,'help-en');
   for(const width of [900,1100,1440]){

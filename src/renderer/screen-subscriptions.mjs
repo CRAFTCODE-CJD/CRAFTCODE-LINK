@@ -1,10 +1,12 @@
-/* Optional per-viewer screen and system-sound demand. Voice and cameras are not
- * subscriptions. The host resolves current roster identities, never a sender-
+/* Optional per-viewer screen and system-sound demand. Voice and isolated
+ * camera RTP lanes are not subscriptions. A legacy source can still reuse its
+ * single video lane and therefore needs an explicit viewer on a modern host.
+ * The host resolves current roster identities, never a sender-
  * supplied slot alone. Capability is agreed on the existing endpoint's offer/
  * answer; a legacy endpoint continues receiving the previous full media set.
  */
-const VERSION=1;
-const screenRoles=new Set(['screen','system']);
+const VERSION=2;
+const screenRoles=new Set(['screen','system','camera']);
 const record=value=>!!value && typeof value==='object' && !Array.isArray(value);
 const exact=(value,keys)=>record(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 const equal=(a,b)=>a===b||!!a&&!!b&&a.peerId===b.peerId&&a.slot===b.slot;
@@ -14,7 +16,8 @@ export class ScreenSubscriptions {
 
   peer(choice,viewer){
     if(!exact(choice,['peerId','slot']) || typeof choice.peerId!=='string' || !Number.isInteger(choice.slot))return null;
-    return this.media.peers.find(p=>p.id===choice.peerId&&p.slot===choice.slot&&p.id!==viewer&&p.sharing===true&&this.media.allowed(p.slot,'screen')&&this.media.videoSource(p.slot)!=='camera')||null;
+    return this.media.peers.find(p=>p.id===choice.peerId&&p.slot===choice.slot&&p.id!==viewer&&p.sharing===true&&this.media.allowed(p.slot,'screen')&&
+      (this.media.visualNeedsSelection?.(p.slot)??this.media.videoSource(p.slot)!=='camera'))||null;
   }
 
   selected(peerId){
@@ -92,8 +95,13 @@ export class ScreenSubscriptions {
 
   permits(ep,slot,role){
     if(!this.enabled||!ep.screenSubscriptions||!screenRoles.has(role))return true;
-    if(role==='screen'&&this.media.videoSource(slot)==='camera')return true;
+    if(role==='camera')return this.media.videoSource(slot)==='camera'&&this.media.allowed(slot,'screen')&&
+      !(this.media.visualNeedsSelection?.(slot)??false);
     if(role==='system'&&this.media.videoSource(slot)==='camera')return false;
+    // On v2 endpoints a camera has its own RTP lane. Never promote the
+    // shared screen lane to an automatically forwarded camera lane.
+    if(role==='screen'&&this.media.videoSource(slot)==='camera'&&
+       !(this.media.visualNeedsSelection?.(slot)??false))return false;
     if(this.media.isHost)return this.sees(ep.screenView,ep.id,slot);
     return ep.id===this.media.session.hostId&&slot===this.media.selfSlot&&ep.screenDemand===true;
   }

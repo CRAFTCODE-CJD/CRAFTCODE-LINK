@@ -16,7 +16,7 @@ export class RoomFiles{
     this.player=new ChatPlayer();
     this.self=info.selfId;this.host=info.hostId||'host';this.owner=info.role==='host';if(this.owner)this.host=this.self;
     this.api=api;this.draw=draw;this.error=error;this.channels=new Map();this.entries=new Map();this.local=new Set();this.downloads=new Map();this.requests=new Map();this.closed=false;this.reads=0;
-    this.bulk=new Map();this.senders=new Map();this.rows=new Map();this.chatRows=new Map();this.names=new Map((info.peers||[]).map(p=>[p.id,p.name]));this.lastProgress=0;
+    this.bulk=new Map();this.senders=new Map();this.rows=new Map();this.chatRows=new Map();this.names=new Map((info.peers||[]).map(p=>[p.id,p.name]));this.lastProgress=0;this.recent=new Map();
     // The host can replay a guest's complete inventory only for the lifetime of that channel.
     this.inventories=new Map();
     this.timer=setInterval(()=>this.maintain(),2500);
@@ -25,9 +25,9 @@ export class RoomFiles{
     for(const d of this.downloads.values()){
       if(d.final)continue;
       if(d.unavailableSince){
-        if(now-d.unavailableSince>=RECOVERY_MS)this.cancel(d.v.id).catch(this.error);
+        if(now-d.unavailableSince>=RECOVERY_MS)this.cancel(d.v.id,'failed').catch(this.error);
       }else if(!d.paused && !d.starting && !d.writing && now-d.lastData>=RECOVERY_MS){
-        this.cancel(d.v.id).then(()=>this.error(tr('Источник не ответил за минуту. Можно скачать файл ещё раз.')),this.error);
+        this.cancel(d.v.id,'failed').then(()=>this.error(tr('Источник не ответил за минуту. Можно скачать файл ещё раз.')),this.error);
       }else if(!d.paused && now-d.last>6500){
         d.last=now;d.pending.clear();this.pull(d);
       }
@@ -35,9 +35,10 @@ export class RoomFiles{
   }
   async unavailable(v,temporary){
     this.entries.delete(v.id);
+    if(!temporary)this.recent.delete(v.id);
     const d=this.downloads.get(v.id);
     if(!d||d.final)return;
-    if(!temporary){await this.cancel(v.id);return;}
+    if(!temporary){await this.cancel(v.id,'gone');return;}
     d.unavailableSince ||= Date.now();d.pending.clear();d.blocks.clear();
   }
   detach(peer,ch=this.channels.get(peer)){
@@ -117,7 +118,7 @@ export class RoomFiles{
       }else if(peer!==this.host)return;
       const missing=[...this.downloads.values()].filter(d=>
         !d.final&&d.unavailableSince&&d.v.author===author&&!m.ids.includes(d.v.id));
-      await Promise.all(missing.map(d=>this.cancel(d.v.id)));
+      await Promise.all(missing.map(d=>this.cancel(d.v.id,'gone')));
       return;
     }
     if(m.op==='offer'){
@@ -181,11 +182,12 @@ export class RoomFiles{
   }
   async start(v){
     if(this.closed||!this.entries.has(v.id)||this.downloads.has(v.id))return;
+    this.recent.delete(v.id);
     const d={v,bulk:this.bulk.has(v.author)&&(this.owner||v.author===this.host),rate:0,sample:performance.now(),samplePos:0,pos:0,pending:new Set(),blocks:new Map(),last:Date.now(),lastData:Date.now(),starting:true};this.downloads.set(v.id,d);this.draw();
     try{
       d.token=await this.api({op:'begin',meta:leaf(v)});if(this.closed||this.downloads.get(v.id)!==d){await this.api({op:'cancel',id:d.token});return;}
       d.starting=false;d.lastData=Date.now();if(!v.size){const r=await this.api({op:'put',id:d.token,pos:0,data:''});this.saved(d,r);}else this.pull(d);this.draw();
-    }catch(e){if(this.downloads.get(v.id)===d){await this.cancel(v.id);throw e;}}
+    }catch(e){if(this.downloads.get(v.id)===d){await this.cancel(v.id,'failed');throw e;}}
   }
   pull(d){
     if(this.closed||this.downloads.get(d.v.id)!==d||d.paused||d.unavailableSince||d.final||d.starting||d.writing||!this.entries.has(d.v.id))return;
@@ -224,14 +226,52 @@ export class RoomFiles{
       }
       d.pos=r.pos;d.lastData=Date.now();
       if(r.done){this.saved(d,r);break;}
-    }}catch(e){if(this.downloads.get(v.id)===d){await this.cancel(v.id);throw e;}}finally{d.writing=false;this.pull(d);const now=performance.now();if(d.final||now-this.lastProgress>180){this.lastProgress=now;this.draw();}}
+    }}catch(e){if(this.downloads.get(v.id)===d){await this.cancel(v.id,'failed');throw e;}}finally{d.writing=false;this.pull(d);const now=performance.now();if(d.final||now-this.lastProgress>180){this.lastProgress=now;this.draw();}}
   }
   saved(d,result){
     if(this.closed||this.downloads.get(d.v.id)!==d)return;
     d.final=result.path;d.blocks.clear();d.pending.clear();
     if(result.released)for(const [id,old] of this.downloads)if(old.token===result.released)this.downloads.delete(id);
   }
-  async cancel(id){const d=this.downloads.get(id);if(!d)return;d.paused=true;d.blocks.clear();d.pending.clear();this.downloads.delete(id);if(d.token)await this.api({op:'cancel',id:d.token});this.draw();}
+  async cancel(id,status='cancelled'){
+    const d=this.downloads.get(id);if(!d||d.final)return;
+    if(status!=='gone'){
+      this.recent.delete(id);if(this.recent.size>=80)this.recent.delete(this.recent.keys().next().value);
+      this.recent.set(id,{v:d.v,status,pos:d.pos});
+    }
+    d.paused=true;d.blocks.clear();d.pending.clear();this.downloads.delete(id);if(d.token)await this.api({op:'cancel',id:d.token});this.draw();
+  }
+  pause(id,paused){
+    const d=this.downloads.get(id);
+    if(!d||d.final||d.starting||!this.entries.has(id)||d.paused===paused)return;
+    d.paused=paused;d.pending.clear();d.rate=0;d.sample=performance.now();d.samplePos=d.pos;
+    if(!paused){d.last=d.lastData=Date.now();d.blocks.clear();this.pull(d);}this.draw();
+  }
+  sampleRate(d){
+    const now=performance.now(),elapsed=now-d.sample;
+    if(elapsed>=600){d.rate=(d.pos-d.samplePos)*1000/elapsed;d.sample=now;d.samplePos=d.pos;}
+    return d.paused||d.unavailableSince||d.starting?0:d.rate;
+  }
+  transferSnapshot(){
+    if(this.closed)return [];
+    const entries=new Map(this.entries);
+    for(const [id,d] of this.downloads)if(!entries.has(id))entries.set(id,d.v);
+    for(const [id,item] of this.recent)if(!entries.has(id))entries.set(id,item.v);
+    return [...entries.values()].map(v=>{
+      const d=this.downloads.get(v.id),own=this.local.has(v.id),available=this.entries.has(v.id),previous=this.recent.get(v.id);
+      const status=d?.final?'saved':d?.starting?'preparing':d?.unavailableSince?'reconnecting':d?.paused?'paused':d?'receiving':previous?.status||'offered';
+      const actions=own?[]:d?.final?['reveal']:d?[...(available&&!d.starting?[d.paused?'resume':'pause']:[]),'cancel']:available?['download']:[];
+      return {scope:'room',id:v.id,name:v.name,location:own?tr('Вы'):this.names.get(v.author)||tr('Участник'),size:v.size,done:d?.final?v.size:d?.pos||previous?.pos||0,
+        direction:own?'out':'in',status,rate:d&&!d.final?this.sampleRate(d):0,actions,time:v.seenAt};
+    });
+  }
+  async transferAction(id,action){
+    if(!this.transferSnapshot().some(row=>row.id===id&&row.actions.includes(action)))throw Error(tr('Вложение недоступно. Попросите друга поделиться им снова.'));
+    if(action==='download')return this.start(this.entries.get(id));
+    if(action==='cancel')return this.cancel(id);
+    if(action==='pause'||action==='resume')return this.pause(id,action==='pause');
+    if(action==='reveal')return this.api({op:'reveal',id:this.downloads.get(id).token});
+  }
   render(container,chat=false){
     const cache=chat?this.chatRows:this.rows;
     const scroll=chat&&container.parentElement,wasAtEnd=scroll&&scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<90;
@@ -264,9 +304,7 @@ export class RoomFiles{
         else if(d){
           progress=text('small','');detail.append(progress);
           meter=document.createElement('progress');meter.max=v.size||1;meter.setAttribute('aria-label',v.name);row.append(meter);
-          if(available&&!d.starting)actions.append(btn(d.paused?'Продолжить':'Пауза',()=>{
-            d.paused=!d.paused;d.pending.clear();if(!d.paused){d.last=d.lastData=Date.now();d.blocks.clear();this.pull(d);}this.draw();
-          },'pause'));
+          if(available&&!d.starting)actions.append(btn(d.paused?'Продолжить':'Пауза',()=>this.pause(v.id,!d.paused),'pause'));
           if(!available)detail.append(text('small',tr('Ждём повторного подключения до минуты…')));
           actions.append(btn('Отмена',()=>this.cancel(v.id)));
         }else{
@@ -300,10 +338,9 @@ export class RoomFiles{
         saved={row,key,progress,meter};cache.set(v.id,saved);
       }
       if(saved.progress){
-        const now=performance.now(),elapsed=now-d.sample;
-        if(elapsed>=600){d.rate=(d.pos-d.samplePos)*1000/elapsed;d.sample=now;d.samplePos=d.pos;}
+        const rate=this.sampleRate(d);
         saved.meter.value=d.pos;
-        saved.progress.textContent=transferText(d.pos,v.size,d.paused?0:d.rate);
+        saved.progress.textContent=transferText(d.pos,v.size,rate);
       }
       rows.push(saved.row);
     }
@@ -322,7 +359,7 @@ export class RoomFiles{
       cache.clear();
     }
     this.senders.clear();this.channels.clear();this.bulk.clear();this.inventories.clear();
-    this.entries.clear();this.local.clear();this.requests.clear();this.names.clear();this.downloads.clear();
+    this.entries.clear();this.local.clear();this.requests.clear();this.names.clear();this.downloads.clear();this.recent.clear();
     this.api({op:'clear'}).catch(()=>{});
     this.draw();
   }

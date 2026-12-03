@@ -6,6 +6,7 @@ const {setTimeout:delay}=require('node:timers/promises');
 const {DirectService}=require('../src/direct/service.cjs');
 const {ProfileStore,friend}=require('../src/direct/identity.cjs');
 const {chatCommand}=require('../src/direct/personal-chats.cjs');
+const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
 const {createRoomCertificate,fingerprintOf}=require('../src/core/certificate.cjs');
 
 const certificate=createRoomCertificate();
@@ -303,14 +304,20 @@ test('private attachments require a confirmed peer and a receiver click; TLS tra
   };
   const first=await offer(), fields={messageId:first.id};
   assert.equal(first.attachment.state,'offered');assert.deepEqual(fs.readdirSync(downloads),[]);
+  const transferScope=s=>({profileId:s.me.id,profileDevice:s.me.device});
+  const transferRow=()=>transferStatus(b,{op:'transfer-status',...transferScope(b)}).find(r=>r.id===first.id);
+  const transferOp=action=>transferAction(b,{op:'transfer-action',...transferScope(b),scope:'dm',contact:a.me.id,id:first.id,action});
+  assert.equal(transferRow().status,'offered');assert.deepEqual(transferRow().actions,['download']);
+  assert(!JSON.stringify(transferRow()).includes(fixture));
   await assert.rejects(call(b,a,'preview',fields));await assert.rejects(call(b,a,'reveal',fields));
   assert.equal(first.attachment.sha,crypto.createHash('sha256').update(payload).digest('hex'));
   assert.equal(fs.readFileSync(a.store.chatHistory.file).includes(Buffer.from(fixture)),false);
   await a.stop();await wait(()=>b.linksTo(a.me.id).length===0);a=open('a',undefined,io);await connect(a,b);
   await wait(()=>history(b,a).messages[0].attachment.state==='offered');
-  await call(b,a,'download',fields);
+  await transferOp('download');
   await wait(()=>history(b,a).messages[0].attachment.state==='saved');
-  const location=await call(b,a,'reveal',fields);
+  assert.equal(transferRow().status,'saved');assert.equal(transferRow().done,payload.length);
+  const location=await transferOp('reveal');
   assert.deepEqual(fs.readFileSync(location),payload);
   const photo=await call(b,a,'preview',fields);assert.equal(photo.type,'image/png');assert.deepEqual(photo.bytes,payload);
   b.strict=true;
@@ -322,6 +329,7 @@ test('private attachments require a confirmed peer and a receiver click; TLS tra
   const second=await offer(),id2={messageId:second.id},folder=path.dirname(location);
   await call(b,a,'download',id2);await wait(()=>history(b,a).messages.at(-1).attachment.pos>0);
   await call(b,a,'cancel',id2);assert.deepEqual(fs.readdirSync(folder),[path.basename(location)]);
+  assert.equal(transferStatus(b,{op:'transfer-status',...transferScope(b)}).find(r=>r.id===second.id).status,'cancelled');
   fs.writeFileSync(fixture,Buffer.from('source was replaced'));
   await call(b,a,'download',id2);await wait(()=>history(b,a).messages.at(-1).attachment.state==='failed');
   await wait(()=>fs.readdirSync(folder).length===1);
@@ -350,6 +358,7 @@ test('private attachments require a confirmed peer and a receiver click; TLS tra
   const third={messageId:history(b,a).messages.at(-1).id};
   await call(b,a,'download',third);await wait(()=>history(b,a).messages.at(-1).attachment.pos>0);
   b.forget(a.me.id,true);await wait(()=>fs.readdirSync(folder).every(name=>!name.endsWith('.part')));
+  assert.equal(transferStatus(b,{op:'transfer-status',...transferScope(b)}).length,0);
   await assert.rejects(call(b,a,'download',third));assert.equal(b.chats.footprint().messages,0);
   assert.equal(a.store.chatHistory.db.prepare("SELECT count(*) AS n FROM attachment_data WHERE kind='clip'").get().n,1);
   chatCommand(a,{op:'chat-clear',id:b.me.id});
@@ -595,4 +604,70 @@ test('blocking an offline contact cancels queued text across a restart and renew
   assert.deepEqual(history(a,b).messages,[]);assert.deepEqual(history(b,a).messages,[]);
   send(a,b,'После подтверждения');await wait(()=>history(a,b).messages[0].status==='delivered');
   assert.equal(history(b,a).messages[0].text,'После подтверждения');
+});
+
+const sendReply=(s,peer,text,replyTo,clientId=crypto.randomUUID())=>chatCommand(s,{
+  op:'chat-send',profileId:s.me.id,profileDevice:s.me.device,id:peer.me.id,text,clientId,replyTo});
+
+test('text replies keep encrypted references through offline restart, both directions, retries and read receipts',async t=>{
+  const open=lab(t);let a=open('a','A'),b=open('b','B');await befriend(a,b);
+  const original=crypto.randomUUID(),back=crypto.randomUUID(),answer=crypto.randomUUID();
+  const phrase='Private fixture text '+('😀'.repeat(240));
+  send(a,b,phrase,original);await wait(()=>history(a,b).messages[0].status==='delivered');
+  const wire=[];
+  const bLink=b.linksTo(a.me.id)[0],transmit=bLink.send.bind(bLink);
+  bLink.send=m=>{if(m.kind==='friend-text')wire.push(m);return transmit(m);};
+  sendReply(b,a,'Reply to incoming',original,back);await wait(()=>history(b,a).messages.at(-1).status==='delivered');
+  const left=history(a,b).messages.at(-1),right=history(b,a).messages.at(-1);
+  assert.equal(left.replyTo.direction,'out');assert.equal(right.replyTo.direction,'in');
+  assert.equal(left.replyTo.id,original);assert.equal(right.replyTo.id,original);
+  assert.equal(Array.from(left.replyTo.text).length,160);assert.equal(left.replyTo.text,right.replyTo.text);
+  assert.deepEqual(wire[0].replyTo,{id:original,direction:'in'});assert(!JSON.stringify(wire[0]).includes('Private fixture text'));
+  chatCommand(a,{op:'chat-read',profileId:a.me.id,id:b.me.id,ids:[back]});
+  await wait(()=>history(b,a).messages.at(-1).status==='read');
+  await b.stop();await wait(()=>!a.linksTo(b.me.id).length);
+  sendReply(a,b,'Reply to own',original,answer);
+  assert.equal(history(a,b).messages.at(-1).replyTo.direction,'out');assert.equal(history(a,b).messages.at(-1).status,'pending');
+  sendReply(a,b,'Reply to own',original,answer);assert.equal(history(a,b).messages.length,3);
+  assert.throws(()=>sendReply(a,b,'Reply to own',back,answer));
+  assert.throws(()=>send(a,b,'Reply to own',answer));
+  assert(!fs.readFileSync(a.chats.storage.file).includes(Buffer.from(original)));
+  assert(!fs.readFileSync(a.chats.storage.file).includes(Buffer.from('Private fixture text')));
+  await a.stop();a=open('a');b=open('b');
+  assert.equal(history(a,b).messages.at(-1).replyTo.id,original);
+  await connect(a,b);await wait(()=>history(a,b).messages.at(-1).status==='delivered');
+  assert.equal(history(b,a).messages.at(-1).replyTo.direction,'in');assert.equal(history(b,a).messages.at(-1).replyTo.id,original);
+  assert.equal(history(b,a).messages.length,3);
+});
+
+test('reply validation uses current conversation, device and available original; absent original does not block delivery',async t=>{
+  const open=lab(t),a=open('a','A'),b=open('b','B'),c=open('c','C');await befriend(a,b);a.setFriend(friend(c.me,'friend'));
+  const bc=crypto.randomUUID(),other=crypto.randomUUID();send(a,b,'Original',bc);send(a,c,'Unrelated',other);
+  await wait(()=>history(a,b).messages[0].status==='delivered');
+  const cmd={op:'chat-send',id:b.me.id,profileId:a.me.id,profileDevice:a.me.device,text:'Fixture response',replyTo:bc};
+  assert.throws(()=>chatCommand(a,{...cmd,profileDevice:b.me.device}));
+  assert.throws(()=>chatCommand(a,{...cmd,profileDevice:undefined}));
+  assert.throws(()=>chatCommand(a,{...cmd,replyTo:other}));
+  assert.throws(()=>chatCommand(a,{...cmd,replyTo:{id:bc,text:'untrusted'}}));
+  assert.throws(()=>chatCommand(a,{...cmd,clientId:bc}));
+  assert.equal(a.chats.replyTarget(b.me.id,a.chats.epoch(a.contact(b.me.id)),{id:bc,direction:'in'},'other'),null);
+  assert.equal(a.chats.replyTarget(b.me.id,a.chats.epoch(a.contact(b.me.id)),{id:other,direction:'out'},'other'),null);
+  chatCommand(b,{op:'chat-clear',id:a.me.id});
+  sendReply(a,b,'Original cleared on receiver',bc);await wait(()=>history(a,b).messages.at(-1).status==='delivered');
+  assert.equal(history(a,b).messages.at(-1).replyTo.id,bc);assert.equal(history(b,a).messages[0].replyTo,undefined);
+  send(a,b,'Following message');await wait(()=>history(b,a).messages.length===2);
+  chatCommand(a,{op:'chat-clear',id:b.me.id});assert.throws(()=>chatCommand(a,cmd));
+  assert.equal(history(a,b).messages.length,0);assert.equal(history(a,c).messages[0].id,other);
+});
+
+test('reply compatibility preserves ordinary text and ACK for peers without negotiated reply support',async t=>{
+  const open=lab(t),a=open('a','A'),b=open('b','Legacy B');
+  const signal=b.friendSignal.bind(b);b.friendSignal=kind=>{const m=signal(kind);delete m.replies;return m;};
+  await befriend(a,b);
+  assert.equal(a.linksTo(b.me.id)[0].replyCapable,false);
+  const wire=[],link=a.linksTo(b.me.id)[0],transmit=link.send.bind(link);link.send=m=>{if(m.kind==='friend-text')wire.push(m);return transmit(m);};
+  const original=crypto.randomUUID();send(a,b,'Before capability',original);await wait(()=>history(a,b).messages[0].status==='delivered');
+  sendReply(a,b,'Compatible text',original);await wait(()=>history(a,b).messages.at(-1).status==='delivered');
+  assert.equal(history(a,b).messages.at(-1).replyTo.id,original);assert.equal(history(b,a).messages.at(-1).text,'Compatible text');
+  assert.equal(history(b,a).messages.at(-1).replyTo,undefined);assert(wire.every(m=>!Object.hasOwn(m,'replyTo')));
 });

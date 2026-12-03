@@ -87,6 +87,7 @@ async function run(){
   await host.click('#shareBtn');
   const sound=host.locator('#withSystemAudio');if(await sound.isChecked())await sound.uncheck();
   await host.locator('.source-card').first().click();await host.click('#startShare');
+  await guest.locator('.voice-tile[data-slot="0"] .tile-watch').click();
   await guest.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
   assert(await host.locator('#watchBufferBox').isHidden());
   assert.equal(await guest.inputValue('#watchBuffer'),'0');

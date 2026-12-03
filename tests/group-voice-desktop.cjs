@@ -125,7 +125,7 @@ async function run({a,b,open,create}){
   console.log('PASS group owner outside call, two members have decoded audio',fromHost,fromGuest);
   await b.page.click('#shareBtn');await b.page.locator('#sourcesGrid button').first().click();
   if(await b.page.locator('#withSystemAudio').isEnabled())await b.page.uncheck('#withSystemAudio');
-  await b.page.click('#startShare');const received=await video(c.page);
+  await b.page.click('#startShare');await peerTile.locator('.tile-watch').click();const received=await video(c.page);
   console.log('PASS group screen decoded on other member',received);
   await c.page.locator('#voiceGrid .voice-tile').filter({hasText:'Борис'}).waitFor();
   await join(a.page);await count(c.page,3);
