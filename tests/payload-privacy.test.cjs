@@ -9,7 +9,9 @@ const {verifyPayloadPrivacy,verifySourcePrivacy,sourceIncluded}=require('../scri
 
 async function fixture(t){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-release-privacy-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  // Windows can briefly retain directory handles while removing the fixture's
+  // junction. Retry the disposable fixture cleanup, not the privacy assertion.
+  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const payload=path.join(root,'payload');await fs.mkdir(payload);
   await fs.writeFile(path.join(payload,'CRAFTCODE-LINK.exe'),'MZ synthetic executable');
   return {root,payload};

@@ -139,9 +139,9 @@ test('room diagnostics report a bounded estimated audio budget and a strict voic
   const state={environment:{},session:{role:'host',selfId:'host'},peers:[{id:'host',slot:0},{id:'viewer',slot:1}],
     stats:new Map([['viewer',sample]])};
   assert.match(roomReport(state),/Расчётный резерв полосы для звука · 560 кбит\/с/);
-  assert.match(roomReport(state),/Приоритет голоса: получен сигнал ухудшения воспроизведения/);
+  assert.match(roomReport(state),/Голос: получен сигнал ухудшения воспроизведения/);
   sample.audioReserveBps=Infinity;sample.voicePressure='true';
-  assert.doesNotMatch(roomReport(state),/Расчётный резерв полосы|Приоритет голоса/);
+  assert.doesNotMatch(roomReport(state),/Расчётный резерв полосы|Голос: получен сигнал/);
 });
 
 test('outgoing audio payload bitrate requires a live sender and fresh counter intervals',()=>{
@@ -161,10 +161,10 @@ test('outgoing audio payload bitrate requires a live sender and fresh counter in
 });
 
 test('report distinguishes receiver time stretch, native buffer floor and actual sender rate',()=>{
-  const sample={available:310000,video:[],inbound:[],systemPressure:true,audioCritical:true,
+  const sample={available:310000,video:[],inbound:[],systemPressure:true,
     audio:[{mid:'2',concealedPct:8.9,jitterMs:15,bufferMs:488.1,targetMs:400,minimumMs:80,
       intervalSeconds:2,acceleratedPct:3.25,deceleratedPct:1.75,lostPackets:1,discardedPackets:4,concealmentEvents:8}],
-    audioTx:[{role:'system',slot:0,bitrate:102000,cap:128000}]};
+    audioTx:[{role:'system',slot:0,bitrate:102000,cap:192000}]};
   const state={environment:{},session:{role:'host',selfId:'host'},peers:[{id:'host',slot:0},{id:'viewer',slot:1}],
     stats:new Map([['viewer',sample]])};
   const report=roomReport(state);
@@ -172,7 +172,9 @@ test('report distinguishes receiver time stretch, native buffer floor and actual
   assert.match(report,/Цель буфера 400.0 мс · сетевой минимум 80.0 мс/);
   assert.match(report,/ускорение 3.25% · замедление 1.75%/);
   assert.match(report,/Потери аудиопакетов 1 · отброшено 4 · событий маскирования 8/);
-  assert.match(report,/полезный битрейт 102 кбит\/с · лимит 128 кбит\/с/);
+  assert.match(report,/Звук экрана: получен сигнал ухудшения воспроизведения/);
+  assert.match(report,/полезный битрейт 102 кбит\/с · лимит 192 кбит\/с/);
+  assert.doesNotMatch(report,/ограничено видео|Приоритет звука экрана/);
   sample.audio[0]={mid:'2',concealedPct:null,targetMs:null,acceleratedPct:NaN};
   assert.doesNotMatch(roomReport(state),/Цель буфера|коррекция темпа:|Потери аудиопакетов/);
 });

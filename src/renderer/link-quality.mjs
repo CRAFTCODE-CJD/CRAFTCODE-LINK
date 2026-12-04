@@ -13,15 +13,14 @@ const trackCount=value=>Number.isSafeInteger(value)&&value>=0?Math.min(value,8):
 export function mediaAudioReserve(tracks){
   return Math.max(84000,trackCount(tracks?.voice??1)*84000+trackCount(tracks?.system??0)*224000);
 }
-// A receiver reports specifically *voice* discontinuity, not every silent
-// concealment or a rough video. Fresh sample deltas come from audioContinuity.
+// Diagnostic feedback distinguishes experienced voice and screen-sound
+// discontinuity. Neither audio-only flag is a video quality constraint.
 export function voicePlayoutPressure(samples=[]){
   return samples.some(s=>/^\d+$/.test(s.mid)&&Number(s.mid)%3===0&&
     Number.isFinite(s.concealedPct)&&s.concealedPct>1.5&&Number.isFinite(s.jitterMs)&&s.jitterMs>12);
 }
 // Screen audio can conceal samples even on a healthy network (for example,
-// after capture starvation). The sender still needs its own transport evidence
-// before admitting this report as a bandwidth constraint.
+// after capture starvation). Keep this signal separate from video adaptation.
 export function systemPlayoutPressure(samples=[]){
   return samples.some(s=>/^\d+$/.test(s.mid)&&Number(s.mid)%3===2&&Number.isFinite(s.concealedPct)&&s.concealedPct>1.5&&
     ((Number.isFinite(s.jitterMs)&&s.jitterMs>12) || s.discardedPackets>0 || s.lostPackets>0));
@@ -29,25 +28,22 @@ export function systemPlayoutPressure(samples=[]){
 export class LinkQuality {
   constructor(){
     this.level=levels.length;this.bad=0;this.good=0;this.cpu=false;this.cpuCount=0;this.cpuGood=0;
-    this.audioCritical=false;this.audioCriticalBad=0;this.audioCriticalGood=0;
   }
   observeRoute(pairId) {
     if (!pairId || pairId === this.pairId) return;
     this.pairId = pairId;
     this.baseRtt = undefined;
     this.good = this.bad = 0;
-    this.audioCriticalBad=this.audioCriticalGood=0;
     this.stableRtts = [];
     // Keep the sender ceiling until the new path has delivered clean samples.
   }
 
-  sample({available,rttMs,video,active,receiverPressure=false,voicePressure=false,systemPressure=false,audioTracks,pairId}){
+  sample({available,rttMs,video,active,receiverPressure=false,audioTracks,pairId}){
     this.observeRoute(pairId);
-    const before=this.level,oldCpu=this.cpu,oldCritical=this.audioCritical;
+    const before=this.level,oldCpu=this.cpu;
     if(!active || !video.length){
       this.level=levels.length;this.cpu=false;this.good=this.bad=this.cpuCount=this.cpuGood=0;this.stableRtts=[];
-      this.audioCritical=false;this.audioCriticalBad=this.audioCriticalGood=0;
-      return this.level!==before || this.cpu!==oldCpu || this.audioCritical!==oldCritical;
+      return this.level!==before || this.cpu!==oldCpu;
     }
     if(Number.isFinite(rttMs))this.baseRtt=Math.min(this.baseRtt??rttMs,rttMs);
     const loss=video.some(v=>v.fractionLost>=0.04);
@@ -69,7 +65,7 @@ export class LinkQuality {
     // RTT floor only after sustained headroom and clean, consistently higher RTT.
     let queued=Number.isFinite(rttMs) && rttMs>(this.baseRtt??rttMs)+85;
     const headroom = measured && budget > (levels[this.level]?.budget ?? levels.at(-1).budget);
-    if (queued && headroom && !loss && !receiverPressure && !voicePressure && !systemPressure && video.every(v=>(v.reason==='none' || v.reason==='bandwidth') && v.fps>0)) {
+    if (queued && headroom && !loss && !receiverPressure && video.every(v=>(v.reason==='none' || v.reason==='bandwidth') && v.fps>0)) {
       this.stableRtts ??= [];
       this.stableRtts.push(rttMs);
       if (this.stableRtts.length >= 8) {
@@ -83,29 +79,19 @@ export class LinkQuality {
     } else this.stableRtts = [];
     // Chromium can already be reducing spatial detail while meeting the requested
     // cadence. A low estimate and that label alone must not impose another ceiling.
-    // Audio loss on its own does not prove congestion. Use the local route's
-    // estimate, loss, excess RTT or measured bandwidth-limited cadence too.
-    const hasSystem=trackCount(audioTracks?.system)>0;
-    const systemConstrained=hasSystem&&systemPressure&&((measured&&budget<600000)||loss||(queued&&!headroom)||bandwidthSlow);
-    this.audioCriticalBad=systemConstrained?Math.min(2,this.audioCriticalBad+1):0;
-    if(this.audioCriticalBad>=2)this.audioCritical=true;
+    // Audio-only discontinuity is diagnostic: use the existing video and
+    // transport pressure policy, with the budget for active audio tracks.
+    // Do not impose a separate audio-first video rung or block recovery.
     const delivering=video.some(v=>v.fps>0 && (Number.isFinite(v.fractionLost) || Number.isFinite(rttMs)));
-    const systemClean=delivering&&!systemPressure&&!receiverPressure&&!voicePressure&&!loss&&!queued&&!bandwidthSlow;
-    this.audioCriticalGood=systemClean?Math.min(5,this.audioCriticalGood+1):0;
-    if(this.audioCriticalGood>=5||!hasSystem)this.audioCritical=false;
-    const pressured=receiverPressure || voicePressure || systemConstrained || loss || queued || bandwidthSlow;
+    const pressured=receiverPressure || loss || queued || bandwidthSlow;
     if(receiverPressure && (loss || queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-2));
     else if(loss && (queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-1));
-    // Voice can be starved before video visibly loses frames. After sustained
-    // measured voiced-sample concealment, yield one additional video rung on
-    // this recipient's link, even when the bandwidth estimate is still high.
-    if(voicePressure)wanted=Math.min(wanted,Math.max(0,this.level-1));
     if(pressured && wanted<this.level){
       this.good=0;this.bad+=receiverPressure && loss?2:1;
       if(this.bad>=2){this.level=wanted;this.bad=0;}
     }else{
       this.bad=0;
-      const clean=delivering && !receiverPressure && !voicePressure && !systemConstrained && !this.audioCritical && !loss && !queued && !cpu && (!bandwidthSlow || headroom);
+      const clean=delivering && !receiverPressure && !loss && !queued && !cpu && (!bandwidthSlow || headroom);
       this.good=clean?this.good+1:0;
       const measuredHeadroom=measured && wanted>this.level;
       if(this.level<levels.length && this.good>=(measuredHeadroom?3:7)){
@@ -115,13 +101,12 @@ export class LinkQuality {
         this.good=0;
       }
     }
-    return before!==this.level || oldCpu!==this.cpu || oldCritical!==this.audioCritical;
+    return before!==this.level || oldCpu!==this.cpu;
   }
   limits(content){
     const level=levels[this.level];
     const [height,fps]=level?.[content==='detail'?'detail':'motion'] || [0,60];
     const cpuHeight = content==='detail' ? 1080 : 720;
-    if(this.audioCritical)return {height:Math.min(height||Infinity,360),fps:Math.min(fps,15),bitrate:Math.min(level?.rate??Infinity,260000)};
     return {height:this.cpu?Math.min(height || Infinity,cpuHeight):height,
       fps:this.cpu?Math.min(30,fps):fps,bitrate:level?.rate??Infinity};
   }

@@ -3,9 +3,12 @@
 // signal passes through the real protected capture, Opus, and receiver mixer.
 // node tests/screen-sync-audio-desktop.cjs [app-entry]
 // LINK_QA_AUDIO_PHASE_SECONDS=8 (8..90), LINK_QA_AUDIO_PHASES=clear,ipc,burst,...
-// Optionally select the same 720p30 profile and numeric VIDEO_CAP (in Mbps)
-// in both clients' UI for an independent matched network comparison.
+// Optionally select 720p30 and numeric VIDEO_CAP (in Mbps) in the host UI
+// for an independent matched network comparison. VIDEO_PROFILE can explicitly
+// select a larger canvas and matching profile (e.g. 1440p60/32 Mbps).
 // LINK_QA_AUDIO_NETWORK_MBPS=1.6 (0.25..5 private-fixture cap only).
+// Set LINK_QA_AUDIO_VERIFY_CAPS=1 to require the ordinary sender ceilings
+// throughout the observed windows (no extra screen-audio emergency cap).
 // For sparse-video recovery: LINK_QA_AUDIO_PHASE_SECONDS=25,
 // LINK_QA_AUDIO_PHASES=moving-clear,weak,static-recovered,resume-motion
 const assert=require('node:assert/strict');
@@ -23,8 +26,13 @@ const seconds=Number(process.env.LINK_QA_AUDIO_PHASE_SECONDS||8);
 assert(Number.isInteger(seconds)&&seconds>=8&&seconds<=90,'Invalid phase duration');
 const videoCap=process.env.LINK_QA_AUDIO_VIDEO_CAP;
 assert(videoCap===undefined||['0','2','4','8','12','20','32'].includes(videoCap),'Invalid video cap');
+const videoProfile=process.env.LINK_QA_AUDIO_VIDEO_PROFILE;
+assert(videoProfile===undefined||['720p30','720p60','1080p30','1080p60','1440p30','1440p60'].includes(videoProfile),'Invalid video profile');
+const [canvasHeight,canvasFps]=(videoProfile||'720p30').split('p').map(Number);
+const canvasWidth={720:1280,1080:1920,1440:2560}[canvasHeight];
 const networkMbps=Number(process.env.LINK_QA_AUDIO_NETWORK_MBPS||1.6);
 assert(Number.isFinite(networkMbps)&&networkMbps>=.25&&networkMbps<=5,'Invalid private-network fixture cap');
+const verifyCaps=process.env.LINK_QA_AUDIO_VERIFY_CAPS==='1';
 const phases=[
   {name:'clear'},
   {name:'ipc',pcm:{readDelayMs:18,readDelayPeriodMs:200}},
@@ -135,11 +143,15 @@ async function installPCMMonitor({sender}){
   }]))});
 }
 
-function installPicture(){
+function installPicture({width,height,fps}){
   navigator.mediaDevices.getDisplayMedia=async()=>{
     await window.qaConsumeSelection();
-    const c=document.createElement('canvas');c.width=1280;c.height=720;
+    const c=document.createElement('canvas');c.width=width;c.height=height;
     const ctx=c.getContext('2d',{alpha:false}),tile=document.createElement('canvas');tile.width=256;tile.height=160;
+    // Keep the timing markers in the same normalized positions. The larger
+    // fixture renders a whole moving QHD scene, not a 720p capture upscaled
+    // by the encoder or a nominal 60 FPS preference applied to 30 FPS input.
+    const scale=height/720;ctx.scale(scale,scale);
     const brush=tile.getContext('2d',{alpha:false});let seed=167;
     const random=()=>seed=seed*16807%2147483647;
     for(let i=0;i<700;i++){
@@ -150,20 +162,27 @@ function installPicture(){
     window.qaVideoDraws=0;
     const draw=()=>{
       lastDraw=performance.now();window.qaVideoDraws++;
-      ctx.fillStyle=pattern;ctx.fillRect(0,0,c.width,c.height);
+      ctx.fillStyle=pattern;
+      if(scale>1&&window.qaMovingVideo){
+        // Pan the repeated texture in the high-resolution scenario so frame
+        // changes cover most of the picture, with a large deterministic motion
+        // load as well as independent visible objects and timing pulses.
+        ctx.save();ctx.translate(frame*3%256,frame*2%160);
+        ctx.fillRect(-256,-160,1280+256,720+160);ctx.restore();
+      }else ctx.fillRect(0,0,1280,720);
       if(window.qaMovingVideo)for(let i=0;i<24;i++){
         ctx.fillStyle=i%2?'#194459':'#a3833a';
-        const x=(i*157+frame*(1+i%3)*3)%c.width,y=(i*37+140+Math.round(20*Math.sin((frame+i)/20)))%c.height;
+        const x=(i*157+frame*(1+i%3)*3)%1280,y=(i*37+140+Math.round(20*Math.sin((frame+i)/20)))%720;
         ctx.fillRect(x,y,50,32);ctx.fillStyle='#c7e7b3';ctx.fillRect(x+4,y-8,36,5);
       }
       ctx.save();ctx.scale(2,2);ctx.fillStyle='#40484a';ctx.fillRect(0,0,640,80);window.qaDrawPulse(ctx,Date.now());ctx.restore();
       frame++;
     };
-    draw();const stream=c.captureStream(30),track=stream.getVideoTracks()[0];
+    draw();const stream=c.captureStream(fps),track=stream.getVideoTracks()[0];
     const timer=setInterval(()=>{
       if(track.readyState!=='live'){clearInterval(timer);return;}
       if(!window.qaVideoCadenceMs||performance.now()-lastDraw>=window.qaVideoCadenceMs)draw();
-    },33);
+    },Math.floor(1000/fps));
     return stream;
   };
 }
@@ -279,11 +298,11 @@ async function run(nat){
   await host.exposeBinding('qaConsumeSelection',()=>app.evaluate(({BrowserWindow})=>new Promise((resolve,reject)=>
     globalThis.qaDisplayRequest({frame:BrowserWindow.getAllWindows()[0].webContents.mainFrame,videoRequested:true},
       selection=>selection?.video?.name==='QA timing chart'?resolve(true):reject(Error('Test source was not selected'))))));
-  await host.evaluate(installPicture);
-  if(videoCap!==undefined){
+  await host.evaluate(installPicture,{width:canvasWidth,height:canvasHeight,fps:canvasFps});
+  if(videoCap!==undefined||videoProfile!==undefined){
     if(await host.locator('#studioBtn').isVisible())await host.click('#studioBtn');
     else {await host.click('#settingsBtn');await host.click('[data-pane=stream]');}
-    await host.selectOption('#qualitySelect','720p30');await host.selectOption('#bitrateSelect',videoCap);
+    await host.selectOption('#qualitySelect',videoProfile||'720p30');await host.selectOption('#bitrateSelect',videoCap??'0');
     await host.click('#closeSettingsDialog');
   }
   await host.click('#shareBtn');await host.click('#screenTabBtn');await host.check('#withSystemAudio');
@@ -297,7 +316,8 @@ async function run(nat){
   await wait(2500);
   const startup=await g.evaluate(inbound);assert.equal(startup.state,'connected');assert(nat.stats().forwarded>0,'Media bypassed local network');
   console.log('PCM START '+JSON.stringify({version:require(path.join(path.dirname(entry),'../package.json')).version,route:startup.route,
-    phaseSeconds:seconds,phases:selected.map(p=>p.name),continuousSource:true,clockStressPpm:2000,videoCapMbps:videoCap??null,networkMbps}));
+    phaseSeconds:seconds,phases:selected.map(p=>p.name),continuousSource:true,clockStressPpm:2000,videoCapMbps:videoCap??null,networkMbps,
+    videoProfile:videoProfile??(videoCap!==undefined?'720p30':null),canvas:{width:canvasWidth,height:canvasHeight,fps:canvasFps},verifyCaps}));
 
   for(const phase of selected){
     const drawsBefore=await host.evaluate(({moving,cadenceMs})=>{
@@ -339,7 +359,7 @@ async function run(nat){
     }
     const frames=delta(before.video,after.video,'framesDecoded');
     const marker=compareEvents({...picture,...heard},start+1000,end-1000);
-    const result={phase:phase.name,elapsedSeconds:rounded(elapsed),configuration:{pcm:nativeAfter.config,network:phase.network||null,moving:!!phase.moving,cadenceMs:phase.cadenceMs??33},
+    const result={phase:phase.name,elapsedSeconds:rounded(elapsed),configuration:{pcm:nativeAfter.config,network:phase.network||null,moving:!!phase.moving,cadenceMs:phase.cadenceMs??Math.floor(1000/canvasFps)},
       pcm,measuredAudio:{sender:sender.taps,viewer:viewer.taps},voice:{...voice,advancingWindows:progress('voice')},
       system:{...system,advancingWindows:progress('system')},totalWindows:samples.length-1,video:{frames,decodedFps:rounded(frames/elapsed),draws:drawsAfter-drawsBefore,drawFps:rounded((drawsAfter-drawsBefore)/elapsed),
         width:after.video.frameWidth,height:after.video.frameHeight,bytes:delta(before.video,after.video,'bytesReceived')},
@@ -365,6 +385,12 @@ async function run(nat){
     }
     console.log('PCM PHASE '+JSON.stringify(result));
     assert.equal(after.state,'connected');assert(frames>0&&voice.bytes>0&&voice.samples>0&&system.bytes>0&&system.samples>0,'Media did not reach receivers');
+    if(verifyCaps)for(const tx of txSamples){
+      assert(tx.screen.active&&tx.system.active,'Screen or its audio was disabled');
+      assert.equal(tx.system.maxBitrate,192000,'Screen audio left the ordinary stereo bitrate ceiling');
+      assert(tx.screen.maxBitrate>=430000,'An extra screen-audio video cap was applied on the direct test route');
+    }
+    if(videoProfile!==undefined)assert.equal(result.senderTransport.finalScreen.sourceHeight,canvasHeight,'Capture did not supply the selected full-size canvas');
     // Sample coverage protects against a false success from sparse JS callbacks;
     // these measurements exercise actual PCM, not byte counts alone.
     for(const [role,tap] of Object.entries({...sender.taps,...viewer.taps}))assert(tap.seconds>=elapsed*.72&&tap.rms>.01,`Missing real ${role} audio samples`);

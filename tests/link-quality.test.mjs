@@ -80,24 +80,40 @@ test('sustained congestion is scoped to one recipient and upgrade probes restore
   assert.equal(q.limits('motion').bitrate,Infinity);
 });
 
-test('only sustained system playout pressure corroborated by the sender route enters the audio-first emergency ceiling',()=>{
-  const q=new LinkQuality(),healthy=new LinkQuality();
-  const weak={available:720000,active:1,rttMs:4,video:[{sourceFps:30,fps:30,reason:'none',fractionLost:0}],audioTracks:{voice:1,system:1},systemPressure:true};
-  const healthyRoute={...weak,available:1420000,video:[{sourceFps:1,fps:1,reason:'none',fractionLost:0}]};
-  for(let i=0;i<6;i++)healthy.sample(healthyRoute);
-  assert.equal(healthy.audioCritical,false,'capture starvation or a static picture is not evidence that a 1.42Mbps sender needs further caps');
-  for(let i=0;i<3;i++)healthy.sample({...weak,available:undefined});assert.equal(healthy.audioCritical,false,'missing bandwidth and no other transport evidence');
-  q.sample(weak);assert.equal(q.audioCritical,false);
-  q.sample(weak);assert.equal(q.audioCritical,true);assert.deepEqual(q.limits('motion'),{height:360,fps:15,bitrate:260000});
-  const stopped=new LinkQuality();stopped.sample(weak);stopped.sample(weak);assert.equal(stopped.audioCritical,true);
-  stopped.sample({...weak,audioTracks:{voice:1,system:0}});assert.equal(stopped.audioCritical,false,'do not reserve the emergency ceiling for a stopped system source');
-  const recovery={...weak,systemPressure:false,available:16000000};
-  for(let i=0;i<4;i++)q.sample(recovery);
-  assert.equal(q.audioCritical,true);
-  q.sample({...recovery,systemPressure:true}); // do not inherit stale good samples after the next interruption
-  for(let i=0;i<4;i++)q.sample(recovery);assert.equal(q.audioCritical,true);
-  q.sample(recovery);assert.equal(q.audioCritical,false);
-  for(let i=0;i<10;i++)q.sample(recovery);assert.equal(q.limits('motion').bitrate,Infinity);
+test('screen audio feedback never adds a video ceiling or prevents recovery on the same transport evidence',()=>{
+  const normal=new LinkQuality(),rough=new LinkQuality();
+  const open={height:0,fps:60,bitrate:Infinity};
+  const healthy={pairId:'path-1',available:16000000,active:1,rttMs:4,
+    audioTracks:{voice:1,system:1},video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
+  const step=(sample,count)=>{
+    for(let i=0;i<count;i++){
+      assert.equal(rough.sample({...sample,systemPressure:true}),normal.sample(sample));
+      assert.deepEqual(rough.limits('motion'),normal.limits('motion'));
+      assert.deepEqual(rough.limits('detail'),normal.limits('detail'));
+    }
+  };
+  step(healthy,6);assert.deepEqual(rough.limits('motion'),open);
+  // Neither a static scene nor a low bandwidth estimate constitutes local
+  // evidence that audio trouble is caused by the outgoing video encoder.
+  const staticPicture={...healthy,video:[{sourceFps:1,fps:1,reason:'none',fractionLost:0}]};
+  step({...staticPicture,available:720000},6);assert.deepEqual(rough.limits('detail'),open);
+  step({...healthy,available:undefined},6);assert.deepEqual(rough.limits('motion'),open);
+  step({...healthy,available:720000},6);assert.deepEqual(rough.limits('motion'),open);
+  const weak={...healthy,available:720000,video:[{sourceFps:60,fps:12,reason:'bandwidth',fractionLost:.06}]};
+  step(weak,2);assert.deepEqual(rough.limits('motion'),{height:360,fps:20,bitrate:430000});
+  step(weak,6);assert.deepEqual(rough.limits('detail'),{height:540,fps:10,bitrate:430000});
+  step(healthy,3);assert.deepEqual(rough.limits('motion'),open);
+  // A persistent receiver audio diagnostic must not block relearning a VPN's
+  // new RTT floor or the recovery of the original 60 FPS sender ceiling.
+  step(weak,2);step({...healthy,rttMs:220},12);
+  assert.equal(rough.baseRtt,220);assert.equal(normal.baseRtt,220);
+  assert.deepEqual(rough.limits('motion'),open);
+  step({...weak,rttMs:220},2);assert.deepEqual(rough.limits('motion'),{height:360,fps:20,bitrate:430000});
+  step({...healthy,pairId:'path-2',rttMs:90},3);
+  assert.deepEqual(rough.limits('motion'),open);
+});
+
+test('screen audio discontinuity remains distinguishable from ordinary voice and video diagnostics',()=>{
   assert.equal(systemPlayoutPressure([{mid:'0',concealedPct:9,jitterMs:15}]),false);
   assert.equal(systemPlayoutPressure([{mid:'2',concealedPct:8.9,jitterMs:15}]),true);
   assert.equal(systemPlayoutPressure([{mid:'2',concealedPct:3,discardedPackets:2}]),true);
@@ -117,15 +133,18 @@ test('active voices and system audio reserve bandwidth for this recipient withou
   assert.equal(solo.limits('motion').bitrate,1550000);assert.equal(room.limits('motion').bitrate,740000);
 });
 
-test('measured non-silent voice disruption yields video capacity even when video cadence is healthy',()=>{
+test('measured non-silent voice disruption remains diagnostic and does not independently reduce the video ceiling',()=>{
   const q=new LinkQuality(),other=new LinkQuality();
-  const clean={available:16e6,active:1,rttMs:25,video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
-  q.sample({...clean,voicePressure:true});assert.equal(q.limits('motion').height,0,'one noisy sample is not enough');
-  q.sample({...clean,voicePressure:true});assert.equal(q.limits('motion').height,900);
-  assert.equal(other.limits('motion').height,0);
-  for(let i=0;i<2;i++)q.sample(clean);
-  assert.equal(q.limits('motion').height,900);
-  q.sample(clean);assert.equal(q.limits('motion').height,0,'independent headroom restores quality when voice is healthy');
+  const clean={available:16e6,active:1,rttMs:25,audioTracks:{voice:1,system:1},video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
+  for(let i=0;i<6;i++)q.sample({...clean,voicePressure:true});
+  assert.deepEqual(q.limits('motion'),other.limits('motion'));
+  assert.deepEqual(q.limits('motion'),{height:0,fps:60,bitrate:Infinity});
+  const weak={...clean,available:930000,receiverPressure:true,video:[{sourceFps:60,fps:8,reason:'bandwidth',fractionLost:.07}]};
+  q.sample(weak);q.sample(weak);other.sample(weak);other.sample(weak);
+  assert(0<q.limits('motion').height,'actual video loss and receiver pressure still warrant adaptation');
+  for(let i=0;i<3;i++){q.sample({...clean,voicePressure:true});other.sample(clean);}
+  assert.deepEqual(q.limits('motion'),{height:0,fps:60,bitrate:Infinity},'local recovery restores video even if voice is still rough');
+  assert.deepEqual(q.limits('motion'),other.limits('motion'));
   assert.equal(voicePlayoutPressure([{mid:'0',concealedPct:2,jitterMs:18}]),true);
   assert.equal(voicePlayoutPressure([{mid:'3',concealedPct:2,jitterMs:18}]),true);
   assert.equal(voicePlayoutPressure([{mid:'2',concealedPct:99,jitterMs:80}]),false,'system audio is not a voice measurement');

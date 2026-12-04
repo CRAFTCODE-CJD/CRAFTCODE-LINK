@@ -107,6 +107,9 @@ module.exports=async({a,b})=>{
   await a.page.fill('#helpSearch','хрипит');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/отдачи относится к ПК/);
+  await a.page.fill('#helpSearch','отдельный предел видео');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/не вводят отдельный предел видео/);
   await a.page.fill('#helpSearch','WASAPI');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/настройки Windows менять не нужно/);
@@ -307,6 +310,9 @@ module.exports=async({a,b})=>{
   await b.page.fill('#helpSearch','crackles');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/PC that generated the report/);
+  await b.page.fill('#helpSearch','separate video ceiling');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/do not impose a separate video ceiling/);
   await b.page.fill('#helpSearch','MMCSS');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/no Windows settings need changing/);

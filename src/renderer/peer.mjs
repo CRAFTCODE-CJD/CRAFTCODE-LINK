@@ -619,8 +619,8 @@ export class RoomMedia {
         }else if(kind==='route-ping' && Number.isSafeInteger(nonce)){
           this.sendControl(ep.id,{kind:'route-pong',nonce});
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
-          // Older peers use the aggregate rough flag, newer peers distinguish
-          // the system track from ordinary voice/video congestion feedback.
+          // Older peers use the aggregate rough flag. Newer peers separate
+          // diagnostic audio signals from the general video feedback.
           const general=typeof message.control.general==='boolean'?message.control.general:message.control.rough;
           ep.remotePressureUntil=general?Date.now()+6500:0;
           ep.remoteVoicePressureUntil=message.control.voice===true?Date.now()+6500:0;
@@ -1281,11 +1281,10 @@ export class RoomMedia {
       const ceiling=origin?.bitrate ?? 32000000;
       const wanted=active ? {
         active,
-        // Keep the protected stereo stream ahead of opportunistic video. The
-        // normal 192k stereo ceiling is preserved until sustained, corroborated
-        // audio congestion requests the temporary low-capacity mode.
-        maxBitrate:videoRole(role)?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?(ep.quality?.audioCritical?128000:192000):64000,
-        priority:role==='voice'||role==='system'?'high':videoRole(role) && limits.height?'low':'medium',
+        // Keep the existing system audio ceiling and priority. The separate
+        // capture/timing fixes do not reserve an emergency cap against video.
+        maxBitrate:videoRole(role)?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?192000:64000,
+        priority:role==='voice'?'high':videoRole(role) && limits.height?'low':'medium',
       } : {active};
       let changed=false;
       if(active && videoRole(role)){
@@ -1408,9 +1407,10 @@ export class RoomMedia {
           .map(v=>({...v,fpsLimit:screens.get(v.mid)}));
         const active=new Set(outbound.map(v=>v.mid)).size;
         const systemRough=systemPlayoutPressure(audio.samples);
-        const general=audio.samples.some(a=>Number(a.mid)%3===0&&a.concealedPct>1.5) ||
-          videos.some(v=>v.fractionLost>0.05 && v.mbps>0 && v.fps<12);
-        const rough=general||systemRough;
+        // The legacy rough flag is a video control input. Do not mix in
+        // audio-only symptoms; older versions ignore the separated flags.
+        const general=videos.some(v=>v.fractionLost>0.05 && v.mbps>0 && v.fps<12);
+        const rough=general;
         ep.voicePressureSamples=voicePlayoutPressure(audio.samples)?Math.min(2,(ep.voicePressureSamples||0)+1):0;
         ep.systemPressureSamples=systemRough?Math.min(2,(ep.systemPressureSamples||0)+1):0;
         const voice=ep.voicePressureSamples>=2;
@@ -1419,8 +1419,7 @@ export class RoomMedia {
           ep.reportedRough=rough;ep.reportedVoicePressure=voice;ep.reportedSystemPressure=system;
         }
         const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,
-          video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks,voicePressure,
-          systemPressure:systemPressure&&audioTracks.system>0});
+          video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks});
         if(changed)await this.applyEncoding(ep);
       }
       const adaptive=ep.quality?.limits(this.content);
@@ -1436,7 +1435,7 @@ export class RoomMedia {
         incomingMbps: seconds > 0 ? Math.max(0, (received - previous.received) * 8 / seconds / 1e6) : 0,
         candidateType, protocol, relayProtocol, available, video, videos, bitrateLimit:this.bitrate, fpsLimit:this.fps, localCandidates, inbound, sampledAt: new Date().toISOString(),
         audio:audio.samples,audioTx:audioTx.samples,audioReserveBps:mediaAudioReserve(audioTracks),voicePressure,systemPressure,
-        audioCritical:!!ep.quality?.audioCritical,adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
+        adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
         tcpFallback:!!ep.tcpFallback,linkRelayState:linkRelaySelected?'active':ep.linkRelay?.state||'unsupported',
         linkRelayAttempts:ep.linkRelay?.attempts||0,recoveryReason:ep.recoveryReason||null,iceFailures:ep.iceFailures||0,iceTimeouts:ep.iceTimeouts||0,
         routeAge:Date.now()-ep.createdAt,iceErrors:[...(ep.iceErrors || [])],localTypes:[...localTypes],remoteTypes:[...remoteTypes],chatState:ep.channel?.readyState || '—',

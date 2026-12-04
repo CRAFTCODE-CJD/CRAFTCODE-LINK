@@ -127,25 +127,40 @@ test('LINK fallback shares its video budget between active screens without chang
     assert.equal(encoding(1).maxBitrate,14000000);assert.equal(encoding(4).maxBitrate,14000000);
     assert.equal(encoding(1).maxFramerate,60);assert.equal(encoding(1).scaleResolutionDownBy,1);
     assert.equal(encoding(0).maxBitrate,64000);assert.equal(encoding(0).priority,'high');
-    assert.equal(encoding(2).maxBitrate,192000);assert.equal(encoding(2).priority,'high');
+    assert.equal(encoding(2).maxBitrate,192000);assert.equal(encoding(2).priority,'medium');
     source.sharing=false;await room.applyEncodingNow(ep);
     assert.equal(encoding(1).maxBitrate,28000000);assert.equal(encoding(4).active,false);
     ep.linkRelayActive=false;source.sharing=true;await room.applyEncodingNow(ep);
     assert.equal(encoding(1).maxBitrate,32000000);assert.equal(encoding(4).maxBitrate,32000000);
-    ep.linkRelayActive=true;
-    const weak={active:2,available:1.1e6,rttMs:45,video:[{sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08}]};
-    ep.quality.sample(weak);ep.quality.sample(weak);await room.applyEncodingNow(ep);
-    assert(encoding(1).maxBitrate<14000000,'ordinary congestion adaptation still applies');
-    const audioWeak={...weak,systemPressure:true,audioTracks:{voice:2,system:2}};
-    ep.quality.sample(audioWeak);ep.quality.sample(audioWeak);await room.applyEncodingNow(ep);
-    assert.equal(ep.quality.audioCritical,true);
-    assert(encoding(1).maxBitrate<=260000);assert(encoding(4).maxBitrate<=260000);
-    assert.equal(encoding(2).maxBitrate,128000);assert.equal(encoding(5).maxBitrate,128000);
-    assert.equal(encoding(0).maxBitrate,64000,'voice cap remains independent');
-    const clean={active:2,available:20e6,rttMs:4,video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
-    for(let i=0;i<8;i++)ep.quality.sample(clean);
+    // At 1440p60 the selected direct encoding parameters survive persistent
+    // screen/voice audio diagnostics even with a low estimate and no measured
+    // video loss or bandwidth-limited cadence.
+    const healthy={active:2,available:20e6,rttMs:4,audioTracks:{voice:2,system:2},
+      video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
+    const rough={voicePressure:true,systemPressure:true};
+    const direct=senders.map((_,i)=>encoding(i));
+    for(let i=0;i<6;i++)ep.quality.sample({...healthy,available:1.1e6,...rough});
     await room.applyEncodingNow(ep);
-    assert.equal(ep.quality.audioCritical,false);assert.equal(encoding(2).maxBitrate,192000);
+    assert.deepEqual(senders.map((_,i)=>encoding(i)),direct);
+    ep.linkRelayActive=true;
+    const weak={...healthy,available:1.1e6,rttMs:45,video:[{sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08}]};
+    ep.quality.sample(weak);ep.quality.sample(weak);await room.applyEncodingNow(ep);
+    assert.equal(encoding(1).maxBitrate,430000,'ordinary congestion adaptation still applies');
+    assert.equal(encoding(1).maxFramerate,20);
+    const adapted=senders.map((_,i)=>encoding(i));
+    for(let i=0;i<6;i++)ep.quality.sample({...weak,...rough});
+    await room.applyEncodingNow(ep);
+    assert.deepEqual(senders.map((_,i)=>encoding(i)),adapted,'audio diagnostics cannot add a second, more severe cap');
+    assert.equal(encoding(2).maxBitrate,192000);assert.equal(encoding(5).maxBitrate,192000);
+    assert.equal(encoding(0).maxBitrate,64000);assert.equal(encoding(0).priority,'high');
+    assert.equal(encoding(2).priority,'medium');
+    for(let i=0;i<3;i++)ep.quality.sample({...healthy,...rough});
+    await room.applyEncodingNow(ep);
+    assert.equal(encoding(1).maxBitrate,14000000);assert.equal(encoding(4).maxBitrate,14000000);
+    assert.equal(encoding(1).maxFramerate,60);assert.equal(encoding(1).scaleResolutionDownBy,1);
+    assert.equal(encoding(2).maxBitrate,192000);assert.equal(encoding(5).maxBitrate,192000);
+    ep.linkRelayActive=false;await room.applyEncodingNow(ep);
+    assert.deepEqual(senders.map((_,i)=>encoding(i)),direct,'local route recovery restores original direct quality, even if audio is rough');
   }finally{room.close();}
 });
 
@@ -157,6 +172,11 @@ test('screen audio pressure is recipient-scoped, expires, and preserves legacy a
   room.installChat(ep,channel);
   const tell=control=>channel.onmessage({data:JSON.stringify({control:{kind:'playout-pressure',...control}})});
   try{
+    tell({rough:false,general:false,voice:true,system:true});
+    assert.equal(ep.remotePressureUntil,0);
+    assert(ep.remoteVoicePressureUntil>Date.now());assert(ep.remoteSystemPressureUntil>Date.now());
+    // Earlier development versions used aggregate rough=true even
+    // with an explicit general=false. Honor the explicit newer field.
     tell({rough:true,general:false,voice:false,system:true});
     assert.equal(ep.remotePressureUntil,0);assert.equal(ep.remoteVoicePressureUntil,0);
     assert(ep.remoteSystemPressureUntil>Date.now());assert(ep.remoteSystemPressureUntil<=Date.now()+6500);
@@ -164,6 +184,42 @@ test('screen audio pressure is recipient-scoped, expires, and preserves legacy a
     tell({rough:false,general:false,system:'true'});assert.equal(ep.remoteSystemPressureUntil,0);
     tell({rough:true,general:true,voice:true,system:true});channel.onclose();
     assert.equal(ep.remotePressureUntil,0);assert.equal(ep.remoteVoicePressureUntil,0);assert.equal(ep.remoteSystemPressureUntil,0);
+  }finally{room.close();}
+});
+
+test('outgoing audio diagnostics never assert the legacy video pressure flag when only audio is rough',async()=>{
+  const sent=[];
+  const room=new RoomMedia({session:{role:'host',selfId:'host'},sendSignal(){}});
+  room.peers=[{id:'host',slot:0},{id:'viewer',slot:1}];
+  const audio=mid=>({id:'audio-'+mid,type:'inbound-rtp',kind:'audio',mid,ssrc:Number(mid),timestamp:1000,
+    totalSamplesReceived:96000,concealedSamples:0,silentConcealedSamples:0,bytesReceived:20000,jitter:.018,
+    jitterBufferEmittedCount:96000,jitterBufferDelay:1920,packetsDiscarded:0,packetsLost:0});
+  const voice=audio('3'),system=audio('5'),report=new Map([[voice.id,voice],[system.id,system]]);
+  const pc={connectionState:'connected',iceConnectionState:'connected',signalingState:'stable',remoteDescription:{},
+    getStats:async()=>report,getTransceivers:()=>[],getConfiguration:()=>({}),close(){}};
+  const ep={id:'viewer',remoteSlot:1,pc,videoHistory:new Map(),quality:new LinkQuality(),
+    channel:{readyState:'open',bufferedAmount:0,send:packet=>sent.push(JSON.parse(packet).control)}};
+  room.endpoints.set(ep.id,ep);
+  const tick=async(rough=false)=>{
+    for(const a of [voice,system]){
+      a.timestamp+=2000;a.totalSamplesReceived+=96000;a.jitterBufferEmittedCount+=96000;
+      a.jitterBufferDelay+=1920;a.bytesReceived+=20000;if(rough)a.concealedSamples+=3000;
+    }
+    await room.collectStats();
+  };
+  try{
+    await room.collectStats();await tick(true);await tick(true);
+    assert.deepEqual(sent.at(-1),{kind:'playout-pressure',rough:false,general:false,voice:true,system:true},
+      'old peers read only rough; neither audio diagnostic should change their video quality');
+    await tick(false);
+    assert.deepEqual(sent.at(-1),{kind:'playout-pressure',rough:false,general:false,voice:false,system:false});
+    const video={id:'screen',type:'inbound-rtp',kind:'video',mid:'4',ssrc:4,timestamp:voice.timestamp+2000,
+      framesDecoded:60,bytesReceived:32000,packetsReceived:1000,packetsLost:0,frameHeight:1440};
+    report.set(video.id,video);await tick(false);
+    video.timestamp+=2000;video.framesDecoded+=10;video.bytesReceived+=32000;video.packetsReceived+=900;video.packetsLost+=100;
+    await tick(false);
+    assert.deepEqual(sent.at(-1),{kind:'playout-pressure',rough:true,general:true,voice:false,system:false},
+      'actual received video loss and stalled cadence are still signaled to new and old peers');
   }finally{room.close();}
 });
 
