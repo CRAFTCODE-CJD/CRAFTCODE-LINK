@@ -8,7 +8,7 @@ const {pruneRtpReports} = require('../src/report-retention.cjs');
 
 test('RTP history keeps the newest five reports and ignores other files and folders', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'link-reports-'));
-  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  t.after(() => fs.rm(dir, {recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const sample = i => 'RTP-2026-11-09T01-00-0' + i + '-000Z.json';
   for (let i = 0; i < 8; i++) await fs.writeFile(path.join(dir, sample(i)), '{}');
   await fs.mkdir(path.join(dir, sample(8)));

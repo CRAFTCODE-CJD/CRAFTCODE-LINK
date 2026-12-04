@@ -26,7 +26,7 @@ test('late camera consent cannot arm a cancelled recording or revoke the next re
 
 test('after abrupt process death only the recorded incomplete file belonging to that profile is removed',{timeout:15000},async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-journal-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const profile=path.join(root,'profile'),downloads=path.join(root,'Downloads');
   await Promise.all([fs.mkdir(profile),fs.mkdir(downloads)]);
   const script=`
@@ -73,7 +73,7 @@ test('game host discards only matching cancellation, revokes unconsumed admissio
 
 test('journal recovery leaves a redirected room, unrelated partial and saved file alone',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-journal-dir-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const profile=path.join(root,'profile'),base=path.join(root,'CRAFTCODE LINK'),outside=path.join(root,'another');
   await Promise.all([fs.mkdir(profile),fs.mkdir(base),fs.mkdir(outside)]);
   const journal=new PartialJournal(profile),id=randomUUID(),file='.link-'+id+'.part';
@@ -107,7 +107,7 @@ test('endurance rejects a sleeping machine or a stationary selected track betwee
 test('cleanup failure following a committed save never creates a second copy or hides the saved result',async t=>{
   const {ShelfStorage}=require('../src/files/storage.cjs'),{createHash}=require('node:crypto');
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'link-committed-'));
-  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const profile=path.join(dir,'profile');await fs.mkdir(profile);
   const journal=new PartialJournal(profile),store=new ShelfStorage(dir,journal);
   const bytes=Buffer.from('verified file');
@@ -137,7 +137,7 @@ test('replacing a partial download cannot substitute unverified contents or dele
 test('Windows retains the untrusted zone on a verified downloaded script',{skip:process.platform!=='win32'},async t=>{
   const {ShelfStorage}=require('../src/files/storage.cjs'),{createHash}=require('node:crypto');
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-file-zone-')),store=new ShelfStorage(root);
-  t.after(async()=>{await store.close();await fs.rm(root,{recursive:true,force:true});});
+  t.after(async()=>{await store.close();await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
   const data=Buffer.from('# harmless downloaded fixture\n');
   const id=await store.begin({name:'example.ps1',size:data.length,sha:createHash('sha256').update(data).digest('hex')},'Room');
   const result=await store.putBytes(id,0,data);
@@ -148,7 +148,7 @@ test('Windows retains the untrusted zone on a verified downloaded script',{skip:
 test('an overwritten early block cannot pass the download checksum',async t=>{
   const {ShelfStorage}=require('../src/files/storage.cjs'),{createHash}=require('node:crypto');
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-overwrite-part-')),store=new ShelfStorage(root);
-  t.after(async()=>{await store.close();await fs.rm(root,{recursive:true,force:true});});
+  t.after(async()=>{await store.close();await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
   const data=Buffer.from('original contents');
   const id=await store.begin({name:'build.bin',size:data.length,sha:createHash('sha256').update(data).digest('hex')},'Room');
   const dir=path.join(root,'CRAFTCODE LINK','Room');
@@ -162,7 +162,7 @@ test('an overwritten early block cannot pass the download checksum',async t=>{
 test('recovery keeps a replacement at the exact journalled name',async t=>{
   const {fileIdentity}=require('../src/files/saved-download.cjs');
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-replaced-recovery-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const profile=path.join(root,'profile'),dir=path.join(root,'CRAFTCODE LINK','Room');
   await Promise.all([fs.mkdir(profile),fs.mkdir(dir,{recursive:true})]);
   const journal=new PartialJournal(profile),id=randomUUID(),part=path.join(dir,'.link-'+id+'.part');

@@ -184,7 +184,7 @@ test('host enforces privacy on the wire even when a confirmed friend knows the c
 });
 test('files use exclusive publish, original bytes and bounded chunks; reject hash mismatch, symlinks and unsafe names',async t=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'shelf-test-')),store=new ShelfStorage(dir);
- t.after(async()=>{await store.close();await fs.rm(dir,{recursive:true,force:true});});
+ t.after(async()=>{await store.close();await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
  const file=path.join(dir,'input'),buf=crypto.randomBytes(2*BLOCK+5);await fs.writeFile(file,buf);
  const meta=await store.offer(file);assert.equal(meta.sha,crypto.createHash('sha256').update(buf).digest('hex'));
  async function transfer(m){const id=await store.begin(m,'LAN');let result;for(let p=0;p<buf.length;p+=BLOCK)result=await store.put(id,p,await store.read(meta.id,p));return result.path;}

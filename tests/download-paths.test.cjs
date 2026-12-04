@@ -89,7 +89,7 @@ test('Windows short Downloads aliases recover only the journalled file identity'
 
 test('cleanup selects only an approved download root and retains receipts for unavailable disks',async t=>{
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'link-download-roots-'));
-  t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  t.after(()=>fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const previous=path.join(temp,'previous'),current=path.join(temp,'current');
   await fs.mkdir(previous);await fs.mkdir(current);
   const missing=path.join(temp,'unavailable'),person='b'.repeat(64),bytes=Buffer.from('saved attachment');
@@ -115,7 +115,7 @@ test('cleanup selects only an approved download root and retains receipts for un
 
 test('a simulated disk disconnect during hashing preserves the receipt for retry',async t=>{
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'link-download-disconnect-'));
-  t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  t.after(()=>fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const root=path.join(temp,'downloads');await fs.mkdir(root);
   const person='c'.repeat(64),bytes=Buffer.from('retained after a disk disconnect');
   const sha=createHash('sha256').update(bytes).digest('hex'),shelf=new ShelfStorage(root);
@@ -136,7 +136,7 @@ test('a simulated disk disconnect during hashing preserves the receipt for retry
 
 test('partial cleanup retries after a simulated disconnect during directory lookup',async t=>{
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'link-partial-disconnect-'));
-  t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  t.after(()=>fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const profile=path.join(temp,'profile'),downloads=path.join(temp,'downloads');
   const base=path.join(downloads,'CRAFTCODE LINK'),room='DM-'+('d'.repeat(12));
   await fs.mkdir(profile);await fs.mkdir(path.join(base,room),{recursive:true});

@@ -9,7 +9,7 @@ const {launchUnreal}=require('../src/game/unreal-launch.cjs');
 const local='10.90.2.2',physical='10.0.0.2',defaultOptions='IPAddress = '+physical+'\r\nGameSpyIPAddress = 192.0.2.7\r\nMusicVolume = 65\r\n';
 async function game(t,edition='Zero Hour'){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'link-generals-'));
-  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const file=path.join(dir,'generals.exe'),leaf='Game Data',folder=path.join(dir,leaf);
   for(const name of ['generals.exe','game.dat',edition==='Generals'?'INI.big':'INIZH.big'])
     await fs.writeFile(path.join(dir,name),'fixture');

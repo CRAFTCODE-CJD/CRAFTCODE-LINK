@@ -12,7 +12,7 @@ async function receiver(t){
   const dir=await mkdtemp(path.join(os.tmpdir(),'link-incoming-')),store=new ShelfStorage(dir);
   const ops={begin:r=>store.begin(r.meta,'Lobby'),'put-range':r=>store.putBytes(r.id,r.pos,r.bytes),cancel:r=>store.cancel(r.id),clear:()=>store.close()};
   const shelf=new RoomFiles({role:'guest',selfId:'receiver',hostId:'host'},r=>Promise.resolve(ops[r.op](r)));
-  t.after(async()=>{shelf.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  t.after(async()=>{shelf.close();await store.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
   const attach=()=>{const ch={label:'link-files-v1',readyState:'open',bufferedAmount:0,send(){},close(){this.readyState='closed';}};shelf.attach('host',ch);ch.onopen();return ch;};
   const data=Buffer.alloc(FRAME*3+3,0x2a),meta={op:'offer',author:'host',id:randomUUID(),name:'Build.zip',size:data.length,sha:createHash('sha256').update(data).digest('hex')};
   const ch=attach();await shelf.message('host',{op:'capabilities',ranges:1});await shelf.message('host',meta);

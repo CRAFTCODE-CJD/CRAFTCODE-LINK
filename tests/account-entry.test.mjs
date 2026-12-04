@@ -33,7 +33,7 @@ test('card accepts only its version of the text header and a single supported pu
  assert.throws(()=>makeCard('a@example.com'));
 });
 test('chosen card survives profile purge, while saves under the profile or into other file types are refused',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-card-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-card-'));t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
  const profile=path.join(root,'profile'),dest=path.join(root,'моя карточка.txt');
  await fs.mkdir(profile);await fs.mkdir(path.join(profile,'cache'));
  for(const loc of [path.join(profile,'cache','x.txt'),path.join(root,'x.exe')]) await assert.rejects(writeCard(loc,'alex@jabberes.org',[profile]));

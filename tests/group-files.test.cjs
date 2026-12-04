@@ -37,7 +37,7 @@ test('unaccepted invitations and attachment offers from one friend cannot exhaus
   const directory=await fs.mkdtemp(path.join(os.tmpdir(),'link-group-spam-'));
   let profile={root:seed(),device:seed(),name:'Recipient',friends:[],dht:false,lan:''};
   const service=new DirectService({store:{read:()=>profile,write:p=>{profile=p;}},nics:()=>[]});
-  service.start();t.after(async()=>{await service.stop();await fs.rm(directory,{recursive:true,force:true});});
+  service.start();t.after(async()=>{await service.stop();await fs.rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
   const peer=(name)=>{
     const card=require('../src/direct/identity.cjs').publicCard({root:seed(),device:seed(),name});
     service.setFriend(friend(card,'friend'));

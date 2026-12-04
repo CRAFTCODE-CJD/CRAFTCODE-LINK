@@ -9,7 +9,7 @@ const {buildIntegrityManifest,verifyInstalledVersion,integrityComponentNames}=re
 
 async function fixture(t){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-version-fixture-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const runtime={installed:true,root,version:'1.2.3',platform:'win32',arch:'x64',electron:'45.2.3'};
   const pkg={name:'craftcode-link',main:'src/entry.cjs',version:runtime.version};
   for(const name of integrityComponentNames){
