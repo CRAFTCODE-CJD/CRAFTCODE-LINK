@@ -430,6 +430,46 @@ class StorageLocation {
   }
   downloads(){return this.state.downloadDirectory||this.initialDownloads;}
   downloadRoots(){return [...new Set([this.downloads(),this.initialDownloads,...(this.state.previousDownloadDirectories||[])])];}
+  partialJournalRoots(){
+    // Historical copies may retain a receipt if an earlier migration could
+    // not finish cleaning its source. Use only locations recorded in this
+    // profile's validated locator and carrying its existing ownership marker.
+    const stages=new Set(this.state.retainedStages||[]);
+    if(this.state.pending)stages.add(this.stage(this.state.pending));
+    const candidates=[this.current,this.anchor,...(this.state.previousDirectories||[]),
+      this.state.migration?.from,this.state.pending?.directory,...stages].filter(Boolean);
+    const roots=[];
+    let unverified=!!(this.state.pending||this.state.migration);
+    for(const candidate of new Set(candidates)){
+      try{
+        const canonical=directory(candidate);
+        if(stages.has(candidate)){
+          const name=path.basename(canonical),prefix='.craftcode-link-move-';
+          if(!name.startsWith(prefix)||!UUID.test(name.slice(prefix.length)))fail();
+          marker(canonical,this.state.owner);
+        }else this.checkedRoot(canonical);
+        // Never mutate a migration target that may still have a live copy
+        // plan; finishing or cancelling the move is the next explicit step.
+        if(this.state.pending&&(candidate===this.state.pending.directory||candidate===this.stage(this.state.pending)))continue;
+        if(!roots.some(root=>equal(root,canonical)))roots.push(canonical);
+      }catch(error){
+        if(error.code==='ENOENT'&&!equal(candidate,this.current)&&!equal(candidate,this.anchor)){
+          try{
+            directory(path.dirname(candidate));
+            fs.lstatSync(candidate);
+          }catch(missing){
+            // A missing leaf under a verified existing parent is different
+            // from an unavailable drive. The latter must keep the locator.
+            if(missing.code==='ENOENT'){
+              try{directory(path.dirname(candidate));continue;}catch{}
+            }
+          }
+        }
+        unverified=true;
+      }
+    }
+    return {roots,unverified};
+  }
   snapshot(){
     let free=null;try{free=freeBytes(this.current);}catch{}
     return {directory:this.current,defaultDirectory:this.freshDirectory||this.anchor,free,available:free,downloads:this.downloads(),selection:this.selection,

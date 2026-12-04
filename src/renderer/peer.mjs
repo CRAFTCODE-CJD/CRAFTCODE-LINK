@@ -3,8 +3,8 @@ import {tr} from './locale.mjs';
 import { WatchBuffer } from './watch-buffer.mjs';
 import { LinkQuality, audioContinuity, mediaAudioReserve, voicePlayoutPressure, systemPlayoutPressure } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
-import { MediaRelayRoute, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
-import { videoSamples } from './video-stats.mjs';
+import { MediaRelayRoute, DirectPathCheck, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
+import { videoSamples, activeOutboundVideo } from './video-stats.mjs';
 import { outboundAudioSamples } from './audio-stats.mjs';
 import { ScreenSubscriptions } from './screen-subscriptions.mjs';
 import { ScreenSenderCodec } from './stream-codec.mjs';
@@ -113,7 +113,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
+  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -139,6 +139,7 @@ export class RoomMedia {
     this.onError = onError;
     this.onStats = onStats;
     this.peerFactory = peerFactory || (iceServers => new RTCPeerConnection({ iceServers, iceTransportPolicy:session.internet && session.relayOnly ? 'relay' : 'all', bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' }));
+    this.directCheckFactory=directCheckFactory;this.directCheckPolicy=directCheckPolicy;
     this.endpoints = new Map();
     this.peers = [];
     this.tracks = new Map();
@@ -518,6 +519,16 @@ export class RoomMedia {
     if(this.requestLinkRelay && this.session.direct && !this.session.groupVoice && !this.session.internet && !this.session.relayOnly && useIceServers){
       ep.linkRelay=new MediaRelayRoute({request:reason=>this.requestLinkRelay({peerId:id,reason}),
         current:()=>!this.closed && this.endpoints.get(id)===ep});
+      // Only a genuinely selected, live, already-authorized LINK fallback
+      // can host one independent data-only check on a network hint. Never
+      // restart or reconfigure ep.pc on the basis of its result.
+      ep.directCheck=new DirectPathCheck({host:this.isHost,factory:this.directCheckFactory,
+        current:()=>!this.closed&&this.endpoints.get(id)===ep&&ep.linkRelayActive&&ep.bridgeSelected&&this.directCheckPolicy()!==null&&
+          !ep.recovery&&ep.outageAt===undefined&&this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'&&ep.channel?.readyState==='open',
+        servers:()=>this.directCheckPolicy()||[],send:packet=>this.sendControl(ep.id,packet),
+        acquire:()=>{if(this.activeDirectCheck)return false;this.activeDirectCheck=ep;return true;},
+        release:()=>{if(this.activeDirectCheck===ep)this.activeDirectCheck=null;},
+        onResult:result=>this.routeEvent(ep,'direct-check-'+result)});
     }
     if(this.isHost && (this.session.internet||this.files||this.screenSubscriptions.enabled))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
@@ -595,6 +606,7 @@ export class RoomMedia {
     if (channel.label !== 'room-chat' || ep.channel) { channel.close(); return; }
     ep.channel = channel;
     channel.onclose=()=>{
+      ep.directCheck?.cancel();
       this.chatChanged?.();clearTimeout(ep.screenControlRetry);ep.screenControlRetry=null;ep.screenControlKey=null;
       ep.remotePressureUntil=ep.remoteVoicePressureUntil=ep.remoteSystemPressureUntil=0;
       ep.voicePressureSamples=ep.systemPressureSamples=0;
@@ -620,6 +632,8 @@ export class RoomMedia {
           }
         }else if(kind==='route-ping' && Number.isSafeInteger(nonce)){
           this.sendControl(ep.id,{kind:'route-pong',nonce});
+        }else if(kind==='direct-route-check-v1'){
+          ep.directCheck?.receive(message.control);
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
           // Older peers use the aggregate rough flag. Newer peers separate
           // diagnostic audio signals from the general video feedback.
@@ -809,6 +823,7 @@ export class RoomMedia {
     const state=this.routeHealth(ep),before=ep.lastRouteState;
     if(before===state)return; // Chromium emits both connection-state and ICE-state events.
     ep.lastRouteState=state;
+    if(state!=='connected')ep.directCheck?.cancel();
     if(state==='connected'){
       ep.connectedOnce=true;this.routeEvent(ep,'ice-connected');
       if((ep.recovery||ep.outageAt!==undefined)&&!this.confirmRouteRecovered(ep))this.verifyRoute(ep);
@@ -905,6 +920,7 @@ export class RoomMedia {
       if(ep.routeWatchRounds--<=0||Date.now()>=ep.routeWatchUntil){ep.routeWatchTimer=null;this.routeEvent(ep,'observe-end');return;}
       ep.routeWatchTimer=setTimeout(tick,ROUTE_WATCH_INTERVAL);
       this.verifyRoute(ep);
+      ep.directCheck?.trigger();
     };
     tick();
   }
@@ -946,6 +962,7 @@ export class RoomMedia {
 
   routeChanged(ep,reason='network'){
     if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+    ep.directCheck?.cancel();
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;
     ep.restartDueAt=null;
     clearTimeout(ep.probeTimer);ep.probeTimer=null;
@@ -984,6 +1001,7 @@ export class RoomMedia {
 
   maybeRestart(ep) {
     if(this.closed || this.endpoints.get(ep.id)!==ep || ep.pc.signalingState==='closed')return;
+    ep.directCheck?.cancel();
     if(!ep.recovery){
       ep.recoveryEpoch=(ep.recoveryEpoch||0)+1;
       ep.recoveryStarted=Date.now();this.noteRouteOutage(ep);ep.recovery=true;
@@ -1296,7 +1314,7 @@ export class RoomMedia {
         // Keep the existing system audio ceiling and priority. The separate
         // capture/timing fixes do not reserve an emergency cap against video.
         maxBitrate:videoRole(role)?Math.min(ceiling,limits.bitrate,relayVideoCeiling):role==='system'?192000:64000,
-        priority:role==='voice'?'high':videoRole(role) && limits.height?'low':'medium',
+        priority:role==='voice'?'high':videoRole(role) && (limits.height||Number.isFinite(limits.bitrate))?'low':'medium',
       } : {active};
       let changed=false;
       if(active && videoRole(role)){
@@ -1305,7 +1323,7 @@ export class RoomMedia {
         // Chromium can stay at 180p after its startup estimate. Keep the
         // screen at source resolution on a healthy path and favour motion
         // once the link or encoder is under sustained pressure.
-        const favourMotion = origin?.content!=='detail' && (this.videoSource(slot)==='camera' || limits.height>0);
+        const favourMotion = origin?.content!=='detail' && (this.videoSource(slot)==='camera' || limits.height>0 || Number.isFinite(limits.bitrate));
         const preference = !origin ? 'balanced' : favourMotion ? 'maintain-framerate' : 'maintain-resolution';
         if(params.degradationPreference!==preference){params.degradationPreference=preference;changed=true;}
       }
@@ -1419,9 +1437,9 @@ export class RoomMedia {
           if(sender.track.kind!=='video')continue;
           if(encoding?.active!==false)screens.set(mid,encoding?.maxFramerate);
         }
-        const outbound=rawVideo.filter(v=>v.direction==='out' && screens.has(v.mid) && (v.mbps>0 || v.sourceFps>0))
-          .map(v=>({...v,fpsLimit:screens.get(v.mid)}));
-        const codecFallbacks=this.screenCodec?senders.filter(({sender,mid})=>this.screenCodec.needsFallback(sender,rawVideo.find(v=>v.direction==='out'&&v.mid===mid))):[];
+        const activeRows=activeOutboundVideo(rawVideo,screens);
+        const outbound=activeRows.filter(v=>v.mbps>0 || v.sourceFps>0);
+        const codecFallbacks=this.screenCodec?senders.filter(({sender,mid})=>screens.has(mid)&&this.screenCodec.needsFallback(sender,activeRows.find(v=>v.mid===mid))):[];
         if(codecFallbacks.length){
           const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.pc.signalingState==='stable';
           ep.encodingQueue=ep.encodingQueue.then(async()=>{
@@ -1429,7 +1447,7 @@ export class RoomMedia {
           }).catch(()=>{});
           await ep.encodingQueue;
         }
-        const active=new Set(outbound.map(v=>v.mid)).size;
+        const active=screens.size;
         const systemRough=systemPlayoutPressure(audio.samples);
         // The legacy rough flag is a video control input. Do not mix in
         // audio-only symptoms; older versions ignore the separated flags.
@@ -1442,7 +1460,7 @@ export class RoomMedia {
         if((rough||voice||system||ep.reportedRough||ep.reportedVoicePressure||ep.reportedSystemPressure) && this.sendControl(ep.id,{kind:'playout-pressure',rough,general,voice,system})){
           ep.reportedRough=rough;ep.reportedVoicePressure=voice;ep.reportedSystemPressure=system;
         }
-        const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,
+        const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,activeMids:[...screens.keys()],
           video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks});
         if(changed)await this.applyEncoding(ep);
       }
@@ -1484,6 +1502,7 @@ export class RoomMedia {
     if(mediaProgress||transportProgress)this.routeProof(ep,samePair?old.sampledAt:undefined);
     if(mediaProgress&&ep.routeMediaPending){ep.routeMediaPending=false;this.routeEvent(ep,'media-progress');}
     if(linkRelaySelected&&!ep.bridgeSelected)this.routeEvent(ep,'bridge-selected');
+    if(!linkRelaySelected&&ep.bridgeSelected)ep.directCheck?.cancel();
     ep.bridgeSelected=!!linkRelaySelected;
     if(this.routeHealth(ep)==='connected')ep.connectedOnce=true;
   }
@@ -1491,6 +1510,7 @@ export class RoomMedia {
   async removeEndpoint(id, slot) {
     const ep = this.endpoints.get(id);
     if (ep) {
+      ep.directCheck?.close();
       ep.linkRelay?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
@@ -1523,6 +1543,7 @@ export class RoomMedia {
     this.screenCodec?.close();
     this.watchBuffer.close();
     for (const ep of this.endpoints.values()) {
+      ep.directCheck?.close();
       ep.linkRelay?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);

@@ -315,6 +315,11 @@ func cleanProfiles(base string, erase bool) error {
 			if e != nil {
 				// A selected destination can still be empty or not created. It is
 				// only ours after migration has written and verified its marker.
+				// A disconnected optional migration parent may still contain a
+				// journal from an interrupted copy. Do not lose its locator on purge.
+				if erase && ref.optional && (ref.stage || errors.Is(e, os.ErrNotExist)) && !verifiedMissingLeaf(directory) {
+					return pendingDownloadCleanup
+				}
 				if ref.optional || errors.Is(e, os.ErrNotExist) && verifiedMissingLeaf(directory) {
 					continue
 				}
@@ -327,6 +332,11 @@ func cleanProfiles(base string, erase bool) error {
 	if !erase {
 		for _, item := range opened {
 			if item.stage {
+				// Retaining a profile must retain unresolved receipts in any
+				// referenced migration stages as well as the active profile.
+				if checkPendingDownloads(item.root) != nil {
+					continue
+				}
 				if err := eraseExternal(item); err != nil {
 					return err
 				}
@@ -339,6 +349,13 @@ func cleanProfiles(base string, erase bool) error {
 			}
 		}
 		return nil
+	}
+	// Complete the refusal check for every verified profile before erasing
+	// any external or local directory. Do not follow a journal link.
+	for _, item := range opened {
+		if err := checkPendingDownloads(item.root); err != nil {
+			return err
+		}
 	}
 	// Delete the verified external contents while their roots are still held.
 	for _, item := range opened[localCount:] {

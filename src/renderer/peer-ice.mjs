@@ -1,11 +1,15 @@
 import {readRelay} from './relay-settings.mjs';
 
+// Reusing this local policy for isolated route checks prevents stale or
+// provider-supplied STUN destinations from being used after settings change.
+export const peerStunServers=({publicStun,proxyOnly})=>publicStun&&!proxyOnly?[{urls:'stun:stun.cloudflare.com:3478'}]:[];
+
 // These are short-lived credentials supplied by the authenticated LINK service.
 // Keep them in the media session only; never persist or include them in diagnostics.
 export async function peerIceServices({usePeerIce, publicStun, proxyOnly, customRelay,
   owner, request, current=()=>true, timeoutMs=3000}) {
   if(!usePeerIce || !current())return [];
-  const servers=[...(publicStun&&!proxyOnly?[{urls:'stun:stun.cloudflare.com:3478'}]:[]),
+  const servers=[...peerStunServers({publicStun,proxyOnly}),
     ...(customRelay?[customRelay]:[])];
   if(!owner || proxyOnly || typeof request!=='function')return servers;
   let timer;

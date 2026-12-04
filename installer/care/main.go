@@ -322,6 +322,9 @@ func main() {
 		if errors.Is(err, inconsistentPayload) {
 			os.Exit(5)
 		}
+		if errors.Is(err, pendingDownloadCleanup) {
+			os.Exit(6)
+		}
 		os.Exit(1)
 	}
 	fmt.Print(s)

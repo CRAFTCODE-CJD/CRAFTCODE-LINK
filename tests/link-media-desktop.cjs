@@ -12,9 +12,44 @@ function failDirectIce(){
   const Original=window.RTCPeerConnection;
   const restricted=config=>({...config,iceTransportPolicy:'relay',iceServers:(config.iceServers||[]).filter(s=>
     [].concat(s.urls).every(url=>/^turn:127\.0\.0\.1:\d+\?transport=tcp$/.test(url)))});
+  window.qaPathProbes=[];window.qaDirectProbeAllowed=false;
   window.RTCPeerConnection=class extends Original{
-    constructor(config){super(restricted(config));(window.qaConnections??=[]).push(this);window.qaPC=this;}
-    setConfiguration(config){super.setConfiguration(restricted(config));}
+    constructor(config){super(restricted(config));this.qaConfig=config;this.qaMediaBefore=window.qaPC;(window.qaConnections??=[]).push(this);window.qaPC=this;}
+    markProbe(){
+      if(this.qaProbe)return;
+      this.qaProbe={closed:false,proof:false,messagesSent:0,messagesReceived:0};window.qaPathProbes.push(this.qaProbe);
+      // The room always remains on the restricted bridge. Permit *only* its
+      // independent checkpoint's local host candidates for the optional test,
+      // without querying external STUN or changing Windows network settings.
+      if(window.qaDirectProbeAllowed)super.setConfiguration({...this.qaConfig,iceServers:[],iceTransportPolicy:'all'});
+      window.qaPC=this.qaMediaBefore;window.qaConnections=window.qaConnections.filter(pc=>pc!==this);
+      this.addEventListener('datachannel',({channel})=>this.observeProbeChannel(channel));
+    }
+    observeProbeChannel(channel){
+      if(!this.qaProbe||channel.label!=='link-direct-path-check-v1')return;
+      const send=channel.send.bind(channel);
+      channel.send=data=>{if(typeof data==='string'&&/^(ping|pong):[0-9a-f]{32}$/.test(data))this.qaProbe.messagesSent++;return send(data);};
+      channel.addEventListener('message',({data})=>{if(typeof data==='string'&&/^(ping|pong):[0-9a-f]{32}$/.test(data))this.qaProbe.messagesReceived++;});
+    }
+    createDataChannel(label,...args){
+      if(label==='link-direct-path-check-v1')this.markProbe();
+      const channel=super.createDataChannel(label,...args);this.observeProbeChannel(channel);return channel;
+    }
+    setRemoteDescription(description){
+      if(description?.type==='offer'&&/^m=application /m.test(description.sdp)&&!/^m=(audio|video) /m.test(description.sdp))this.markProbe();
+      return super.setRemoteDescription(description);
+    }
+    setConfiguration(config){super.setConfiguration(this.qaProbe&&window.qaDirectProbeAllowed?{...config,iceServers:[],iceTransportPolicy:'all'}:restricted(config));}
+    async getStats(...args){
+      const result=await super.getStats(...args);
+      if(this.qaProbe){
+        const pair=result.get([...result.values()].find(x=>x.type==='transport'&&x.selectedCandidatePairId)?.selectedCandidatePairId);
+        const a=result.get(pair?.localCandidateId),b=result.get(pair?.remoteCandidateId);
+        if(pair?.state==='succeeded'&&pair.nominated&&pair.bytesSent>0&&pair.bytesReceived>0&&[a,b].every(c=>['host','srflx','prflx'].includes(c?.candidateType)&&c.protocol==='udp'))this.qaProbe.proof=true;
+      }
+      return result;
+    }
+    close(){if(this.qaProbe)this.qaProbe.closed=true;return super.close();}
   };
 }
 async function sample(){
@@ -55,13 +90,22 @@ module.exports=async(host,guest)=>{
   assert(after.audio>before.audio&&after.video>before.video&&after.frames>before.frames);
   assert.deepEqual(await guest.page.evaluate(()=>window.craftlink.direct({op:'media-relay-ice',owner:'wrong-profile',peerId:'host',reason:'retry'})),[]);
   console.log('PASS LINK media recovery: nominated local and remote relay candidates, bidirectional decoded audio, received video bytes',after.video-before.video,'decoded frames',after.frames-before.frames);
+  if(process.env.LINK_QA_DIRECT_CHECK==='1')for(const {page} of [host,guest])await page.evaluate(()=>{window.qaDirectProbeAllowed=true;});
   // Both clients observe unrelated VPN-like adapter changes while their
   // authenticated LINK path remains live. The active bridge must stay usable.
   for(let i=0;i<3;i++){
     await Promise.all([host,guest].map(({app})=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents
       .send('craftlink:event',{type:'network-route-changed',added:1,removed:0,changed:0}))));await wait(400);
   }
-  await wait(4500);const observed=await guest.page.evaluate(sample);
+  await wait(4500);
+  if(process.env.LINK_QA_DIRECT_CHECK==='1'){
+    for(const {page} of [host,guest]){
+      await page.waitForFunction(()=>window.qaPathProbes.length===1&&window.qaPathProbes[0].closed&&window.qaPathProbes[0].proof&&
+        window.qaPathProbes[0].messagesSent>0&&window.qaPathProbes[0].messagesReceived>0,null,{timeout:25000});
+    }
+    console.log('PASS separate direct UDP data path exchanged real messages on both peers and closed without replacing the live media route');
+  }
+  const observed=await guest.page.evaluate(sample);
   assert.equal(observed.generation,after.generation);assert(observed.audio>after.audio&&observed.frames>after.frames);
   for(const {app} of [host,guest])assert.equal(await app.evaluate(()=>globalThis.qaMediaBridges.filter(b=>!b.stats().closed).length),1);
   console.log('PASS active LINK fallback remains on the same ICE generation after both clients observe adapter changes');

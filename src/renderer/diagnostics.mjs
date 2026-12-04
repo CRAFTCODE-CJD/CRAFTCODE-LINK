@@ -110,7 +110,7 @@ export function roomReport({ media, selectedPeerId, playback, graphics, environm
     lines.push(tr('Маршрут ')+(sample.linkRelayState==='active'?'LINK':sample.candidateType==='relay'?'TURN':sample.candidateType?tr('прямой'):'—')+
       tr(' · транспорт ')+(sample.protocol || '—')+(sample.relayProtocol?tr(' · до TURN ')+sample.relayProtocol:'')+
       tr(' · оценка доступной отдачи этого ПК ')+metric(sample.available>0?sample.available/1e6:null,2)+tr(' Мбит/с'));
-    if(sample.adaptiveHeight)lines.push(tr('Предел видео при адаптации · ')+sample.adaptiveHeight+'p / '+sample.adaptiveFps+' FPS'+(Number.isFinite(sample.adaptiveRate)?' / '+metric(sample.adaptiveRate/1e6,2)+tr(' Мбит/с'):''));
+    if(sample.adaptiveHeight||Number.isFinite(sample.adaptiveRate))lines.push(tr('Предел видео при адаптации · ')+(sample.adaptiveHeight?sample.adaptiveHeight+'p':tr('Исходные размеры'))+' / '+sample.adaptiveFps+' FPS'+(Number.isFinite(sample.adaptiveRate)?' / '+metric(sample.adaptiveRate/1e6,2)+tr(' Мбит/с'):''));
     if(Number.isFinite(sample.audioReserveBps)&&sample.audioReserveBps>0&&sample.audioReserveBps<=2464000)
       lines.push(tr('Расчётный резерв полосы для звука')+' · '+Math.round(sample.audioReserveBps/1000)+tr(' кбит/с'));
     if(sample.voicePressure===true)lines.push(tr('Голос: получен сигнал ухудшения воспроизведения'));

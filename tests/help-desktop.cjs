@@ -58,6 +58,17 @@ module.exports=async({a,b})=>{
     assert(measured[1].peak<measured[0].peak&&measured[3].peak<measured[2].peak);
     console.log('PASS actual WebAudio digital ceilings, independent local settings, persistence and keyboard reset',JSON.stringify(measured));
   }
+  async function checkStorageCleanup(client,english){
+    const page=client.page;
+    await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=storage]');
+    const button=page.locator('#storageClearPartials'),summary=page.locator('#storagePendingDownloads');
+    await button.scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>document.querySelector('#storagePendingDownloads').textContent!=='—');
+    assert.equal(await button.innerText(),english?'Delete unfinished downloads':'Удалить незавершённые загрузки');
+    assert.equal(await summary.innerText(),english?'No known unfinished downloads.':'Нет известных незавершённых загрузок.');
+    assert(await button.isDisabled(),'clean profile must not offer destructive cleanup');
+    await page.click('#closeSettingsDialog');
+  }
   for(const client of [a,b]){
     await client.page.click('#navFriends');
     assert(await client.page.locator('#firstSteps').isVisible());
@@ -90,6 +101,7 @@ module.exports=async({a,b})=>{
     assert(articleText.includes(expected.includes('ПК')?'важных компонентов установки':'critical installation components'));
     assert(articleText.includes(expected.includes('ПК')?'таблицы сетевых маршрутов':'IP route table changes'));
     assert(articleText.includes(expected.includes('ПК')?'не меняет настройки VPN и маршрутов':'does not change VPN or routing settings'));
+    assert(articleText.includes(expected.includes('ПК')?'не переключает действующий медиамаршрут':'does not yet switch the active media path'));
     await client.page.click('#helpConnectivity');
     const diagnostics=client.page.locator('#connectionFriendHelp');
     await diagnostics.locator('summary').click();
@@ -119,12 +131,18 @@ module.exports=async({a,b})=>{
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   await a.page.fill('#helpSearch','согласованных кодеков WebRTC');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  await a.page.fill('#helpSearch','временное ограничение битрейта');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   await a.page.fill('#helpSearch','сворачиваете LINK');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   await a.page.fill('#helpSearch','подписанные сведения');
   assert(await a.page.locator('[data-help-topic=releases]').isVisible());
   await a.page.fill('#helpSearch','несколько частей файла');
   assert(await a.page.locator('[data-help-topic=attachments]').isVisible());
+  await a.page.fill('#helpSearch','Проверка сохранённой части');
+  assert(await a.page.locator('[data-help-topic=attachments]').isVisible());
+  await a.page.fill('#helpSearch','Удалить незавершённые загрузки');
+  assert(await a.page.locator('[data-help-topic=storage]').isVisible());
   await a.page.fill('#helpSearch','восстановить программу');
   assert(await a.page.getByText('Чтобы исправить установку,', {exact:false}).isVisible());
   await a.page.fill('#helpSearch','видеокруж');
@@ -145,6 +163,7 @@ module.exports=async({a,b})=>{
   await a.page.click('#networkHelpBtn');assert.equal(await a.page.locator('#helpSearch').inputValue(),'');
   await screenshot(a,'help-ru');await a.page.click('#closeNetworkDialog');
   await checkOutputLimits(a,false);
+  await checkStorageCleanup(a,false);
   for(const client of [a,b]){
     await client.page.evaluate(()=>{
       const pc=window.RTCPeerConnection;
@@ -334,12 +353,18 @@ module.exports=async({a,b})=>{
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   await b.page.fill('#helpSearch','negotiated WebRTC codecs');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  await b.page.fill('#helpSearch','temporary bitrate limit');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   await b.page.fill('#helpSearch','minimize LINK');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   await b.page.fill('#helpSearch','publisher-signed');
   assert(await b.page.locator('[data-help-topic=releases]').isVisible());
   await b.page.fill('#helpSearch','several file parts');
   assert(await b.page.locator('[data-help-topic=attachments]').isVisible());
+  await b.page.fill('#helpSearch','Verifying saved portion');
+  assert(await b.page.locator('[data-help-topic=attachments]').isVisible());
+  await b.page.fill('#helpSearch','Delete unfinished downloads');
+  assert(await b.page.locator('[data-help-topic=storage]').isVisible());
   await b.page.fill('#helpSearch','repair application');
   assert(await b.page.getByText('To repair LINK,', {exact:false}).isVisible());
   await b.page.fill('#helpSearch','Search older messages');
@@ -367,5 +392,6 @@ module.exports=async({a,b})=>{
   }
   await b.page.click('#closeNetworkDialog');
   await checkOutputLimits(b,true);
+  await checkStorageCleanup(b,true);
   console.log('PASS first-run guide is optional, per-profile and persistent; Help search, RU/EN, keyboard dismissal, responsive dialog, manual-only tutorials, no live network adapter.');
 };

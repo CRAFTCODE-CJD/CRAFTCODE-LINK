@@ -24,7 +24,7 @@ export function cadence(row){
 export class CpuAdaptation{
   constructor(){this.senders=new Map();}
   clear(){const changed=[...this.senders.values()].some(s=>s.level>0);this.senders.clear();return changed;}
-  sample(rows){
+  sample(rows,activeMids){
     let changed=false,pressure=false;
     const seen=new Set();
     for(const row of rows.slice(0,32)){
@@ -44,7 +44,11 @@ export class CpuAdaptation{
       changed ||= old!==state.level||state.level>0&&oldHeight!==state.height;
       this.senders.set(key,state);
     }
-    for(const [key,state] of this.senders)if(!seen.has(key)){changed ||= state.level>0;this.senders.delete(key);}
+    const active=Array.isArray(activeMids)?new Set(activeMids.map(String)):null;
+    for(const [key,state] of this.senders)if(!seen.has(key)){
+      if(active?.has(key)){state.bad=state.good=0;continue;}
+      changed ||= state.level>0;this.senders.delete(key);
+    }
     return {changed,pressure};
   }
   limit(content,mid){

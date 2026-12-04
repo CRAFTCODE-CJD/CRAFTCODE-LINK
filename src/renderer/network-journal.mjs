@@ -14,6 +14,9 @@ const PHASES=Object.freeze({
   'restart-answer':'Получено согласование восстановления','bridge-preparing':'Подготовка резервного канала LINK',
   'bridge-ready':'Резервный канал LINK готов','bridge-unavailable':'Резервный канал LINK недоступен',
   'bridge-selected':'Выбран резервный канал LINK','restored':'Медиасвязь восстановлена',
+  'direct-check-start':'Проверяем прямое соединение отдельно от звонка',
+  'direct-check-verified':'Прямой маршрут подтверждён проверкой данных',
+  'direct-check-unconfirmed':'Прямой маршрут не подтверждён проверкой',
   'observe-end':'Наблюдение за маршрутом завершено',
 });
 const REASONS=Object.freeze({network:'смена сети',remote:'запрос участника',retry:'ручной повтор',

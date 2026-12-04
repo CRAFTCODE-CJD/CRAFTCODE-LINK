@@ -8,10 +8,11 @@ const {DirectService}=require('./service.cjs');
 const {ProfileStore}=require('./identity.cjs');
 const {chatCommand}=require('./personal-chats.cjs');
 const {CameraConsent,promptCamera}=require('../files/camera-consent.cjs');
-function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ring,clearChatNotice,journal,downloads=()=>app.getPath('downloads'),downloadRoots=()=>[downloads()]}){
+function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ring,clearChatNotice,journal,downloads=()=>app.getPath('downloads'),downloadRoots=()=>[downloads()],
+  cleanupDownloads=()=>journal?.()?.discardAll(downloadRoots())??{pendingDownloads:0,unverifiedPartials:false}}){
   const lanCamera=new CameraConsent();
   let service,locked=false,directRoom=false,strict=true,dnd=false,paused=false,switching=false;
-  let staged,voiceSwitch;
+  let staged,voiceSwitch,partialCleaning;
   function discardVoice(){
     const item=voiceSwitch;voiceSwitch=null;
     if(!item)return;
@@ -85,6 +86,10 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
   handle('direct',async raw=>{
     if(!raw || typeof raw!=='object')throw Error(tr('Некорректная команда.'));
     const op=raw.op;
+    if(partialCleaning){
+      if(op==='state')return partialCleaning.snapshot;
+      throw Error(tr('Дождитесь завершения очистки незавершённых загрузок.'));
+    }
     if(op==='policy'){
       policyReady=true;
       if(!service&&typeof raw.paused==='boolean')paused=raw.paused;
@@ -240,10 +245,16 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       locked=true;
       try {
         const result=await dialog.showMessageBox(window(),{type:'warning',buttons:[tr('Отмена'),tr('Удалить с этого ПК')],defaultId:0,cancelId:0,
-          message:tr('Удалить локальный профиль с этого компьютера?'),detail:tr('Будут удалены ключи, контакты, личная история и данные групп на этом ПК. Для сохранения своих групп сначала передайте сервер другому администратору. Скачанные в «Загрузки» файлы останутся у вас.')});
+          message:tr('Удалить локальный профиль с этого компьютера?'),detail:tr('Будут удалены ключи, контакты, личная история и данные групп на этом ПК. Для сохранения своих групп сначала передайте сервер другому администратору. Скачанные файлы останутся, незавершённые загрузки будут отменены. Если их очистку проверить нельзя, профиль сохранится.')});
         if(result.response===1){
           if(busy()||s.pending||s.out)throw Error(tr('Во время подтверждения начался вызов. Завершите его и повторите удаление.'));
-          await s.stop(false);s.store.erase();service=null;emit({type:'direct-updated'});
+          partialCleaning={snapshot:s.snapshot()};
+          try{
+            await require('../files/pending-download-cleanup.cjs').eraseProfileAfterCleanup({
+              stop:()=>s.stop(false),cleanup:cleanupDownloads,erase:()=>s.store.erase(),resume:()=>s.start()
+            });
+            service=null;emit({type:'direct-updated'});
+          }finally{partialCleaning=null;}
         }
         return get().snapshot();
       } finally { locked=false; }
@@ -348,6 +359,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     return s.snapshot();
   });
   function updateBlocker(){
+    if(partialCleaning)return 'Дождитесь завершения очистки незавершённых загрузок.';
     if(staged || voiceSwitch || switching || service?.pending || service?.out || service?.voiceChannels.rooms.size ||
       service?.voiceChannels.local || service?.voiceChannels.preparing)return 'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.';
     if(service?.chats.files.transfers.size || service?.groups.files?.tasks.size || service?.game.files.transferring)
@@ -358,8 +370,25 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     return '';
   }
   return {
+    get discardingPartials(){return !!partialCleaning;},
+    async discardUnfinishedDownloads(){
+      if(locked||switching||partialCleaning||busy()||updateBlocker()||service?.game.active)
+        throw Error(tr('Завершите звонок, выйдите из игровой LAN и дождитесь передачи файлов.'));
+      partialCleaning={snapshot:service?.snapshot()??{me:null,nics:[]}};
+      try{
+        // Drop paused resume checkpoints synchronously before journal I/O.
+        // No incoming file can create a new partial without local consent.
+        await service?.chats.files.clear();
+        return await cleanupDownloads();
+      }finally{
+        partialCleaning=null;
+        if(service?.chats.usable())service.chats.changed(null);
+        service?.update();
+      }
+    },
     offerSelected(target,selection,caption){
       const s=service;
+      if(partialCleaning)throw Error(tr('Дождитесь завершения очистки незавершённых загрузок.'));
       if(!policyReady||strict||paused||!s?.me||s.strict||s.paused||target.profile!==s.me.id)throw Error(tr('Профиль LINK изменился. Откройте диалог снова.'));
       if(target.type==='dm')return s.chats.files.offer(target.id,undefined,undefined,selection,caption);
       if(target.type==='lan')return s.game.files.track(s.game.files.offer(target.profile,target.id,selection,caption));

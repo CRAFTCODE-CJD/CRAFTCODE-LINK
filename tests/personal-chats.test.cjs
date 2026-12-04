@@ -348,6 +348,52 @@ test('a consented verified file window resumes after disconnect and after profil
   await wait(()=>!b.chats.files.transfers.size&&!b.chats.files.closing.size);assert(!fs.existsSync(prefixFile));assert.equal(claim(b,second),null);
 });
 
+test('resume verifies the durable prefix as a distinct cancellable local stage, including another disconnect during verification',async t=>{
+  const {ShelfStorage}=require('../src/files/storage.cjs');
+  for(const mode of ['complete','cancel','disconnect'])await t.test(mode,async t=>{
+    const lab=await resumableLab(t),{a,action,claim,offer,begin,part,disconnect,reopening,resumeRequests,row}=lab;
+    let b=lab.b;const id=await offer(b);await begin(b,id);await disconnect(b);
+    const receipt=claim(b,id),original=ShelfStorage.prototype.reopen,progress=[];
+    await b.stop();b=reopening();
+    let release,intercepted=false,entered=false;const gate=new Promise(resolve=>{release=resolve;});
+    ShelfStorage.prototype.reopen=async function(meta,room,record,onProgress){
+      if(intercepted||record.token!==receipt.token)return original.call(this,meta,room,record,onProgress);
+      intercepted=true;
+      if(mode==='cancel'){entered=true;await gate;}
+      const result=await original.call(this,meta,room,record,verified=>{
+        onProgress(verified);progress.push(verified);
+        const view=row(b,id).attachment;assert.equal(view.state,'preparing');assert.equal(view.pos,receipt.offset);
+        assert.equal(view.verified,verified);assert.equal(view.bytesPerSecond,0);assert.equal(resumeRequests.length,0);
+      });
+      if(mode!=='cancel'){entered=true;await gate;}
+      return result;
+    };
+    try{
+    await connect(a,b);await wait(()=>entered,8000);
+    const snapshot=()=>transferStatus(b,{op:'transfer-status',profileId:b.me.id,profileDevice:b.me.device}).find(r=>r.id===id);
+    const status=snapshot();assert.equal(status.status,'preparing');assert.equal(status.done,receipt.offset);assert.equal(status.verifyTotal,receipt.offset);
+    assert.equal(status.verified,mode==='cancel'?0:receipt.offset);assert.equal(status.rate,0);assert.deepEqual(status.actions,['cancel']);
+    assert.equal(resumeRequests.length,0);
+    if(mode==='cancel'){
+      const cancel=transferAction(b,{op:'transfer-action',profileId:b.me.id,profileDevice:b.me.device,scope:'dm',contact:a.me.id,id,action:'cancel'});
+      await wait(()=>claim(b,id)===null);release();await cancel;
+      assert(!fs.existsSync(part(receipt)));assert.equal(resumeRequests.length,0);assert.notEqual(snapshot().status,'preparing');return;
+    }
+    assert(progress.length>=2&&progress.every((v,i)=>i===0?v>0:v>progress[i-1]&&v-progress[i-1]<=512*1024));assert.equal(progress.at(-1),receipt.offset);
+    if(mode==='disconnect'){
+      // Disconnect in the last local check, after opening the exact part but
+      // before returning its file id to the attachment task.
+      b.linksTo(a.me.id)[0].socket.destroy();await wait(()=>!b.linksTo(a.me.id).length);release();
+      await wait(()=>!b.chats.files.closing.size&&!a.linksTo(b.me.id).length);
+      assert.equal(claim(b,id)?.offset,receipt.offset);assert(fs.existsSync(part(receipt)));assert.equal(resumeRequests.length,0);
+      await connect(a,b);
+    }else release();
+    await wait(()=>row(b,id).attachment.state==='saved',12000);
+    assert.deepEqual(resumeRequests[0],{id,pos:receipt.offset});assert.deepEqual(fs.readFileSync(await action(b,a,'reveal',{messageId:id})),lab.data);
+    }finally{release();ShelfStorage.prototype.reopen=original;}
+  });
+});
+
 test('waiting direct downloads lose resume consent on cancel, history clear, blocking and explicit profile exit',async t=>{
   for(const reason of ['cancel','clear','block','profile-exit'])await t.test(reason,async t=>{
     const lab=await resumableLab(t),{a,action,claim,offer,begin,part,disconnect,resumeRequests}=lab;

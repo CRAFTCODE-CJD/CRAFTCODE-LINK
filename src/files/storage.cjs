@@ -109,7 +109,7 @@ class ShelfStorage{
     if(current?.nlink!==1n||current.size!==BigInt(t.pos))fail();
     return this.resumeInfo(id);
   }
-  async reopen(meta,room,claim){
+  async reopen(meta,room,claim,onVerifyProgress){
     if(this.closed||this.incoming.size>=4||!claim||typeof claim.token!=='string'||!hashOK(meta?.sha)||
       claim.sha!==meta.sha||claim.size!==meta.size||claim.room!==safe(room)||!hashOK(claim.prefixSha)||
       !Number.isSafeInteger(claim.offset)||claim.offset<0||claim.offset>meta.size||claim.offset%BLOCK)fail();
@@ -121,12 +121,12 @@ class ShelfStorage{
     try{
       const opened=await file.stat({bigint:true});
       if(opened.nlink!==1n||fileIdentity(opened)!==claim.identity||opened.size!==before.size||opened.mtimeNs!==before.mtimeNs)fail();
-      const hash=createHash('sha256');
+      const hash=createHash('sha256');let verified=0;
       if(claim.offset)for await(const chunk of file.createReadStream({start:0,end:claim.offset-1,autoClose:false,highWaterMark:512*1024})){
-        if(this.closed)fail();hash.update(chunk);
+        if(this.closed)fail();hash.update(chunk);verified+=chunk.length;onVerifyProgress?.(verified);
       }
       const after=ownedFile(tmp,dir,claim.identity);
-      if(this.closed||after?.nlink!==1n||after.size!==opened.size||after.mtimeNs!==opened.mtimeNs||hash.copy().digest('hex')!==claim.prefixSha)fail();
+      if(this.closed||verified!==claim.offset||after?.nlink!==1n||after.size!==opened.size||after.mtimeNs!==opened.mtimeNs||hash.copy().digest('hex')!==claim.prefixSha)fail();
       // The uncheckpointed tail may have reached disk before the database
       // commit. Never keep it: only the authenticated full-prefix cutoff is
       // allowed to influence a nonzero request to the sender.

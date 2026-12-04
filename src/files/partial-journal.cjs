@@ -77,6 +77,12 @@ class PartialJournal{
   async cleanup(downloads,id,data,root){
     try{
       const {dir,filename}=await this.part(downloads,id,data.room);
+      // Old receipts without a file identity cannot authorize deletion or
+      // prove that a still-present name no longer belongs to LINK.
+      if(!data.identity){
+        await fs.lstat(filename);
+        throw Error('Unverified partial identity');
+      }
       unlinkOwned(filename,dir,data.identity);
     }catch(e){if(e.code!=='ENOENT')throw e;}
     // A disk that vanished does not prove that the linked partial is absent.
@@ -123,6 +129,26 @@ class PartialJournal{
       }catch{ /* Keep the record for a later launch if the volume is temporarily unavailable. */ }
     }
     try{await fs.rmdir(dir);}catch(e){if(!['ENOTEMPTY','EEXIST','ENOENT'].includes(e.code))throw e;}
+  }
+  async pendingSummary(){
+    try{
+      const dir=await checkedDirectory(this.profile,'pending-downloads-v1');
+      // Include malformed/unrecognized entries; native purge refuses every
+      // unresolved record, not just entries which we can safely decode.
+      const entries=await fs.readdir(dir);
+      return {pendingDownloads:entries.length,unverifiedPartials:false};
+    }catch(error){
+      if(error.code==='ENOENT'){
+        try{await fs.realpath(this.profile);return {pendingDownloads:0,unverifiedPartials:false};}catch{}
+      }
+      return {pendingDownloads:0,unverifiedPartials:true};
+    }
+  }
+  async discardAll(roots){
+    for(const downloads of roots){
+      try{await this.recover(downloads,new Map());}catch{}
+    }
+    return this.pendingSummary();
   }
 }
 module.exports={PartialJournal,fingerprint};

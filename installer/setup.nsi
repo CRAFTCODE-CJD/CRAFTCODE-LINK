@@ -540,6 +540,14 @@ FunctionEnd
  nsExec::ExecToStack '"$PLUGINSDIR\care.exe" $9 "$APPDATA"'
  Pop $0
  Pop $1
+ ${If} $0 == 6
+  MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(PendingDownloadsKeep)" /SD IDNO IDYES keepForPending
+  SetErrorLevel 1
+  Abort
+  keepForPending:
+  StrCpy $PurgeProfile ${BST_UNCHECKED}
+  Goto removalRetry
+ ${EndIf}
  StrCmp $0 0 +2
  Goto dataRemovalFailed
  DetailPrint "Удаление файлов CRAFTCODE LINK…"

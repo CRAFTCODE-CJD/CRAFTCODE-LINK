@@ -207,6 +207,7 @@ function roomRequired() {
 
 async function openRoom(kind, options, adoptGuest) {
   if(quitting || updates?.launching)throw Error(tr('Приложение завершает работу.'));
+  if(direct?.discardingPartials)throw Error(tr('Дождитесь завершения очистки незавершённых загрузок.'));
   if (roomTransition) throw new Error(tr('Подождите завершения предыдущего подключения.'));
   roomTransition = true;
   try {
@@ -272,7 +273,8 @@ function registerIPC() {
   };
   handle('flush-local-preferences',()=>mainWindow.webContents.session.flushStorageData());
 
-  direct=require('./direct/ipc.cjs').directIPC({handle,window:()=>mainWindow,journal:()=>partialJournal,
+  const pendingDownloads=discard=>require('./files/pending-download-cleanup.cjs').pendingDownloads(storageLocationController,discard);
+  direct=require('./direct/ipc.cjs').directIPC({handle,window:()=>mainWindow,journal:()=>partialJournal,cleanupDownloads:()=>pendingDownloads(true),
     downloads:()=>storageLocationController.downloads(),downloadRoots:()=>storageLocationController.downloadRoots(),
     emit:e=>{if(e.type==='game-invited'||e.type==='game-requested')trayController?.ring(e.type==='game-requested'?'game-request':'game',e);sendEvent(e);},room:()=>currentRoom?.getInfo(),roomToken:()=>currentRoom,openRoom,closeRoom,busy:()=>!!currentRoom||roomTransition,ring:(kind,info)=>trayController?.ring(kind,info),clearChatNotice:id=>trayController?.clearChatNotice(id)});
   const updateBlocker=()=>currentRoom||roomTransition?'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.':direct.updateBlocker();
@@ -282,6 +284,13 @@ function registerIPC() {
     openExternal:url=>shell.openExternal(url)});
   if(storageLocationController){
     const storageControls=require('./storage-controls.cjs').createStorageControls({location:storageLocationController,session:()=>mainWindow.webContents.session,updates,openDirectory:folder=>shell.openPath(folder),
+      pendingDownloads:()=>pendingDownloads(false),discardPartials:()=>direct.discardUnfinishedDownloads(),
+      confirmDiscardPartials:async()=>{
+        const answer=await dialog.showMessageBox(mainWindow,{type:'warning',buttons:[tr('Отмена'),tr('Удалить незавершённые загрузки')],defaultId:0,cancelId:0,
+          message:tr('Удалить незавершённые загрузки на этом устройстве?'),
+          detail:tr('Ожидающие продолжения загрузки будут отменены. LINK удалит только подтверждённые частичные файлы. Готовые вложения и переписка сохранятся. Если прежний диск недоступен, запись очистки останется для повторной попытки.')});
+        return answer.response===1;
+      },
       restart:async()=>{mainWindow.webContents.session.flushStorageData();app.relaunch();app.quit();},
       sessionActive:()=>!!(updateBlocker()||direct.gameRoom)});
     handle('storage',raw=>storageControls.command(raw));

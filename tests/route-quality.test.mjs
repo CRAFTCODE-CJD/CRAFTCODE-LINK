@@ -136,14 +136,14 @@ test('LINK fallback shares its video budget between active screens without chang
     // screen/voice audio diagnostics even with a low estimate and no measured
     // video loss or bandwidth-limited cadence.
     const healthy={active:2,available:20e6,rttMs:4,audioTracks:{voice:2,system:2},
-      video:[{sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
+      video:[{mid:'1',sourceFps:60,fps:60,reason:'none',fractionLost:0},{mid:'4',sourceFps:60,fps:60,reason:'none',fractionLost:0}]};
     const rough={voicePressure:true,systemPressure:true};
     const direct=senders.map((_,i)=>encoding(i));
     for(let i=0;i<6;i++)ep.quality.sample({...healthy,available:1.1e6,...rough});
     await room.applyEncodingNow(ep);
     assert.deepEqual(senders.map((_,i)=>encoding(i)),direct);
     ep.linkRelayActive=true;
-    const weak={...healthy,available:1.1e6,rttMs:45,video:[{sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08}]};
+    const weak={...healthy,available:1.1e6,rttMs:45,video:[{mid:'1',sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08},{mid:'4',sourceFps:60,fps:10,reason:'bandwidth',fractionLost:.08}]};
     ep.quality.sample(weak);ep.quality.sample(weak);await room.applyEncodingNow(ep);
     assert.equal(encoding(1).maxBitrate,430000,'ordinary congestion adaptation still applies');
     assert.equal(encoding(1).maxFramerate,20);

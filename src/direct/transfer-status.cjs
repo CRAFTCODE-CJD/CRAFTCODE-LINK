@@ -15,6 +15,12 @@ function safeRow(row,scope){
   const result={scope,...Object.fromEntries(keys.map(key=>[key,row[key]])),id:row.id,name:row.name,location:typeof row.location==='string'?row.location.slice(0,180):'',
     size:row.size,done:Math.max(0,Math.min(row.size,Number.isFinite(row.done)?row.done:0)),direction:row.direction,status:row.status,
     rate:Number.isFinite(row.rate)&&row.rate>0?row.rate:0,actions:Array.isArray(row.actions)?row.actions.filter(a=>actions.has(a)):[],time:Number.isFinite(row.time)?row.time:0};
+  if(scope==='dm'&&row.direction==='in'&&row.status==='preparing'){
+    // Separate bounded local verification counters, without path/hash/identity.
+    if(!Number.isSafeInteger(row.verifyTotal)||row.verifyTotal<0||row.verifyTotal!==result.done||
+      !Number.isSafeInteger(row.verified)||row.verified<0||row.verified>row.verifyTotal)return null;
+    result.verified=row.verified;result.verifyTotal=row.verifyTotal;result.rate=0;
+  }
   return result;
 }
 function snapshot(service){

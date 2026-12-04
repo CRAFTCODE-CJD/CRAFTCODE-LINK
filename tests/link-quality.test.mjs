@@ -112,6 +112,64 @@ test('a stable extra 100ms after a path change is not perpetual congestion when 
   assert(q.level<held,'measured sender queue plus RTT growth remains actionable');
 });
 
+test('fresh delivered cadence relaxes only the extra image constraint, with rate still bounded and real congestion restoring the guard',()=>{
+  const q=new LinkQuality(),path={pairId:'path',active:1,rttMs:4,available:25e6,audioTracks:{voice:1,system:1}};
+  const high={mid:'1',sourceFps:60,fps:56,fpsLimit:60,reason:'none',fractionLost:0,pipeline:{seconds:2,captureFps:60,encodedFps:56,sendQueueMs:20}};
+  q.sample({...path,video:[high]});
+  const loss={...high,reason:'bandwidth',fps:8,fractionLost:.20,pipeline:{...high.pipeline,encodedFps:8,sendQueueMs:80}};
+  q.sample({...path,available:900000,rttMs:130,video:[loss]});assert.equal(q.level,0);
+  assert.deepEqual(q.limits('motion'),{height:360,fps:20,bitrate:430000});
+  const clean={...high,fps:19,fpsLimit:20,sourceFps:20,pipeline:{seconds:2,captureFps:20,encodedFps:19,sendQueueMs:32}};
+  // Normal pacing needn't be zero; a healthy baseline of ~20 ms was measured.
+  for(let i=0;i<2;i++)q.sample({...path,available:900000,rttMs:8,video:[clean]});
+  assert.equal(q.limits('motion').height,360);
+  q.sample({...path,available:900000,rttMs:8,video:[clean]});
+  assert(q.shapeRelaxed);assert.equal(q.limits('motion').height,0);assert.equal(q.limits('motion').fps,60);
+  assert(q.limits('motion').bitrate<1e6,'native image adaptation, not an unrestricted rate probe');
+  q.sample({...path,available:900000,rttMs:130,video:[loss]});
+  assert(!q.shapeRelaxed);assert.deepEqual(q.limits('motion'),{height:360,fps:20,bitrate:430000});
+  // Even at the minimum rate, a prolonged poor cadence reestablishes the
+  // protective dimensions without implying that audio flags caused it.
+  q.probePenalty=3;for(let i=0;i<3;i++)q.sample({...path,available:900000,rttMs:130,video:[clean]});
+  assert(q.shapeRelaxed&&q.level===0);
+  const moderate={...loss,fractionLost:.03,pipeline:{...loss.pipeline,sendQueueMs:60}};
+  q.sample({...path,available:900000,rttMs:130,video:[moderate]});assert(q.shapeRelaxed);
+  q.sample({...path,available:900000,rttMs:130,video:[moderate]});assert(!q.shapeRelaxed);
+});
+
+test('actual RTT retreat clears old failed-probe debt only with clean fresh receiver and sender evidence',()=>{
+  const q=new LinkQuality(),path={pairId:'same',active:1,available:900000,rttMs:4};
+  const video={sourceFps:20,fps:20,fpsLimit:20,reason:'none',fractionLost:0,
+    pipeline:{seconds:2,captureFps:20,encodedFps:20,sendQueueMs:1}};
+  q.sample({...path,available:20e6,video:[video]});
+  q.sample({...path,rttMs:130,video:[{...video,reason:'bandwidth',fps:4,fractionLost:.2}]});
+  assert(q.elevatedFloor>=130);q.probePenalty=3;
+  // Stale telemetry or return of a low latency without delivery is not proof.
+  for(let i=0;i<3;i++)q.sample({...path,video:[{...video,pipeline:{seconds:null},fractionLost:null}]});
+  assert.equal(q.probePenalty,3);assert(!q.shapeRelaxed);
+  for(let i=0;i<2;i++)q.sample({...path,rttMs:4,video:[video]});
+  assert.equal(q.probePenalty,0);
+  q.sample({...path,rttMs:4,video:[video]});assert(q.level>0);assert(q.shapeRelaxed);
+  // A new selected pair cannot reuse the previous path's evidence/shape.
+  q.sample({...path,pairId:'new',video:[{...video,pipeline:{seconds:null},fractionLost:null}]});
+  assert(!q.shapeRelaxed);assert(!q.freshRecovery);
+});
+
+test('active sender set changes revoke shape proof and missing RTP rows retain protective rate',()=>{
+  const q=new LinkQuality(),path={pairId:'p',active:1,activeMids:['1'],available:900000,rttMs:4};
+  const clean={mid:'1',sourceFps:20,fps:20,fpsLimit:20,reason:'none',fractionLost:0,
+    pipeline:{seconds:2,captureFps:20,encodedFps:20,sendQueueMs:1}};
+  q.sample({...path,video:[{...clean,reason:'bandwidth',fps:4,fractionLost:.25}]});
+  assert.equal(q.level,0);q.probePenalty=3;
+  for(let i=0;i<3;i++)q.sample({...path,video:[clean]});
+  assert(q.shapeRelaxed);
+  q.sample({...path,video:[]});assert.equal(q.level,0);assert.equal(q.freshRecovery,0);
+  q.sample({...path,active:2,activeMids:['1','4'],video:[clean]});
+  assert(!q.shapeRelaxed);assert.equal(q.level,0);assert.equal(q.limits('motion').fps,20);
+  // No active track really does release the ceiling.
+  q.sample({...path,active:0,activeMids:[],video:[]});assert.equal(q.limits('motion').bitrate,Infinity);
+});
+
 test('screen audio feedback never adds a video ceiling or prevents recovery on the same transport evidence',()=>{
   const normal=new LinkQuality(),rough=new LinkQuality();
   const open={height:0,fps:60,bitrate:Infinity};
@@ -211,6 +269,20 @@ test('slow frames and CPU pressure must belong to the same video sender',()=>{
   for(let n=0;n<5;n++)quality.sample({available:12e6,active:2,rttMs:25,video:[smooth,slow]});
   assert.equal(quality.limits('motion').height,0);
   assert.equal(quality.limits('motion').fps,60);
+});
+test('missing telemetry for an active second sender never erases its CPU protection or proves rate recovery',()=>{
+  const q=new LinkQuality(),path={pairId:'p',active:2,activeMids:['1','4'],available:900000,rttMs:4};
+  const smooth={mid:'1',sourceFps:60,fps:60,fractionLost:0,reason:'none'};
+  const slow={mid:'4',sourceFps:60,fps:12,fractionLost:0,reason:'cpu'};
+  for(let n=0;n<3;n++)q.sample({...path,video:[smooth,slow]});
+  assert.equal(q.limits('motion','4').height,1080);
+  q.sample({...path,video:[{...smooth,reason:'bandwidth',fps:4,fractionLost:.25}]});
+  assert.equal(q.level,0);
+  for(let n=0;n<6;n++)q.sample({...path,available:30e6,video:[smooth]});
+  assert.equal(q.level,0);assert.equal(q.cpuAdaptation.limit('motion','4').height,1080);
+  // The actual stop of the second sender does release its own CPU guard.
+  q.sample({...path,active:1,activeMids:['1'],video:[smooth]});
+  assert.equal(q.cpuAdaptation.limit('motion','4').height,0);
 });
 test('audio playout floor reacts to non-silent concealment and releases on recovery',()=>{
   const rx={jitterBufferTarget:null},receivers=new Map([['0',rx]]);

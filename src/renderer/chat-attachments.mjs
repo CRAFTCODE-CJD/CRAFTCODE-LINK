@@ -22,11 +22,12 @@ export function chatAttachments({scope,refresh,onError}){
       fileSize(a.size),a.state==='saved'?tr('Сохранено'):a.state==='withdrawn'?tr('Доступ отозван'):
       a.state==='offline'?tr('Устройство отправителя не в сети'):a.state==='failed'?tr('Не удалось скачать файл.'):
       a.state==='reconnecting'?tr('Ожидает возобновления загрузки'):
+      a.state==='preparing'?tr('Проверка сохранённой части'):
       a.state==='disk-full'?tr('Недостаточно места в папке загрузок.'):
       a.state==='update-required'?tr('Другу нужно обновить LINK. Чтобы доставить следующие сообщения раньше, отзовите файл.'):
       a.originalRequired?tr('Оставьте исходный файл на месте до скачивания.'):''
     ].filter(Boolean).join(' · '));
-    if(['sending','receiving','reconnecting'].includes(a.state))info.append(label('div','chat-file-progress',''));
+    if(['sending','receiving','reconnecting','preparing'].includes(a.state))info.append(label('div','chat-file-progress',''));
     if(!a.clip && m.text!==a.name)info.append(label('strong','file-name',a.name));
     function button(title,action,onClick){
       const b=label('button','',tr(title));b.type='button';b.dataset.action=action;
@@ -63,14 +64,17 @@ export function chatAttachments({scope,refresh,onError}){
       if(a.clip==='circle'||a.clip==='voice')player.styleTrigger(download,a);
     }
     if(!m.own&&a.state==='reconnecting'&&a.resumeAvailable)button('Продолжить сейчас','download');
-    if(['receiving','reconnecting'].includes(a.state))button('Отмена','cancel');
+    if(['receiving','reconnecting','preparing'].includes(a.state))button('Отмена','cancel');
     if(a.state==='saved')button('Показать в папке','reveal');
     info.append(line,actions);
     card.querySelector('.link-chat-body').after(info);
   }
   function updateRow(card,m){
     const meter=card.querySelector('.chat-file-progress'),a=m.attachment;
-    if(meter)transferMeter(meter,a.pos,a.size,a.bytesPerSecond,a.name);
+    if(meter){
+      if(a.state==='preparing')transferMeter(meter,a.verified,a.verifyTotal,0,tr('Проверка сохранённой части')+' · '+a.name);
+      else transferMeter(meter,a.pos,a.size,a.bytesPerSecond,a.name);
+    }
     if(a?.played)player.markPlayed(m.id,card);
   }
   return {decorate:decorateFile,updateRow,reconcile:()=>player.reconcile(),close:()=>player.close(),clear:()=>player.clear()};

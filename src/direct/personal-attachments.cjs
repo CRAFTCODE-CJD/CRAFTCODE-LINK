@@ -57,7 +57,7 @@ class PersonalAttachments {
     }
     clearTimeout(t.timer);clearTimeout(t.next);t.abort.abort();
     t.pending?.clear();t.blocks?.clear();
-    t.closing=this.trackClosing(Promise.allSettled([t.store.close(keep?t.file:undefined),t.opening]).then(async()=>{
+    t.closing=this.trackClosing(Promise.allSettled([t.store.close(keep?(t.file||t.resume.token):undefined),t.opening]).then(async()=>{
       if(t.resume&&!keep)await this.discardClaim(t.resume);
     }));
     if(notify && this.chats.usable())this.chats.changed(t.person);
@@ -99,11 +99,12 @@ class PersonalAttachments {
     const needsUpgrade=row.direction==='out' && row.status==='pending' && row.attachment.size>LEGACY_FILE_LIMIT &&
       peers.length>0 && !peers.some(link=>link.largeFiles);
     const claim=row.direction==='in'&&!transfer&&!['saved','withdrawn'].includes(kind)?this.chats.storage.resumeFor(row):null;
-    const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(row.direction==='in'?'receiving':'sending'):claim?'reconnecting':
+    const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(transfer.preparing?'preparing':row.direction==='in'?'receiving':'sending'):claim?'reconnecting':
       row.direction==='in' && !peers.some(l=>l.card.device===row.origin)?'offline':
       kind==='failed'||kind==='disk-full'?kind:'offered';
     return {...row.attachment,state,played:row.played===true,...(kind==='path'&&row.attachment.size>LEGACY_FILE_LIMIT?{originalRequired:true}:{}),
-      ...(transfer?{pos:transfer.pos,bytesPerSecond:Math.round((transfer.pos-(transfer.startPos||0))*1000/Math.max(1,performance.now()-transfer.started))}:
+      ...(transfer?{pos:transfer.pos,bytesPerSecond:transfer.preparing?0:Math.round((transfer.pos-(transfer.startPos||0))*1000/Math.max(1,performance.now()-transfer.started)),
+        ...(transfer.preparing?{verified:transfer.verified,verifyTotal:transfer.verifyTotal}:{})}:
         claim?{pos:claim.offset,bytesPerSecond:0,resumeAvailable:peers.some(l=>l.card.device===row.origin&&l.fileResume===true)}:{})};
   }
   remember(row){
@@ -128,14 +129,15 @@ class PersonalAttachments {
         if(!f||this.chats.epoch(f)!==ref.epoch){this.recent.delete(key);continue;}
         const row=this.row(ref.person,ref.id),a=this.describe(row),own=row.direction==='out';
         if(a.state==='withdrawn'){this.recent.delete(key);continue;}
-        const active=a.state==='receiving'||a.state==='sending',saved=a.state==='saved';
+        const active=['receiving','sending','preparing'].includes(a.state),saved=a.state==='saved';
         const transfer=active&&this.find(own?'send':'download',ref.person,ref.id);
         const connected=this.peers(ref.person).some(l=>l.card.device===row.origin);
         const status=active||saved||a.state==='reconnecting'||a.state==='update-required'||a.state==='disk-full'?a.state:ref.terminal||(!own||row.status!=='pending'?a.state:'queued');
-        const actions=saved?['reveal']:a.state==='receiving'?['cancel']:a.state==='reconnecting'?['cancel',...(a.resumeAvailable?['download']:[])]:!own&&connected?['download']:[];
+        const actions=saved?['reveal']:['receiving','preparing'].includes(a.state)?['cancel']:a.state==='reconnecting'?['cancel',...(a.resumeAvailable?['download']:[])]:!own&&connected?['download']:[];
         rows.push({scope:'dm',contact:ref.person,id:ref.id,location:f.alias||f.name,name:a.name,size:a.size,
           direction:own?'out':'in',status,done:saved||status==='sent'?a.size:active||status==='reconnecting'?a.pos:ref.pos||0,
-          rate:active&&Number.isFinite(transfer?.progressAt)&&performance.now()-transfer.progressAt<4000?a.bytesPerSecond:0,actions,time:row.time});
+          rate:active&&Number.isFinite(transfer?.progressAt)&&performance.now()-transfer.progressAt<4000?a.bytesPerSecond:0,actions,time:row.time,
+          ...(a.state==='preparing'?{verified:a.verified,verifyTotal:a.verifyTotal}:{})});
       }catch{this.recent.delete(key);}
     }
     return rows;
@@ -323,9 +325,16 @@ class PersonalAttachments {
     try{
       const room='DM-'+person.slice(0,12);
       if(claim){
-        t.resume=claim;t.opening=t.store.reopen(row.attachment,room,claim);
+        // While checking the retained prefix, show the checkpoint and a
+        // separate verification meter. Disk rereads are not downloaded bytes.
+        t.resume=claim;t.pos=t.startPos=claim.offset;t.preparing=true;t.verified=0;t.verifyTotal=claim.offset;
+        let lastVerifyUpdate=performance.now();this.chats.changed(person);
+        t.opening=t.store.reopen(row.attachment,room,claim,verified=>{
+          if(!this.fresh(t))throw absent();t.verified=verified;
+          const now=performance.now();if(now-lastVerifyUpdate>=250||verified===claim.offset){lastVerifyUpdate=now;this.chats.changed(person);}
+        });
         const opened=await t.opening;t.file=opened.id;t.prefixHash=opened.hash;
-        t.pos=t.startPos=claim.offset;t.resumeFirst=claim.offset>0;
+        t.preparing=false;t.resumeFirst=claim.offset>0;
       }else{
         const retain=t.window&&link.fileResume===true&&typeof t.store.journal?.matches==='function'&&this.chats.storage.resumeCapacity();
         t.opening=t.store.begin(row.attachment,room,retain);t.file=await t.opening;

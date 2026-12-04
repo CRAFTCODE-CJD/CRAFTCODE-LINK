@@ -38,3 +38,24 @@ test('Clearing update cache invalidates a staged installer and excludes concurre
   release();await cleaning;assert.equal(hub.staged,null);assert.equal(hub.phase,'available');
   hub.operation=new AbortController();await assert.rejects(hub.clearCache(()=>assert.fail('active download must survive')));hub.operation=null;
 });
+
+test('discarding unfinished downloads requires native local consent and rechecks session after the prompt',async t=>{
+  const directory=await fixture(t),calls=[];
+  let active=true,allow=false,connectDuringPrompt=false;
+  const controller=createStorageControls({
+    location:{snapshot:()=>({directory,downloads:directory})},
+    sessionActive:()=>active, pendingDownloads:()=>({pendingDownloads:1,unverifiedPartials:false}),
+    confirmDiscardPartials:async()=>{calls.push('confirm');if(connectDuringPrompt)active=true;return allow;},
+    discardPartials:async()=>{calls.push('discard');return {pendingDownloads:1,unverifiedPartials:false};},
+  });
+  await assert.rejects(controller.command({op:'discard-partials',path:directory}));assert.deepEqual(calls,[]);
+  await assert.rejects(controller.command({op:'discard-partials'}));assert.deepEqual(calls,[]);
+  active=false;assert.equal((await controller.command({op:'discard-partials'})).cancelled,true);
+  assert.deepEqual(calls,['confirm']);
+  allow=true;connectDuringPrompt=true;await assert.rejects(controller.command({op:'discard-partials'}));
+  assert.deepEqual(calls,['confirm','confirm']);
+  active=false;connectDuringPrompt=false;
+  const result=await controller.command({op:'discard-partials'});
+  assert.equal(result.discardedPartials,true);assert.equal(result.pendingDownloads,1);
+  assert.deepEqual(calls,['confirm','confirm','confirm','discard']);
+});

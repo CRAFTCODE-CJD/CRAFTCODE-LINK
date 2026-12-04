@@ -27,9 +27,9 @@ async function measure(directory){
   return {bytes,cacheBytes,free:Number(stats.bavail*stats.bsize),incomplete};
 }
 
-function createStorageControls({location,session,updates,restart,sessionActive,openDirectory}){
+function createStorageControls({location,session,updates,restart,sessionActive,openDirectory,pendingDownloads=()=>({pendingDownloads:0,unverifiedPartials:false}),discardPartials,confirmDiscardPartials}){
   let busy=false;
-  async function snapshot(){const state=await location.snapshot();return {...state,...await measure(state.directory)};}
+  async function snapshot(){const state=await location.snapshot();return {...state,...await measure(state.directory),...await pendingDownloads()};}
   async function command(raw){
     if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.op!=='string'||Object.keys(raw).some(k=>!['op','token'].includes(k)))throw Error(tr('Некорректная команда.'));
     if(busy)throw Error(tr('Дождитесь завершения операции с хранилищем.'));
@@ -54,6 +54,15 @@ function createStorageControls({location,session,updates,restart,sessionActive,o
           await ses.clearData({dataTypes:['cache']});
           await ses.clearCodeCaches({});
           const after=await snapshot();return {...after,freed:Math.max(0,before.bytes-after.bytes)};
+        }
+        case 'discard-partials':{
+          if(!discardPartials||!confirmDiscardPartials)throw Error(tr('Неизвестная команда.'));
+          if(Object.keys(raw).length!==1)throw Error(tr('Некорректная команда.'));
+          if(sessionActive())throw Error(tr('Завершите звонок, выйдите из игровой LAN и дождитесь передачи файлов.'));
+          if(!await confirmDiscardPartials())return {...await snapshot(),cancelled:true};
+          if(sessionActive())throw Error(tr('Завершите звонок, выйдите из игровой LAN и дождитесь передачи файлов.'));
+          const result=await discardPartials();
+          return {...await snapshot(),...result,discardedPartials:true};
         }
         case 'restart':{
           if(sessionActive())throw Error(tr('Сначала завершите звонок и выйдите из игровой LAN.'));

@@ -1,7 +1,7 @@
 import {tr} from './locale.mjs';
 import {selectContacts} from './contact-list.mjs';
 import { readRelay } from './relay-settings.mjs';
-import {peerIceServices} from './peer-ice.mjs';
+import {peerIceServices,peerStunServers} from './peer-ice.mjs';
 import { CallAccess } from './call-access.mjs';
 import { roomHub } from './room-hub.mjs';
 import { profileName, cleanDisplayName } from './profile-name.mjs';
@@ -212,7 +212,9 @@ export function internetPanel({routeCue,localActive,showRequests,switchFromLink,
     return peerIceServices({usePeerIce,publicStun:settings.publicStun,proxyOnly:settings.proxyOnly,
       customRelay,...scope,request:opts=>api.direct(opts)});
   }
-  return {start:()=>entry.start().catch(err),picker(login=false){if(login)entry.loginScreen();else entry.picker();showDialog('internetDialog');render();},peerServices,directory,requestCard,blockedCard,blockedContacts:()=>blockedList().map(id=>({id,name:id})),contactCard:card,room,hub,account,access,render,play,hush,name,openFriends,networkServices,setRelay(url,user,password){customRelay=url?readRelay(url,user,password):undefined;},async prepare(){
+  return {start:()=>entry.start().catch(err),picker(login=false){if(login)entry.loginScreen();else entry.picker();showDialog('internetDialog');render();},peerServices,
+    directCheckPolicy:scope=>scope?.current?.()&&!settings.proxyOnly?peerStunServers(settings):null,
+    directory,requestCard,blockedCard,blockedContacts:()=>blockedList().map(id=>({id,name:id})),contactCard:card,room,hub,account,access,render,play,hush,name,openFriends,networkServices,setRelay(url,user,password){customRelay=url?readRelay(url,user,password):undefined;},async prepare(){
     const info=room.info(), services=await networkServices();
     if(settings.proxyOnly && !services.some(s=>s.urls.startsWith('turn:') || s.urls.startsWith('turns:')))
       toast(tr('Сервис не выдал TURN. В строгом режиме доступны контакты и резервный чат.'));

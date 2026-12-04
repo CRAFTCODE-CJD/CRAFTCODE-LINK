@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {LinkQuality} from '../src/renderer/link-quality.mjs';
-import {videoSamples} from '../src/renderer/video-stats.mjs';
+import {videoSamples,activeOutboundVideo} from '../src/renderer/video-stats.mjs';
 import {roomReport} from '../src/renderer/diagnostics.mjs';
 import {outboundAudioSamples} from '../src/renderer/audio-stats.mjs';
 
@@ -49,6 +49,20 @@ function meter(){
   }
   return {s,tick,history:()=>history};
 }
+test('one live outbound row per enabled sender; old codec row never supplies stale recovery or loss evidence',()=>{
+  const rows=[
+    {mid:'1',direction:'out',codec:'VP8',mbps:0,sourceFps:60,fractionLost:.4,pipeline:{seconds:2,encodedFps:0}},
+    {mid:'1',direction:'out',codec:'H264',mbps:8,sourceFps:60,fractionLost:0,pipeline:{seconds:2,encodedFps:56}},
+    {mid:'4',direction:'out',codec:'VP8',mbps:1,pipeline:{seconds:2,encodedFps:28}},
+    {mid:'7',direction:'out',codec:'VP8',mbps:1,pipeline:{seconds:2,encodedFps:28}},
+    {mid:'1',direction:'in',codec:'VP9',mbps:10,pipeline:{seconds:2,encodedFps:60}}
+  ];
+  const result=activeOutboundVideo(rows,new Map([['1',60],['4',30]]));
+  assert.deepEqual(result.map(r=>[r.mid,r.codec,r.fpsLimit]),[['1','H264',60],['4','VP8',30]]);
+  assert.equal(result[0].fractionLost,0);assert.equal(rows[1].fpsLimit,undefined);
+  assert.deepEqual(activeOutboundVideo([rows[0],{...rows[1],mbps:0,pipeline:{seconds:null,encodedFps:null}}],new Map([['1',60]])),[],
+    'ambiguous no-progress codec handoff cannot supply old receiver loss');
+});
 test('reception uses up to 60 seconds of packet deltas and completed freezes, independent of lifetime totals',()=>{
   const {s,tick,history}=meter();
   assert.equal(tick().recent,null);

@@ -329,6 +329,7 @@ async function prepareMedia(info){
         startSavedMic();renderControls();renderParticipants();
       },
       refreshIce:info.internet?()=>internet.networkServices():info.direct||info.groupVoice?()=>internet.peerServices(true,iceScope):null,signalingReady:()=>!info.internet || internet.account.status==='online',
+      directCheckPolicy:()=>internet.directCheckPolicy(iceScope),
       requestLinkRelay:info.direct && !info.groupVoice && !info.relayOnly?async({peerId,reason})=>{
         if(!iceScope.current() || settings.proxyOnly)return [];
         const servers=await api.direct({op:'media-relay-ice',owner:iceScope.owner,peerId,reason});

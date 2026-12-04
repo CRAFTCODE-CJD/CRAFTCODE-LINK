@@ -12,6 +12,7 @@
 // LINK_QA_AUDIO_CODEC_SWITCH_PROBE=1 is a separate, unforced session probe.
 // LINK_QA_AUDIO_VERIFY_PREVIEW=1 checks actual native window hide/restore and
 // navigation while the receiver keeps decoding the same screen track.
+// LINK_QA_AUDIO_RECOVERY_SECONDS=45 extends only the restored-path phase.
 // LINK_QA_AUDIO_NVIDIA=1 samples local NVIDIA encoder/decoder utilization;
 // system-wide, aggregate percentages only (not app-attributed GPU usage).
 // Set LINK_QA_AUDIO_VERIFY_CAPS=1 to require the ordinary sender ceilings
@@ -32,6 +33,8 @@ const receivedVoice=require('./received-voice.cjs');
 const entry=path.resolve(process.argv[2]||path.join(__dirname,'../src/entry.cjs'));
 const seconds=Number(process.env.LINK_QA_AUDIO_PHASE_SECONDS||8);
 assert(Number.isInteger(seconds)&&seconds>=8&&seconds<=90,'Invalid phase duration');
+const recoverySeconds=Number(process.env.LINK_QA_AUDIO_RECOVERY_SECONDS||seconds);
+assert(Number.isInteger(recoverySeconds)&&recoverySeconds>=8&&recoverySeconds<=90,'Invalid recovery duration');
 const videoCap=process.env.LINK_QA_AUDIO_VIDEO_CAP;
 assert(videoCap===undefined||['0','2','4','8','12','20','32'].includes(videoCap),'Invalid video cap');
 const videoProfile=process.env.LINK_QA_AUDIO_VIDEO_PROFILE;
@@ -551,7 +554,8 @@ async function run(nat){
     const start=Date.now(),samples=[before],txSamples=[txBefore];
     const gpuSamples=[];
     const timed=[{at:start,rx:before,tx:txBefore,sender:senderBefore,viewer:viewerBefore}];
-    while(Date.now()-start<seconds*1000){
+    const phaseDuration=phase.name==='recovered'?recoverySeconds:seconds;
+    while(Date.now()-start<phaseDuration*1000){
       await wait(1000);const [rx,tx,sender,viewer,gpu]=await Promise.all([g.evaluate(inbound),host.evaluate(outbound),
         host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),sampleNvidia()]);
       if(nvidiaEvidence)gpuSamples.push(gpu);
@@ -610,6 +614,19 @@ async function run(nat){
       result.early=timedSummary(timed[0],firstEight);result.tail=timedSummary(tailStart,last);
       result.marker.tailOutputPictureMinusAudio=compareEvents({...picture,...heard},tailStart.at,last.at-1000).outputPictureMinusAudio;
     }
+    if(phase.name==='recovered'&&recoverySeconds>seconds){
+      const startRow=timed[0],at28=timed.find(s=>s.at-start>=seconds*1000);
+      if(at28){const tail28=timed.find(s=>s.at>=at28.at-12000);result.initialRecovery=timedSummary(tail28,at28);}
+      // Require actual dimensions AND advancing frame counter on three
+      // consecutive intervals; a stale nominal FPS is not recovery.
+      let streak=0;result.recoveryMilestoneSeconds=null;
+      for(let i=1;i<timed.length;i++){
+        const row=timedSummary(timed[i-1],timed[i]);
+        if(row.video.width>=canvasWidth&&row.video.height>=canvasHeight&&row.video.fps>=canvasFps*.75&&row.video.receivedMbps>0)streak++;
+        else streak=0;
+        if(streak===3){result.recoveryMilestoneSeconds=rounded((timed[i].at-startRow.at)/1000);break;}
+      }
+    }
     if(selected.some(p=>p.name==='static-recovered')){
       // Report per-window cumulative-counter deltas to distinguish a sustained
       // native play-out delay from an average containing an earlier spike.
@@ -653,8 +670,21 @@ async function run(nat){
 
 (async()=>{
   const nat=await localNat();
-  try{await run(nat);}finally{
-    await Promise.allSettled(apps.map(app=>app.close()));nat.close();
+  try{
+    // On a resource-starved runner, a renderer evaluation can stop
+    // responding. Surface the failed phase rather than wait indefinitely.
+    let timer;
+    try{
+      await Promise.race([run(nat),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Media fixture exceeded its time budget')),120000+(selected.length*seconds+recoverySeconds)*1000);})]);
+    } finally {clearTimeout(timer);}
+  }catch(error){
+    console.error('MEDIA FIXTURE FAILED:',error.message);throw error;
+  }finally{
+    await Promise.allSettled(apps.map(async app=>{
+      const child=app.process();let timer;
+      try{await Promise.race([app.close(),new Promise(resolve=>{timer=setTimeout(resolve,8000);})]);}
+      finally{clearTimeout(timer);if(child.exitCode===null&&child.signalCode===null)child.kill();}
+    }));nat.close();
     const actual=fs.realpathSync(root),parent=fs.realpathSync(os.tmpdir());
     assert(path.dirname(actual)===parent&&path.basename(actual).startsWith('link-screen-audio-'));
     fs.rmSync(actual,{recursive:true,force:true,maxRetries:8,retryDelay:150});
