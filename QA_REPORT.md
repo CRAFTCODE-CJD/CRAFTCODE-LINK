@@ -1,5 +1,9 @@
 # CRAFTCODE LINK QA
 
+## 0.7.31 release candidate (2026-12-04)
+
+This candidate incorporates the completed local roadmap checkpoints below, including the final quality-preserving audio policy (no separate audio-only reduction of video), connection recovery, local history search and quotes, selective screen viewing, transfer manager and updated RU/EN Help. The previous checkpoint's experimental emergency cap was removed before this candidate. The published baseline is 0.7.30 and the hosted Windows installer workflow verifies that exact baseline SHA-256 for the next update. Candidate packaging and public upgrade verification are release gates, not claims of success in this source snapshot. Real long-running field audio and QHD60 on the original physical PCs, fully tested LAN compatibility, public hosted relay deployment, code signing by an Authenticode publisher and Android production release remain separate items.
+
 ## Unreleased follow-up — retain video quality during screen-audio correction (2026-12-04)
 
 Product requirement clarified: sound continuity must not introduce an additional forced video-quality sacrifice. The emergency system-audio policy measured in the previous checkpoint below was a development experiment and is now removed. The separate voice-only rung is also removed. The normal video/network/CPU adaptation, per-recipient viewing preferences, and estimate for active audio tracks remain. A selected QHD60 source is a target, not a guarantee under insufficient capacity. The screen-audio capture, adaptive PCM reservoir, fractional clock filter, WASAPI/MMCSS telemetry and native A/V buffer ownership are unchanged.

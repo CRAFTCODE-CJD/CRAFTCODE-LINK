@@ -109,11 +109,11 @@ jobs:
           ASSET_SHA256: ${{ inputs.setup_sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          $baseline = 'CRAFTCODE-LINK-0.7.29-Setup-x64.exe'
+          $baseline = 'CRAFTCODE-LINK-0.7.30-Setup-x64.exe'
           $previous = Join-Path $env:RUNNER_TEMP $baseline
-          $url = "https://github.com/CRAFTCODE-CJD/CRAFTCODE-LINK/releases/download/v0.7.29/$baseline"
+          $url = "https://github.com/CRAFTCODE-CJD/CRAFTCODE-LINK/releases/download/v0.7.30/$baseline"
           curl.exe --fail --location --silent --show-error --retry 3 $url --output $previous
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $previous).Hash -ne '0333cb7a383ddb1e6ce8ff83163f9e704ae1b1bd3a5c6cde9f6b9bfa4a66aafd') {
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $previous).Hash -ne '9e8291f3d10553c3b1bea92a1a0ef3d6da63d6baa42b3c2f195e69a33b70abb6') {
             throw 'Cannot verify the published baseline installer.'
           }
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version

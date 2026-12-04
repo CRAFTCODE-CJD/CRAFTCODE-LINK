@@ -28,10 +28,11 @@ Use **? → Help** for the searchable Russian and English guide and four short, 
 
 | Feature | How it works |
 | --- | --- |
-| **Private conversations** | Text, emoji, photos, voice messages, round video messages, link previews, drag-and-drop and clipboard images. Right-click a message for its actions. Delivery and read marks reflect recipient acknowledgments. |
+| **Private conversations** | Text, emoji, photos, voice messages, round video messages, link previews, drag-and-drop and clipboard images. Search saved messages and file names locally; use a message's context menu to send a text reply with a quotation. Delivery and read marks reflect recipient acknowledgments. |
 | **Offline messages and files** | Pending direct messages stay in your encrypted local queue until the relevant devices can connect. Recipients choose when to download attachments; large file offers require the original file to remain available. |
-| **Voice and video calls** | Accept an invitation, choose your own microphone, camera and screen. Adjust each friend's voice and stream volume independently. Two-person video calls have a movable self-preview. |
-| **Screen sharing** | Share an open window or screen, with system sound on supported Windows systems. Choose targets up to 1440p60 and a bitrate ceiling up to 32 Mbps; fullscreen shows speaking participants and receive statistics. |
+| **File transfers** | The File transfers window above Help brings together permitted offers and current or recent transfers across chats, rooms and Game LAN, with progress, speed and relevant actions. Active media-room downloads support pause/resume; cancellation or failure requires restarting the file download. |
+| **Voice and video calls** | Accept an invitation, choose your own microphone, camera and screen. Adjust each friend's voice and stream volume independently and set local digital output limits. Two-person video calls have a movable self-preview. |
+| **Screen sharing** | Share an open window or screen, with system sound on supported Windows systems. Choose targets up to 1440p60 and a bitrate ceiling up to 32 Mbps. Compatible clients send screen and system sound only where viewing is requested; fullscreen shows speaking participants and receive statistics. |
 | **Groups and channels** | Host a private group on your computer, create text/voice channels, set permissions, invite friends and customize the group picture and theme. Personal conversations remain accessible beside group channels in a wide window. |
 | **Game LAN** | A separate virtual game network, invitation flow, participant list and match chat. Chat works even while the game adapter is off. |
 | **Personalization** | Profile pictures, covers, themes, animated and static chat backgrounds, font size, message density, status, notification sounds and reduced motion. |
@@ -46,7 +47,7 @@ Accept a friend's call, return to their private chat while the room stays connec
 
 ![A real LINK interface demonstration of accepting a call and switching to chat](docs/media/readme/call-demo.gif)
 
-Screen sharing adjusts quality to available bandwidth, hardware and scene complexity. 1440p60 is a target, not a guarantee. A media room supports up to eight people including the host; two- and three-person media scenarios have the most extensive coverage. Larger media rooms are experimental. The host forwards streams and must be reachable.
+Choose **Watch** on the participant's card to receive their screen and system audio; **Stop watching** leaves the voice conversation connected. This selective delivery is available between compatible clients, while older clients retain their original behavior. Screen sharing adjusts quality to real network and encoder conditions; screen-audio degradation alone is not a reason to add an extra video quality limit. 1440p60 is a target, not a guarantee. A media room supports up to eight people including the host; two- and three-person media scenarios have the most extensive coverage. Larger media rooms are experimental. The host forwards streams and must be reachable.
 
 ## Play together with Game LAN
 
@@ -73,7 +74,7 @@ Compatibility depends on the game, its transport, game version and the network. 
 
 Read the [security model](SECURITY.md), [privacy guide (RU)](docs/PRIVACY_RU.md) and [relay deployment guide](docs/RELAY_DEPLOYMENT_EN.md). LINK is under active development; it has not received an independent security audit.
 
-In 0.7.30, isolated Windows tests verified actual voice and decoded video during simulated network changes, delayed route failure and restoration. Real two-PC VPN/WAN conditions still need field testing. See the [QA report](QA_REPORT.md) for precise results and limits.
+The 0.7.31 source includes bounded route checks, separate discovery and confirmed-contact status, and screen-audio capture and playback timing improvements. Isolated Windows/WebRTC tests exercised simulated network changes, source starvation, sustained synthetic screen sharing and decoded 2560×1440 video. These are not a guarantee of physical QHD60 or seamless operation over every VPN/WAN; prolonged calls on the affected physical computers still need field testing. See the [QA report](QA_REPORT.md) for precise results and limits.
 
 ## Data, limits and updates
 
@@ -115,6 +116,7 @@ Run `npm run pack:win` to produce the Portable application in `out/`. Use `BUILD
 | [QA report](QA_REPORT.md) | Verified tests, measurements, blocked and untested cases, including exact release checks. |
 | [Game LAN compatibility (RU)](docs/LAN_COMPATIBILITY_RU.md) | Tested game modes and connection diagnostics. |
 | [Profile migration and Android plan (RU)](docs/MULTI_DEVICE_RU.md) | Current profile portability and future multi-device work. |
+| [Development roadmap (RU)](docs/DEVELOPMENT_ROADMAP_RU.md) | Planned improvements, acceptance criteria and research references. |
 | [Help and first-run guide (RU)](docs/HELP_AND_FIRST_RUN_RU.md) | User walkthroughs and how to keep them up to date. |
 | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) | Development, verification and responsible security reporting. |
 
