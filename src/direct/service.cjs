@@ -221,6 +221,18 @@ class DirectService {
     if(room?.role==='host' && this.publishRoom && room.invite)return roomTag(room.invite);
     return room?.role==='guest' ? this.guestAppearance?.room || '' : '';
   }
+  chatMutedUntil(id,now=Date.now()){
+    return this.contact(id)?.state==='friend'&&!this.blocked(id)?
+      require('./chat-mutes.cjs').activeMute(this.profile?.chatMutes?.[id],now):0;
+  }
+  setChatMute({owner,device,id,mode}){
+    const {muteValue,readChatMutes}=require('./chat-mutes.cjs'),now=Date.now(),value=muteValue(mode,now);
+    if(this.paused||!this.me||this.me.id!==owner||this.me.device!==device||!hex32(id)||
+      this.contact(id)?.state!=='friend'||this.blocked(id)||value===undefined)throw Error(tr('Чат недоступен.'));
+    const chatMutes=readChatMutes(this.profile.friends,this.profile.chatMutes,now);
+    if(value)chatMutes[id]=value;else delete chatMutes[id];
+    this.save({...this.profile,chatMutes});
+  }
   setRoomMix({owner,room,peer,person,role,volume,muted}){
     if(this.paused || !this.me || this.me.id!==owner || !hex32(room) || room!==this.mixRoom() ||
       !hex32(person) || typeof peer!=='string' || this.roomContacts()[peer]!==person ||
@@ -333,7 +345,7 @@ class DirectService {
       const avatar=f.state==='friend'?this.profile.contactAvatars?.[f.id]:null;
       const links=f.state==='friend'?this.linksTo(f.id):[],visible=links.filter(l=>l.contactStatus!=='offline'),status=contactStatus(links);
       return {...f,connectionIssue:status==='offline'?this.network.connectionIssue(f.id):null,lastSeen:f.state==='friend'&&status==='offline'?(this.profile.contactSeen?.[f.id]||null):null,cardStyle:f.state==='friend'?publicStyle(this.profile.contactStyles?.[f.id]):undefined,mix:f.state==='friend'?this.profile.contactMix?.[f.id]:undefined,avatar:avatar?.pixels||null,avatarRev:avatar?avatar.time+'.'+avatar.device:'',status,online:status!=='offline',routes:[...new Set(visible.map(l=>l.route))],
-      chat:{...(f.state==='friend'?this.chats.summary(this.contact(f.id)):{unread:0,last:null}),supported:f.state==='friend'&&this.linksTo(f.id).some(l=>this.chats.eligible(l)),files:f.state==='friend'&&this.chats.files.peers(f.id).length>0,canQueueFiles:f.state==='friend'&&this.chats.files.available},
+      chat:{...(f.state==='friend'?this.chats.summary(this.contact(f.id)):{unread:0,last:null}),mutedUntil:this.chatMutedUntil(f.id),supported:f.state==='friend'&&this.linksTo(f.id).some(l=>this.chats.eligible(l)),files:f.state==='friend'&&this.chats.files.peers(f.id).length>0,canQueueFiles:f.state==='friend'&&this.chats.files.available},
       inCall:f.state==='friend'&&visible.some(l=>l.remoteRoom?.inCall===true&&l.remoteRoom.until>Date.now()),
       game:this.linksTo(f.id).some(l=>l.remoteRoom?.game),rooms:f.state==='friend'?this.roomsFor(f.id):[],
       onlineDevices:new Set(visible.map(l=>l.card.device)).size};};
@@ -504,6 +516,15 @@ class DirectService {
   dialOK(key){if(Date.now()-(this.lastDial.get(key)||0)<12000)return false;this.lastDial.set(key,Date.now());return true;}
   tick(){
     if(!this.profile||this.paused)return;this.game.tick();const now=Date.now();
+    if(this.profile.chatMutes){
+      const active=require('./chat-mutes.cjs').readChatMutes(this.profile.friends,this.profile.chatMutes,now);
+      if(Object.keys(active).length!==Object.keys(this.profile.chatMutes).length){
+        this.profile.chatMutes=active;
+        // Expired deadlines are pruned on load too. A failed write must not interrupt maintenance.
+        try{this.store.write(this.profile);}catch{}
+        this.update();
+      }
+    }
     if(this.profile.dht&&!this.strict&&!this.hidden)this.network.startDht();
     this.relay.start();
     if(this.profile.lan && this.network.canDiscover() && now-(this.lastScan||0)>30000 && !this.rebinding){
@@ -531,7 +552,7 @@ class DirectService {
     if(this.out?.expires<now)this.cancel(tr('Друг не ответил.'));
     for(const [id,g] of this.grants)if(this.roomInfo()?.invite!==g.invite)this.grants.delete(id);else if(this.linksTo(g.person).some(l=>l.card.device===id && l.wire))g.until=now+150000;else if(g.until<now)this.grants.delete(id);
   }
-  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,fileWindows:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
+  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,fileWindows:1,fileResume:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
   message(l,m){
     const c=l.card,f=this.contact(c.id);
     if(this.strict||this.paused||!this.links.has(l)||l.socket.destroyed||this.blocked(c.id))return;
@@ -581,9 +602,10 @@ class DirectService {
       l.captions=files && m.captions===1;
       l.readReceipts=capable&&m.readReceipts===1;l.replyCapable=capable&&m.replies===1;l.fileChunks=files&&m.fileChunks===1;
       l.fileWindows=l.fileChunks&&m.fileWindows===1;
+      l.fileResume=l.fileWindows&&m.fileResume===1;
       if(l.chatCapable!==capable){l.chatCapable=capable;this.update();}
       if(filesChanged && files)this.chats.changed(c.id);
-      l.lastSeen=performance.now();this.chats.flush(c.id);return;
+      l.lastSeen=performance.now();this.chats.flush(c.id);void this.chats.files.resumeWaiting().catch(()=>this.chats.storageIssue());return;
     }
     if(m.kind==='no'&&f?.state==='invited'){this.forget(f.id);this.notice(tr('Заявка отклонена.'));return;}
     if(f?.state!=='friend')return;
@@ -792,9 +814,10 @@ class DirectService {
     const contactAvatars={...this.profile.contactAvatars};delete contactAvatars[id];this.pendingAvatars.delete(id);
     const contactStyles={...this.profile.contactStyles};delete contactStyles[id];this.pendingStyles.delete(id);
     const contactMix={...this.profile.contactMix};delete contactMix[id];
+    const chatMutes={...this.profile.chatMutes};delete chatMutes[id];
     const contactSeen={...this.profile.contactSeen};delete contactSeen[id];
     const contactChecks={...this.profile.contactChecks};delete contactChecks[id];
-    this.save({...this.profile,contactChecks,contactSeen,contactMix,contactAvatars,contactStyles,blocked,requests:[...this.requests.values()].filter(c=>c.id!==id),friends:this.profile.friends.filter(f=>f.id!==id)});
+    this.save({...this.profile,contactChecks,contactSeen,contactMix,chatMutes,contactAvatars,contactStyles,blocked,requests:[...this.requests.values()].filter(c=>c.id!==id),friends:this.profile.friends.filter(f=>f.id!==id)});
     this.groups.forget(id);
     this.relay.forget(id);this.relayWait.delete(id);
     if(block)for(const [key,v] of this.near)if(v.card.id===id)this.near.delete(key);
@@ -814,13 +837,13 @@ class DirectService {
     clearTimeout(this.seenTimer);this.seenTimer=null;
     try{this.store.write(this.profile);}catch{this.issue=tr('Не удалось сохранить профиль.');this.update();}
   }
-  async stop(){
+  async stop(preserveDownloads=true){
     this.lastRefresh=0;this.lastRouteChange=0;this.lastRouteChangeKind=null;this.lastRouteChangeReason=null;this.routeEventRevision=0;
     const mediaClosed=this.peerMedia.close();
     this.relay.stop();this.relayWait.clear();
     this.flushSeen();
     this.voiceChannels.close();
-    this.flushAvatars();const files=this.chats.close(),groups=this.groups.close();
+    this.flushAvatars();const files=this.chats.close(preserveDownloads),groups=this.groups.close();
     this.grants.clear();this.returning.clear();this.tunnels.clear();
     this.game.invitations.clear();this.game.leave();const released=this.gameNet.stop();
     clearInterval(this.timer);this.timer=null;clearTimeout(this.dirty);this.dirty=null;

@@ -5,6 +5,7 @@ const {createHash,randomUUID}=require('node:crypto');
 const {tr}=require('../native-language.cjs');
 const {MAX_CLIP,mediaType,digest,readPreviewBytes}=require('./chat-media.cjs');
 const {fileIdentity,ownedFile,unlinkOwned}=require('./saved-download.cjs');
+const {fingerprint}=require('./partial-journal.cjs');
 const BLOCK=24*1024,MAX=64*1024**3;
 const RANGE=48*1024*12;
 const hashOK=h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h);
@@ -71,13 +72,13 @@ class ShelfStorage{
     while(offset<b.length){const {bytesRead}=await f.read(b,offset,b.length-offset,pos+offset);if(!bytesRead)fail();offset+=bytesRead;}
     return b;
   }
-  async begin(meta,room){
+  async begin(meta,room,resumable=false){
     if(this.closed||this.incoming.size>=4||!hashOK(meta?.sha)||!Number.isSafeInteger(meta.size)||meta.size<0||meta.size>MAX||typeof meta.name!=='string')fail();
     const downloads=await fs.realpath(this.downloads),base=await folder(downloads,'CRAFTCODE LINK'),dir=await folder(base,room);
     const disk=await fs.statfs(dir);if(disk.bavail*disk.bsize<meta.size)throw Error(tr('Недостаточно места в папке загрузок.'));
     const id=randomUUID(),tmp=path.join(dir,'.link-'+id+'.part');
     const file=await fs.open(tmp,'wx+',0o600);
-    let identity;
+    let identity,journalIdentity;
     try{
       identity=fileIdentity(await file.stat({bigint:true}));
       if(!ownedFile(tmp,dir,identity))fail();
@@ -87,14 +88,61 @@ class ShelfStorage{
         try{writeFileSync(tmp+':Zone.Identifier','[ZoneTransfer]\r\nZoneId=3\r\n',{flag:'wx'});}
         catch(e){if(!['EINVAL','ENOTSUP','ENOSYS'].includes(e.code))throw e;}
       }
-      await this.journal?.track(id,downloads,safe(room),identity);
+      journalIdentity=await this.journal?.track(id,downloads,safe(room),identity,resumable);
       if(this.closed||this.incoming.size>=4)fail();
-      this.incoming.set(id,{file,tmp,dir,identity,name:safe(meta.name),expected:meta.sha,size:meta.size,pos:0});
+      this.incoming.set(id,{file,tmp,dir,identity,journalIdentity,name:safe(meta.name),expected:meta.sha,size:meta.size,pos:0,
+        ...(resumable===true?{resumable:true,root:fingerprint(downloads),room:safe(room)}:{})});
       return id;
     }catch(e){
       try{unlinkOwned(tmp,dir,identity);}finally{await file.close();}
-      await this.journal?.forget(id);throw e;
+      await this.journal?.forget(id,journalIdentity);throw e;
     }
+  }
+  resumeInfo(id){
+    const t=this.incoming.get(id);if(!t?.resumable||t.cancelled||this.closed)fail();
+    return {token:id,root:t.root,room:t.room,identity:t.identity,offset:t.pos};
+  }
+  async checkpoint(id){
+    const t=this.incoming.get(id);if(!t?.resumable||t.busy||t.cancelled||this.closed)fail();
+    await t.file.sync();
+    const current=ownedFile(t.tmp,t.dir,t.identity);
+    if(current?.nlink!==1n||current.size!==BigInt(t.pos))fail();
+    return this.resumeInfo(id);
+  }
+  async reopen(meta,room,claim){
+    if(this.closed||this.incoming.size>=4||!claim||typeof claim.token!=='string'||!hashOK(meta?.sha)||
+      claim.sha!==meta.sha||claim.size!==meta.size||claim.room!==safe(room)||!hashOK(claim.prefixSha)||
+      !Number.isSafeInteger(claim.offset)||claim.offset<0||claim.offset>meta.size||claim.offset%BLOCK)fail();
+    const journalRecord=await this.journal?.matches(claim.token,this.downloads,claim);if(!journalRecord)fail();
+    const downloads=await fs.realpath(this.downloads),{filename:tmp,dir}=await this.journal.part(downloads,claim.token,claim.room);
+    const before=ownedFile(tmp,dir,claim.identity);
+    if(before?.nlink!==1n||before.size<BigInt(claim.offset)||before.size>BigInt(meta.size))fail();
+    const file=await fs.open(tmp,'r+');
+    try{
+      const opened=await file.stat({bigint:true});
+      if(opened.nlink!==1n||fileIdentity(opened)!==claim.identity||opened.size!==before.size||opened.mtimeNs!==before.mtimeNs)fail();
+      const hash=createHash('sha256');
+      if(claim.offset)for await(const chunk of file.createReadStream({start:0,end:claim.offset-1,autoClose:false,highWaterMark:512*1024})){
+        if(this.closed)fail();hash.update(chunk);
+      }
+      const after=ownedFile(tmp,dir,claim.identity);
+      if(this.closed||after?.nlink!==1n||after.size!==opened.size||after.mtimeNs!==opened.mtimeNs||hash.copy().digest('hex')!==claim.prefixSha)fail();
+      // The uncheckpointed tail may have reached disk before the database
+      // commit. Never keep it: only the authenticated full-prefix cutoff is
+      // allowed to influence a nonzero request to the sender.
+      if(after.size>BigInt(claim.offset)){await file.truncate(claim.offset);await file.sync();}
+      const disk=await fs.statfs(dir);if(disk.bavail*disk.bsize<meta.size-claim.offset)throw Error(tr('Недостаточно места в папке загрузок.'));
+      const current=ownedFile(tmp,dir,claim.identity);
+      if(this.closed||this.incoming.size>=4||current?.nlink!==1n||current.size!==BigInt(claim.offset))fail();
+      // Keep origin checks on a resumed Windows download just as on a new one.
+      if(process.platform==='win32'){
+        try{writeFileSync(tmp+':Zone.Identifier','[ZoneTransfer]\r\nZoneId=3\r\n',{flag:'wx'});}
+        catch(e){if(!['EEXIST','EINVAL','ENOTSUP','ENOSYS'].includes(e.code))throw e;}
+      }
+      this.incoming.set(claim.token,{file,tmp,dir,identity:claim.identity,journalIdentity:journalRecord.journalIdentity,name:safe(meta.name),expected:meta.sha,size:meta.size,pos:claim.offset,
+        resumable:true,root:claim.root,room:claim.room});
+      return {id:claim.token,hash};
+    }catch(error){await file.close();throw error;}
   }
   async put(id,pos,str,onCommit){
     const t=this.incoming.get(id);
@@ -108,7 +156,7 @@ class ShelfStorage{
     const b=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     if(pos+b.length>t.size||(!b.length&&t.size))fail();
     t.busy=this.writeChunk(id,t,pos,b,onCommit);
-    try{return await t.busy;}catch(e){await this.discard(id,t);throw e;}finally{t.busy=null;}
+    try{return await t.busy;}catch(e){if(!t.suspended)await this.discard(id,t);throw e;}finally{t.busy=null;}
   }
   async writeChunk(id,t,pos,b,onCommit){
     let offset=0;
@@ -153,7 +201,7 @@ class ShelfStorage{
     if(!t.cleanup)t.cleanup=(async()=>{
       await t.file.close();
       unlinkOwned(t.tmp,t.dir,t.identity);
-      await this.journal?.forget(id);
+      await this.journal?.forget(id,t.journalIdentity);
       this.incoming.delete(id);
     })().catch(error=>{t.cleanup=null;throw error;});
     return t.cleanup;
@@ -163,7 +211,13 @@ class ShelfStorage{
     t.cancelled=true;if(t.busy)await t.busy.catch(()=>{});
     await this.discard(id,t);
   }
+  async suspend(id){
+    const t=this.incoming.get(id);if(!t?.resumable)return this.cancel(id);
+    t.suspended=t.cancelled=true;if(t.busy)await t.busy.catch(()=>{});
+    if(this.incoming.get(id)!==t)return;
+    await t.file.close();this.incoming.delete(id);
+  }
   async remove(id){const f=this.sources.get(id);this.sources.delete(id);if(f?.close)await f.close().catch(()=>{});}
-  async close(){this.closed=true;this.completed.clear();await Promise.allSettled([...this.sources.keys()].map(id=>this.remove(id)).concat([...this.incoming.keys()].map(id=>this.cancel(id))));}
+  async close(retain){this.closed=true;this.completed.clear();await Promise.allSettled([...this.sources.keys()].map(id=>this.remove(id)).concat([...this.incoming.keys()].map(id=>id===retain?this.suspend(id):this.cancel(id))));}
 }
 module.exports={ShelfStorage,safe,BLOCK,MAX};

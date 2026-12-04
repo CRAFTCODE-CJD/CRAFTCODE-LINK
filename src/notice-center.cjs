@@ -9,7 +9,7 @@ const titles={
 
 function createNoticeCenter({window,tray,createNotification,open}) {
   const active=new Map();
-  let fallback=null, enabled=true, quiet=false;
+  let fallback=null, enabled=true, quiet=false, redact=false;
   const channel=kind=>['call','invite','join'].includes(kind)?'call':kind;
   function remove(key) {
     const item=active.get(key);
@@ -42,7 +42,7 @@ function createNoticeCenter({window,tray,createNotification,open}) {
       remove('tray');
     }
     remove(key);
-    const name=typeof info?.name==='string'?info.name.replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,' ').replace(/\s+/gu,' ').trim().slice(0,60):'';
+    const name=!redact&&typeof info?.name==='string'?info.name.replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,' ').replace(/\s+/gu,' ').trim().slice(0,60):'';
     const hint=kind==='update'?'Открыть обновления':kind==='tray'?'Звонок и показ экрана продолжаются, если они включены. Для выхода нажмите значок правой кнопкой.':
       kind==='message'?'Открыть переписку':kind.startsWith('friend-')?'Откройте заявку, чтобы принять или отклонить её.':'Откройте CRAFTCODE LINK, чтобы ответить.';
     const item={key,kind,id,profile:info?.profile,title:tr(titles[kind]),body:name?name+' · '+tr(hint):tr(hint)};
@@ -63,7 +63,11 @@ function createNoticeCenter({window,tray,createNotification,open}) {
   return {show,remove,clear,
     clearChat(id){if(id){remove('message/'+id);return;}for(const [key,item] of active)if(item.kind==='message')remove(key);},
     restrictGame(ids){for(const key of ['game','game-request']){const item=active.get(key);if(item&&!ids.includes(item.id))remove(key);}},
-    policy(on,dnd){enabled=on;quiet=dnd;if(!enabled||quiet)clear();},
+    policy(on,dnd,{hideNames=false,streamer=false}={}){
+      const newlyRedacted=hideNames&&!redact;
+      enabled=on;quiet=dnd||streamer;redact=hideNames;
+      if(!enabled||quiet||newlyRedacted)clear();
+    },
   };
 }
 module.exports={createNoticeCenter};

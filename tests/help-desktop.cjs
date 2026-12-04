@@ -117,6 +117,10 @@ module.exports=async({a,b})=>{
   assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/настройки Windows менять не нужно/);
   await a.page.fill('#helpSearch','кадровый конвейер');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  await a.page.fill('#helpSearch','согласованных кодеков WebRTC');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  await a.page.fill('#helpSearch','сворачиваете LINK');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   await a.page.fill('#helpSearch','подписанные сведения');
   assert(await a.page.locator('[data-help-topic=releases]').isVisible());
   await a.page.fill('#helpSearch','несколько частей файла');
@@ -134,6 +138,8 @@ module.exports=async({a,b})=>{
   assert.match(await a.page.locator('[data-help-topic=messages]').innerText(),/«Ответить»/);
   await a.page.fill('#helpSearch','Передачи файлов');
   assert(await a.page.locator('[data-help-topic=attachments]').isVisible());
+  await a.page.fill('#helpSearch','незавершённая часть');
+  assert.match(await a.page.locator('[data-help-topic=attachments]').innerText(),/до 1,5 МиБ может скачаться снова/);
   await a.page.fill('#helpSearch','no-such-topic-0714');assert(await a.page.locator('#helpNothing').isVisible());
   await a.page.fill('#helpSearch','');await a.page.click('#closeNetworkDialog');
   await a.page.click('#networkHelpBtn');assert.equal(await a.page.locator('#helpSearch').inputValue(),'');
@@ -326,6 +332,10 @@ module.exports=async({a,b})=>{
   assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/no Windows settings need changing/);
   await b.page.fill('#helpSearch','visible player’s presentation estimate');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  await b.page.fill('#helpSearch','negotiated WebRTC codecs');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  await b.page.fill('#helpSearch','minimize LINK');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   await b.page.fill('#helpSearch','publisher-signed');
   assert(await b.page.locator('[data-help-topic=releases]').isVisible());
   await b.page.fill('#helpSearch','several file parts');
@@ -339,6 +349,8 @@ module.exports=async({a,b})=>{
   assert(await b.page.locator('[data-help-topic=messages]').isVisible());
   await b.page.fill('#helpSearch','File transfers');
   assert(await b.page.locator('[data-help-topic=attachments]').isVisible());
+  await b.page.fill('#helpSearch','unfinished part');
+  assert.match(await b.page.locator('[data-help-topic=attachments]').innerText(),/up to 1.5 MiB may be downloaded again/);
   await b.page.fill('#helpSearch','download');assert(await b.page.locator('[data-help-topic=storage]').isVisible());
   await b.page.fill('#helpSearch','');await screenshot(b,'help-en');
   for(const width of [900,1100,1440]){

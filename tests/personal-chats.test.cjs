@@ -9,6 +9,7 @@ const {chatCommand}=require('../src/direct/personal-chats.cjs');
 const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
 const {createRoomCertificate,fingerprintOf}=require('../src/core/certificate.cjs');
 const {FILE_CHUNK,FILE_WINDOW}=require('../src/direct/links.cjs');
+const {PartialJournal}=require('../src/files/partial-journal.cjs');
 
 const certificate=createRoomCertificate();
 const history=(s,peer)=>chatCommand(s,{op:'chat-history',id:peer.me.id});
@@ -33,10 +34,10 @@ function lab(t){
   };
   t.after(async()=>{await Promise.all(services.map(s=>s.stop()));fs.rmSync(root,{recursive:true,force:true});});
   return (dir,name,attachmentIO)=>{
-    const store=new ProfileStore(path.join(root,dir),encryption),events=[];
-    const service=new DirectService({store,attachmentIO,nics:()=>[],chatEvent:e=>events.push(e)});
+    const directory=path.join(root,dir),store=new ProfileStore(directory,encryption),events=[];
+    const service=new DirectService({store,attachmentIO:typeof attachmentIO==='function'?attachmentIO(directory):attachmentIO,nics:()=>[],chatEvent:e=>events.push(e)});
     services.push(service);service.start();if(name)service.create(name);
-    service.chatEvents=events;return service;
+    service.chatEvents=events;service.testProfileDirectory=directory;return service;
   };
 }
 // Test-only private TCP forwarder. Delay both directions without serially
@@ -267,6 +268,149 @@ test('four concurrent windows share one paced TLS link without growing its write
   assert.equal(times.length,messageIds.length*Math.ceil(data.length/FILE_CHUNK));
   assert(times.every((at,n)=>n===0||at-times[n-1]>=14),'shared link does not release a burst after several senders wake from drain');
   assert(Math.max(...queues)<=128*1024);assert(!sender.socket.destroyed);
+});
+
+const windowBytes=FILE_CHUNK*FILE_WINDOW;
+async function resumableLab(t){
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'link-dm-resume-')),open=lab(t);
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+  const data=crypto.randomBytes(windowBytes*3+37),source=path.join(temp,'sample.bin'),downloads=path.join(temp,'downloads');
+  fs.writeFileSync(source,data);fs.mkdirSync(downloads);
+  const io=directory=>({downloads:()=>downloads,choose:async()=>source,reveal:p=>p,journal:()=>new PartialJournal(directory)});
+  const a=open('a','Sender',io),b=open('b','Recipient',io);await befriend(a,b);
+  const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
+  const resumeRequests=[],serve=a.chats.files.serve.bind(a.chats.files);
+  a.chats.files.serve=(link,m)=>{if(m.op==='resume-window')resumeRequests.push({id:m.id,pos:m.pos});return serve(link,m);};
+  const claim=(recipient,id)=>recipient.chats.storage.resumeFor(recipient.chats.storage.message(a.me.id,recipient.chats.epoch(recipient.contact(a.me.id)),id));
+  async function offer(recipient){
+    const before=history(recipient,a).messages.at(-1)?.id;await action(a,recipient,'offer');
+    await wait(()=>history(recipient,a).messages.at(-1)?.id!==before);return history(recipient,a).messages.at(-1).id;
+  }
+  async function begin(recipient,id){
+    await action(recipient,a,'download',{messageId:id});await wait(()=>claim(recipient,id)?.offset>=windowBytes);
+    const receipt=claim(recipient,id),prefix=crypto.createHash('sha256').update(data.subarray(0,receipt.offset)).digest('hex');
+    assert.equal(receipt.prefixSha,prefix);return receipt;
+  }
+  const part=receipt=>path.join(downloads,'CRAFTCODE LINK',receipt.room,'.link-'+receipt.token+'.part');
+  async function disconnect(recipient){
+    recipient.linksTo(a.me.id)[0].socket.destroy();
+    await wait(()=>!recipient.linksTo(a.me.id).length&&!a.linksTo(recipient.me.id).length&&!recipient.chats.files.transfers.size&&!recipient.chats.files.closing.size);
+  }
+  const reopening=()=>open('b',undefined,io);
+  const row=(recipient,id)=>history(recipient,a).messages.find(m=>m.id===id);
+  return {a,b,data,source,downloads,action,resumeRequests,claim,offer,begin,part,disconnect,reopening,row};
+}
+
+test('a consented verified file window resumes after disconnect and after profile restart from the saved checkpoint',async t=>{
+  const lab=await resumableLab(t),{a,data,action,claim,offer,begin,part,disconnect,reopening,resumeRequests,row}=lab;
+  let b=lab.b;
+  const id=await offer(b);
+  assert.equal(claim(b,id),null);assert.deepEqual(fs.readdirSync(lab.downloads),[]);
+  await begin(b,id);await disconnect(b);
+  const paused=claim(b,id);assert(paused.offset>=windowBytes&&paused.offset<data.length);
+  assert.equal(row(b,id).attachment.state,'reconnecting');assert.equal(row(b,id).attachment.pos,paused.offset);
+  assert(fs.existsSync(part(paused)));
+  const publicState=JSON.stringify(transferStatus(b,{op:'transfer-status',profileId:b.me.id,profileDevice:b.me.device}));
+  const exported=JSON.stringify(await require('../src/direct/identity.cjs').unseal(await b.export('fixture passphrase'),'fixture passphrase'));
+  for(const secret of [paused.token,paused.root,paused.identity,paused.prefixSha,part(paused)]){
+    assert(!publicState.includes(secret));assert(!exported.includes(secret));
+  }
+  const stored=fs.readFileSync(b.store.chatHistory.file);
+  for(const secret of [paused.root,paused.identity,paused.prefixSha,paused.person,paused.origin])assert(!stored.includes(Buffer.from(secret)));
+  await connect(a,b);
+  // The actual retry uses a new wire token and the same authenticated file
+  // offer; no extra receiver click. The 5 s reconnect backoff is bounded.
+  await wait(()=>row(b,id).attachment.state==='saved',12000);
+  assert.deepEqual(resumeRequests.find(r=>r.id===id),{id,pos:paused.offset});
+  assert.deepEqual(fs.readFileSync(await action(b,a,'reveal',{messageId:id})),data);
+  await wait(()=>!b.chats.files.transfers.size&&!b.chats.files.closing.size);
+  assert.equal(claim(b,id),null);
+
+  const second=await offer(b),notRequested=await offer(b);
+  await begin(b,second);
+  const expected=claim(b,second);await b.stop();await wait(()=>!a.linksTo(b.me.id).length);
+  const prefixFile=part(expected);assert(fs.existsSync(prefixFile));
+  // Simulate bytes written just before a crash without the checkpoint commit.
+  // Keep the entire fixture below the offered size and damage only its tail.
+  assert(fs.statSync(prefixFile).size<data.length);fs.appendFileSync(prefixFile,Buffer.from('uncommitted tail'));
+  const store=b.store,profile=store.read(),journal=new PartialJournal(b.testProfileDirectory);
+  store.chatHistory.open(b.me);const claims=store.chatHistory.resumeClaims(profile);store.chatHistory.close();
+  assert.equal(claims.size,1);const checkpoint=claims.get(expected.token);assert(checkpoint);
+  await journal.recover(lab.downloads,claims);assert(fs.existsSync(prefixFile));
+  b=reopening();
+  const transfers=transferStatus(b,{op:'transfer-status',profileId:b.me.id,profileDevice:b.me.device});
+  assert.equal(transfers.find(r=>r.id===second)?.status,'reconnecting');assert.equal(transfers.find(r=>r.id===second)?.done,checkpoint.offset);
+  assert.equal(claim(b,notRequested),null);
+  await connect(a,b);await wait(()=>row(b,second).attachment.state==='saved',10000);
+  assert.deepEqual(resumeRequests.find(r=>r.id===second),{id:second,pos:checkpoint.offset});
+  assert(!resumeRequests.some(r=>r.id===notRequested));assert.equal(row(b,notRequested).attachment.state,'offered');
+  assert.deepEqual(fs.readFileSync(await action(b,a,'reveal',{messageId:second})),data);
+  await wait(()=>!b.chats.files.transfers.size&&!b.chats.files.closing.size);assert(!fs.existsSync(prefixFile));assert.equal(claim(b,second),null);
+});
+
+test('waiting direct downloads lose resume consent on cancel, history clear, blocking and explicit profile exit',async t=>{
+  for(const reason of ['cancel','clear','block','profile-exit'])await t.test(reason,async t=>{
+    const lab=await resumableLab(t),{a,action,claim,offer,begin,part,disconnect,resumeRequests}=lab;
+    let b=lab.b;const id=await offer(b);
+    await begin(b,id);await disconnect(b);const receipt=claim(b,id),filename=part(receipt);assert(fs.existsSync(filename));
+    if(reason==='cancel')await action(b,a,'cancel',{messageId:id});
+    else if(reason==='clear'){
+      // Simulate an unavailable former download root during cleanup. The
+      // durable journal remains, but deleting the message revokes its claim.
+      b.chats.files.io.downloadRoots=()=>[];
+      chatCommand(b,{op:'chat-clear',id:a.me.id});
+      await wait(()=>!b.chats.files.closing.size);assert(fs.existsSync(filename));
+      const claims=b.store.chatHistory.resumeClaims(b.store.read());assert.equal(claims.size,0);
+      await new PartialJournal(b.testProfileDirectory).recover(lab.downloads,claims);
+    }else if(reason==='block')b.forget(a.me.id,true);
+    else if(reason==='profile-exit'){await b.stop(false);b=lab.reopening();}
+    await wait(()=>!b.chats.files.closing.size&&!fs.existsSync(filename));
+    assert.equal(b.store.chatHistory.resumeRecords().length,0);
+    if(reason!=='block'){
+      await connect(a,b);await b.chats.files.resumeWaiting();assert.equal(resumeRequests.length,0);
+      assert(!b.chats.files.transfers.size);
+    }
+  });
+});
+
+test('resume rechecks source authorization, source SHA and retained prefix before publishing or requesting new bytes',async t=>{
+  for(const reason of ['withdrawn','changed-source','changed-prefix','replaced-part','changed-root'])await t.test(reason,async t=>{
+    const lab=await resumableLab(t),{a,action,claim,offer,begin,part,disconnect,reopening,resumeRequests,row}=lab;
+    let b=lab.b;const id=await offer(b);await begin(b,id);await disconnect(b);
+    const receipt=claim(b,id),filename=part(receipt);assert(fs.existsSync(filename));
+    if(reason==='withdrawn')await action(a,b,'withdraw',{messageId:id});
+    else if(reason==='changed-source')fs.writeFileSync(lab.source,Buffer.alloc(lab.data.length,0x6a));
+    else if(reason==='changed-prefix'){
+      const handle=fs.openSync(filename,'r+');try{fs.writeSync(handle,Buffer.from([lab.data[0]^0xff]),0,1,0);}finally{fs.closeSync(handle);}
+    }else if(reason==='replaced-part'){
+      fs.renameSync(filename,filename+'.fixture-original');fs.writeFileSync(filename,'unrelated local replacement');
+    }
+    await b.stop();b=reopening();
+    if(reason==='changed-root'){
+      const newRoot=path.join(path.dirname(lab.downloads),'new-downloads');fs.mkdirSync(newRoot);
+      b.chats.files.io.downloads=()=>newRoot;b.chats.files.io.downloadRoots=()=>[newRoot,lab.downloads];
+    }
+    await connect(a,b);
+    await wait(()=>row(b,id).attachment.state===(reason==='withdrawn'?'withdrawn':'failed'),10000);
+    await wait(()=>!b.chats.files.transfers.size&&!b.chats.files.closing.size);
+    assert.equal(claim(b,id),null);assert.equal(resumeRequests.length,['withdrawn','changed-source'].includes(reason)?1:0);
+    if(reason==='replaced-part')assert.equal(fs.readFileSync(filename,'utf8'),'unrelated local replacement');
+    else assert(!fs.existsSync(filename));
+    if(reason==='changed-root')assert.deepEqual(fs.readdirSync(b.chats.files.io.downloads()),[]);
+    await assert.rejects(action(b,a,'reveal',{messageId:id}));
+  });
+});
+
+test('ordinary old-window peers cannot retain a restart checkpoint or request a resume range',async t=>{
+  const lab=await resumableLab(t),{a,b,action,claim,offer,disconnect}=lab;
+  // They may know the preceding eight-block protocol, but have not agreed
+  // to nonzero initial offsets. Retention and resume remain opt-in.
+  a.linksTo(b.me.id)[0].fileResume=false;b.linksTo(a.me.id)[0].fileResume=false;
+  const id=await offer(b);await action(b,a,'download',{messageId:id});
+  await wait(()=>lab.row(b,id).attachment.pos>=FILE_CHUNK);
+  assert.equal(claim(b,id),null);await disconnect(b);
+  const folder=path.join(lab.downloads,'CRAFTCODE LINK','DM-'+a.me.id.slice(0,12));
+  assert.deepEqual(fs.readdirSync(folder),[]);assert.equal(b.store.chatHistory.resumeRecords().length,0);
 });
 
 test('identity comparison is symmetric, local, durable and tied to the exact profile and certified device list',async t=>{

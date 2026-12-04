@@ -12,6 +12,7 @@ function svg(path){const ns='http://www.w3.org/2000/svg',icon=document.createEle
 function button(cls,label){const b=make('button',cls,tr(label));b.type='button';return b;}
 function statusLabel(row){
   if(row.status==='offered')return tr(row.scope==='group'?'Ожидает подтверждения':row.direction==='out'?'Ожидает скачивания':'Доступен для скачивания');
+  if(row.scope==='dm'&&row.status==='reconnecting')return tr('Ожидает возобновления загрузки');
   return tr(statusLabels[row.status]);
 }
 
@@ -25,7 +26,7 @@ export function createTransferCenter({api,direct,state,strict,error,accountIdent
   const head=make('header','modal-header'),heading=make('h2','',tr('Передачи файлов'));heading.id='transferTitle';
   const close=button('close-button','Закрыть');close.textContent='';close.setAttribute('aria-label',tr('Закрыть'));close.title=tr('Закрыть');close.append(svg('M5 5l14 14m0-14L5 19'));
   head.append(heading,close);
-  const intro=make('p','transfer-intro',tr('Передачи и предложения текущего сеанса на этом устройстве. Скачивание начинается только по вашему действию.'));
+  const intro=make('p','transfer-intro',tr('Передачи и предложения на этом устройстве, включая ранее начатые личные загрузки. Новые файлы скачиваются только по вашему действию.'));
   const filters=make('div','transfer-filters');filters.setAttribute('role','group');filters.setAttribute('aria-label',tr('Показать передачи'));
   const tabs=new Map([['all','Все'],['active','Активные передачи'],['pending','Ожидающие'],['complete','Завершённые'],['failed','Остановленные']].map(([key,label])=>{
     const b=button('button button-secondary',label);b.onclick=()=>{filter=key;render();};filters.append(b);return [key,{b,label}];
@@ -113,10 +114,10 @@ export function createTransferCenter({api,direct,state,strict,error,accountIdent
       const eta=remainingSeconds(item);if(eta!==null)copy+=' · '+tr('Осталось')+' '+formatRemaining(eta);
       detail.textContent=copy;
       const available=(Array.isArray(item.actions)?item.actions:[]).filter(a=>Object.hasOwn(actionLabels,a));
-      const actionKey=available.join('/');if(actionKey!==record.actionKey){
+      const resume=item.scope==='dm'&&item.status==='reconnecting',actionKey=available.join('/')+'|'+resume;if(actionKey!==record.actionKey){
         const focus=actions.contains(document.activeElement)?document.activeElement.dataset.action:null;
         const provider=item.scope==='room'?shelf:null;
-        actions.replaceChildren(...available.map(a=>{const b=button('button button-secondary',actionLabels[a]);b.dataset.action=a;b.onclick=()=>click(item,a,provider);return b;}));
+        actions.replaceChildren(...available.map(a=>{const b=button('button button-secondary',resume&&a==='download'?'Продолжить сейчас':actionLabels[a]);b.dataset.action=a;b.onclick=()=>click(item,a,provider);return b;}));
         if(focus)([...actions.children].find(b=>b.dataset.action===focus)||actions.firstElementChild||close).focus({preventScroll:true});
         record.actionKey=actionKey;
       }

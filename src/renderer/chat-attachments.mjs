@@ -21,11 +21,12 @@ export function chatAttachments({scope,refresh,onError}){
     const line=label('small','',[
       fileSize(a.size),a.state==='saved'?tr('Сохранено'):a.state==='withdrawn'?tr('Доступ отозван'):
       a.state==='offline'?tr('Устройство отправителя не в сети'):a.state==='failed'?tr('Не удалось скачать файл.'):
+      a.state==='reconnecting'?tr('Ожидает возобновления загрузки'):
       a.state==='disk-full'?tr('Недостаточно места в папке загрузок.'):
       a.state==='update-required'?tr('Другу нужно обновить LINK. Чтобы доставить следующие сообщения раньше, отзовите файл.'):
       a.originalRequired?tr('Оставьте исходный файл на месте до скачивания.'):''
     ].filter(Boolean).join(' · '));
-    if(['sending','receiving'].includes(a.state))info.append(label('div','chat-file-progress',''));
+    if(['sending','receiving','reconnecting'].includes(a.state))info.append(label('div','chat-file-progress',''));
     if(!a.clip && m.text!==a.name)info.append(label('strong','file-name',a.name));
     function button(title,action,onClick){
       const b=label('button','',tr(title));b.type='button';b.dataset.action=action;
@@ -61,7 +62,8 @@ export function chatAttachments({scope,refresh,onError}){
       const download=button(a.state==='offered'?'Скачать':'Повторить попытку','download');
       if(a.clip==='circle'||a.clip==='voice')player.styleTrigger(download,a);
     }
-    if(a.state==='receiving')button('Отмена','cancel');
+    if(!m.own&&a.state==='reconnecting'&&a.resumeAvailable)button('Продолжить сейчас','download');
+    if(['receiving','reconnecting'].includes(a.state))button('Отмена','cancel');
     if(a.state==='saved')button('Показать в папке','reveal');
     info.append(line,actions);
     card.querySelector('.link-chat-body').after(info);

@@ -34,7 +34,7 @@ const $ = id => document.getElementById(id);
 import {language,localizeStatic} from './locale.mjs';
 const api = window.craftlink;
 let internet, direct, workspace, projectUpdates;
-const defaults = { identityMode:"auto",playerPinned:false,dnd:false,systemNotices:true,jabberBlocked:{},directoryFilter:'all',directorySort:'available',jabberFavorites:{},jabberRecent:{}, accountIntroSeen:false, registrationService:'', viewHeight:0, accountProvider:'', publicStun:true, cueEnabled:true, cueVolume:35, proxyOnly:false, name: '', profileNames:{}, address: '', port: 45831, micDevice: '', outputDevice: '', roomOutputVolume:100, micGain: 100, streamGain: 100,
+const defaults = { identityMode:"auto",playerPinned:false,dnd:false,systemNotices:true,hideNoticeNames:false,streamerPrivacy:false,jabberBlocked:{},directoryFilter:'all',directorySort:'available',jabberFavorites:{},jabberRecent:{}, accountIntroSeen:false, registrationService:'', viewHeight:0, accountProvider:'', publicStun:true, cueEnabled:true, cueVolume:35, proxyOnly:false, name: '', profileNames:{}, address: '', port: 45831, micDevice: '', outputDevice: '', roomOutputVolume:100, micGain: 100, streamGain: 100,
   cueMessages:true,echoCancellation: true, noiseSuppression: true, autoGainControl: true, quality: '1080p30', content: 'motion', bitrate: 0 };
 let settings = { ...defaults };
 try {
@@ -54,7 +54,7 @@ settings.streamGain = Math.min(200, Math.max(0, settings.streamGain));
 
 const state = {
   environment: null, session: null, media: null, peers: [], mode: 'host', starting: false,
-  ready: false, queuedEvents: [], micMuted: true, deafened: false, sharing: false, shareTitle: '', captureKind:'screen', videoPair:'',
+  ready: false, queuedEvents: [], micMuted: true, deafened: false, sharing: false, shareTitle: '', captureKind:'screen', videoPair:'', windowHidden:false,
   sourceListRequest:0, sourceChoice:null, captureAbort:null, protectedSound:null, withSound:false, audioLost:false, screenStream: null, pendingScreenStream: null, sourceType: 'screen', sources: [], selectedPeerId: null, screenViewerId:null,
   connectionStates: new Map(), stats: new Map(), captureBusy: false, micBusy: false,
   roomEpoch: 0, captureEpoch: 0, errorTimes: new Map(),routeTimeline:null,routeRevision:0,
@@ -158,8 +158,11 @@ let refreshIdentity;
 function saveSettings() {
   try { localStorage.setItem('craftlink.settings.v1', JSON.stringify(settings)); } catch {}
 }
-let toastTimer;
-function toast(message, isError = false, onOpen,actionLabel='Открыть приглашение') {
+const streamerPrivacyActive=()=>settings.streamerPrivacy===true&&(state.sharing===true||state.captureBusy===true);
+let toastTimer,passiveVisible=false,privacyWasActive=false,dismissRequests=()=>{};
+function toast(message, isError = false, onOpen,actionLabel='Открыть приглашение',passive=false) {
+  if(passive&&streamerPrivacyActive())return;
+  passiveVisible=passive;
   $('toast').textContent = String(message);
   if(onOpen){
     const button=node('button','button button-secondary',tr(actionLabel));
@@ -170,6 +173,21 @@ function toast(message, isError = false, onOpen,actionLabel='Открыть пр
   $('toast').hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, isError || onOpen ? 9000 : 4200);
+}
+function passiveToast(message,onOpen,actionLabel){
+  toast(message,false,onOpen,actionLabel,true);
+}
+function syncPrivacy(){
+  const active=streamerPrivacyActive();
+  if(active&&!privacyWasActive){
+    dismissRequests();
+    if(passiveVisible){
+      clearTimeout(toastTimer);$('toast').hidden=true;$('toast').replaceChildren();passiveVisible=false;
+    }
+    internet?.hush();
+  }
+  privacyWasActive=active;
+  return active;
 }
 function errorMessage(error) {
   const message = typeof error === 'string' ? error : error?.message || tr('Неизвестная ошибка');
@@ -286,11 +304,15 @@ function peerIceScope(info,epoch=state.roomEpoch){
 async function prepareMedia(info){
     const timeline=state.routeTimeline;
     const iceScope=peerIceScope(info);
-    const scope=await api.files({op:'open',label:info.peers.find(p=>p.slot===0)?.name||'LINK'});
+    const [scope,graphics]=await Promise.all([
+      api.files({op:'open',label:info.peers.find(p=>p.slot===0)?.name||'LINK'}),
+      Promise.resolve().then(()=>api.graphicsStatus?.()).catch(()=>null)
+    ]);
     const shelf=new RoomFiles(info,opts=>api.files({...opts,scope}),()=>{if(state.media?.files===shelf){for(const p of state.peers)shelf.names.set(p.id,p.name);shelf.render($('shelfItems'));shelf.render($('chatMessages'),true);$('emptyChat').hidden=!!$('chatMessages').childElementCount;}},errorToast);
     shelf.scope=scope;shelf.view=(id,v)=>composer.view(shelf,id,v);
     const media=state.media = new RoomMedia({
       screenSubscriptions:true,
+      codecOptimization:graphics?.applied!==false,
       screenOutputDelay:id=>mixer.screenOutputDelay(id),
       onRouteEvent:event=>{if(state.routeTimeline===timeline&&state.session===info)timeline?.add(event);},
       videoSourceChanged:()=>{renderStage();renderParticipants();},
@@ -452,7 +474,7 @@ async function handleEvent(event) {
         mixer.removeParticipant(participant.id);
         state.connectionStates.delete(participant.id);
         state.stats.delete(participant.id);
-        toast(`${participant.name}${tr(" вышел из комнаты")}`);
+        passiveToast(`${participant.name}${tr(" вышел из комнаты")}`);
       }
     }
     await state.media.updatePeers(state.peers);
@@ -759,7 +781,7 @@ function needsView(p){
   return p?.id!==state.session?.selfId && (state.media?.visualNeedsSelection(p?.slot)??true);
 }
 function roomViewing(){
-  return !!state.session&&!state.controlLost&&!$('roomPage').hidden&&!document.hidden;
+  return !!state.session&&!state.controlLost&&!$('roomPage').hidden&&!document.hidden&&!state.windowHidden;
 }
 function selectStage(id){
   const p=state.peers.find(p=>p.id===id&&p.sharing);
@@ -784,7 +806,8 @@ function audibleShare(p) {
 }
 function renderStage() {
   const shares = activeShares();
-  if(!roomViewing()||!shares.some(p=>p.id===state.screenViewerId&&needsView(p)))state.screenViewerId=null;
+  const viewing=roomViewing();
+  if(!viewing||!shares.some(p=>p.id===state.screenViewerId&&needsView(p)))state.screenViewerId=null;
   const visibleShares=state.controlLost?[]:shares.filter(p=>!needsView(p)||p.id===state.screenViewerId);
   const pair=state.peers.length===2&&visibleShares.length===2?visibleShares.map(p=>p.id).sort().join('/') : '';
   if(pair&&state.videoPair!==pair&&!state.screenViewerId)state.selectedPeerId=visibleShares.find(p=>p.id!==state.session?.selfId)?.id||null;
@@ -807,9 +830,12 @@ function renderStage() {
   $('watchBufferBox').title = hint;
   $('watchBufferNote').textContent = hint;
   $('watchBufferNote').hidden = !(buffer?.forwarding && buffer.requested);
-  const track = screenTrack(selected);
+  // A local preview is a video sink, not the capture itself. Do not copy or
+  // display frames while the room/window cannot be seen. The original sender
+  // still owns and sends the exact same MediaStreamTrack.
+  const track = viewing?screenTrack(selected):null;
   const secondary=state.peers.length===2 && visibleShares.length===2?visibleShares.find(p=>p.id!==selected?.id):null;
-  callPip.render(secondary,screenTrack(secondary),{own:secondary?.id===state.session?.selfId,mirror:secondary?.id===state.session?.selfId&&state.captureKind==='camera'});
+  callPip.render(viewing?secondary:null,viewing?screenTrack(secondary):null,{own:secondary?.id===state.session?.selfId,mirror:secondary?.id===state.session?.selfId&&state.captureKind==='camera'});
   $('stageEmpty').hidden = Boolean(selected||state.session);
   const grid=$('voiceGrid'),filmstrip=$('roomFilmstrip'),stage=$('streamStage');
   const gridParent=selected?filmstrip:stage;
@@ -818,7 +844,7 @@ function renderStage() {
   stage.classList.toggle('voice-stage',!!state.session && !selected);
   $('stageTitle').closest('.stage-heading').hidden=!selected;
   $('lobbyTitle').textContent = state.session ? tr('Вы в комнате') : tr('Начать звонок');
-  $('remoteVideo').hidden = !selected;
+  $('remoteVideo').hidden = !selected||!viewing;
   const player=$('remoteVideo');
   player.classList.toggle('camera-mirror',selected?.id===state.session?.selfId&&state.captureKind==='camera');
   attachVideo(player,track);
@@ -1022,13 +1048,18 @@ function drawAudience(){
     row.append(name,revoke);return row;
   }));
 }
-function renderControls() {
+function syncTrayState(){
   const connected = Boolean(state.session);
-  const next = [connected,state.sharing,settings.systemNotices,settings.dnd].join('/');
+  const streamerActive=syncPrivacy();
+  const next = [connected,state.sharing,settings.systemNotices,settings.dnd,settings.hideNoticeNames,streamerActive].join('/');
   if (trayState !== next) {
     trayState = next;
-    api?.setTrayState?.({connected,sharing:state.sharing,systemNotices:settings.systemNotices,dnd:settings.dnd}).catch(()=>{trayState=undefined;});
+    return api?.setTrayState?.({connected,sharing:state.sharing,systemNotices:settings.systemNotices,dnd:settings.dnd,hideNoticeNames:settings.hideNoticeNames,streamerActive}).catch(()=>{trayState=undefined;});
   }
+}
+function renderControls() {
+  const connected = Boolean(state.session);
+  void syncTrayState();
   workspace?.schedule();
   if (!connected) chatPreference=null;
   drawChatPanel();
@@ -1637,8 +1668,9 @@ function openUpdates(){
 }
 function bindUI() {
   action('closeScreenView',closeScreenView);
-  new MutationObserver(()=>{if($('roomPage').hidden)closeScreenView();}).observe($('roomPage'),{attributes:true,attributeFilter:['hidden']});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)closeScreenView();});
+  const previewVisibility=()=>{if(!roomViewing())closeScreenView(false);else if(state.session)renderStage();};
+  new MutationObserver(previewVisibility).observe($('roomPage'),{attributes:true,attributeFilter:['hidden']});
+  document.addEventListener('visibilitychange',previewVisibility);
   $('watchBuffer').addEventListener('change', () => {
     if (!state.media || !state.selectedPeerId) return;
     state.media.watch(state.selectedPeerId, Number($('watchBuffer').value));
@@ -1891,7 +1923,7 @@ async function init() {
   }
   for(const id of ['displayLanguage','introLanguage']){$(id).value=localStorage.getItem('craftcode.language')||language;$(id).onchange=()=>changeLanguage($(id).value);}
 
-  const notices=requestNotices({$,quiet:()=>settings.dnd,
+  const notices=requestNotices({$,quiet:()=>settings.dnd||streamerPrivacyActive(),
     ring:(source,person)=>api.internet({op:'ring',kind:'friend-'+source,id:person.id,name:person.name}).catch(()=>{}),
     clearBalloon:source=>api.internet({op:'clear-request-notice',source}).catch(()=>{}),
     answer:async({source,id},yes)=>{
@@ -1899,6 +1931,7 @@ async function init() {
         await api.direct({op:'answer',id,yes});await direct.sync();
       }else{await internet.account.answer(id,yes);internet.render();}
     },onError:errorToast});
+  dismissRequests=notices.dismiss;
   const notifyRequests=notices.update;
   function contactMenu(label,buttons,details=[]){
     $('contactActionsTitle').textContent=label;$('contactChoices').replaceChildren(...details,...buttons);
@@ -1966,6 +1999,10 @@ async function init() {
   $('strictProxy').addEventListener('change',()=>api.direct({op:'policy',strict:!!settings.proxyOnly,dnd:settings.dnd}).then(()=>direct.sync()).catch(errorToast));
   $('systemNotices').checked=settings.systemNotices!==false;
   $('systemNotices').onchange=()=>{settings.systemNotices=$('systemNotices').checked;saveSettings();renderControls();};
+  for(const id of ['hideNoticeNames','streamerPrivacy']){
+    $(id).checked=settings[id]===true;
+    $(id).onchange=()=>{settings[id]=$(id).checked;saveSettings();renderControls();};
+  }
   $('dnd').checked=settings.dnd;
   $('dnd').addEventListener('change',async()=>{
     settings.dnd=$('dnd').checked;saveSettings();renderControls();
@@ -1979,11 +2016,12 @@ async function init() {
     if(event.type==='tray-update'){openUpdates();return;}
     if(event.type==='release-offer'){
       if(!settings.dnd&&!state.session&&!document.fullscreenElement)
-        toast(tr('Доступна версия')+' '+event.version,false,openUpdates,'Открыть обновления');
+        passiveToast(tr('Доступна версия')+' '+event.version,openUpdates,'Открыть обновления');
       return;
     }
-    if(event.type==='window-hidden'){composer.stopCapture();cameraPreview.stop();closeScreenView(false);return;}
-    if(event.type==='window-focused'){workspace.windowFocused();return;}
+    if(event.type==='window-hidden'){state.windowHidden=true;composer.stopCapture();cameraPreview.stop();closeScreenView(false);return;}
+    if(event.type==='window-visible'){state.windowHidden=false;if(state.session)renderStage();return;}
+    if(event.type==='window-focused'){if(state.windowHidden){state.windowHidden=false;if(state.session)renderStage();}workspace.windowFocused();return;}
     if(event.type==='tray-game'){void direct.sync().then(()=>workspace.openGameNotice(event.id)).catch(errorToast);return;}
     if(event.type==='tray-chat'){
       void direct.sync().then(()=>{
@@ -1992,10 +2030,10 @@ async function init() {
       }).catch(errorToast);
       return;
     }
-    if(event.type==='game-notice'){toast(event.name+' · '+event.text);return;}
+    if(event.type==='game-notice'){passiveToast(event.name+' · '+event.text);return;}
     if(event.type==='game-invited'||event.type==='game-requested'){
       const request=event.type==='game-requested';
-      if(!settings.dnd&&document.hasFocus()&&!document.fullscreenElement)toast(event.name+' · '+tr(request?'Просится в игровую LAN':'Приглашение в игровую LAN'),false,()=>workspace.openGameNotice(event.id),request?'Открыть заявку':'Открыть приглашение');
+      if(!settings.dnd&&document.hasFocus()&&!document.fullscreenElement)passiveToast(event.name+' · '+tr(request?'Просится в игровую LAN':'Приглашение в игровую LAN'),()=>workspace.openGameNotice(event.id),request?'Открыть заявку':'Открыть приглашение');
       return;
     }
     if(event.type==='game-ended')return;
@@ -2009,6 +2047,8 @@ async function init() {
     if (!state.ready) { if (state.starting) state.queuedEvents.push(event); return; }
     enqueueEvent(event);
   });
+  // Apply local notification privacy before starting profile discovery.
+  await syncTrayState();
   await api.direct({op:'policy',strict:!!settings.proxyOnly,dnd:settings.dnd,paused:['signed-out','jabber'].includes(settings.identityMode)});
   await projectUpdates?.refresh();
   await direct.sync().catch(errorToast);
@@ -2019,6 +2059,7 @@ async function init() {
   if(state.environment.installation?.status==='mismatch')toast(installationMessage(state.environment.installation),true);
   const windows=state.environment.platform==='win32';
   $('captureBorderInfo').hidden=!windows;
+  $('systemNoticesRow').hidden=$('hideNoticeNames').closest('.switch-row').hidden=!windows;
   const supported=windows && Number(state.environment.osRelease.split('.')[2])>=20348;
   $('borderSettings').hidden=!supported;
   $('captureBorderHint').textContent=tr(supported?'Цветная рамка отмечает окно, которое вы показываете. Windows управляет разрешением на захват без рамки. В этой версии LINK рамка может остаться включённой.':'Цветная рамка отмечает окно, которое вы показываете. Эта версия Windows сохраняет рамку на время показа.');

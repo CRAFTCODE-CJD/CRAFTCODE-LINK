@@ -333,7 +333,7 @@ function registerIPC() {
   });
   handle('tray-state', raw => {
     const connected = Boolean(currentRoom) && raw?.connected === true;
-    trayController?.setNoticePolicy(raw?.systemNotices!==false,raw?.dnd===true);
+    trayController?.setNoticePolicy(raw?.systemNotices!==false,raw?.dnd===true,{hideNames:raw?.hideNoticeNames===true,streamer:raw?.streamerActive===true});
     trayController?.setCall(connected, connected && raw?.sharing === true);
     updates?.announceAvailable();
   });
@@ -635,7 +635,13 @@ async function createWindow() {
     },
   });
   const stopNote=()=>{liveCamera.reset();shelf?.camera.reset();direct?.camera?.reset();direct?.lanCamera.reset();sendEvent({type:'window-hidden'});};
+  // backgroundThrottling=false keeps the media engine alive even when this
+  // window is minimized. Explicit native visibility hints let the renderer
+  // release its preview sink without stopping or throttling the capture.
+  const resumePreview=()=>{if(mainWindow&&!mainWindow.isDestroyed()&&mainWindow.isVisible()&&!mainWindow.isMinimized())sendEvent({type:'window-visible'});};
   mainWindow.on('hide',stopNote);
+  mainWindow.on('show',resumePreview);
+  mainWindow.on('restore',resumePreview);
   mainWindow.on('focus',()=>{sendEvent({type:'window-focused'});updates?.announceAvailable();});
   mainWindow.on('enter-full-screen',()=>trayController?.hideUpdate());
   mainWindow.on('leave-full-screen',()=>updates?.announceAvailable());
@@ -650,6 +656,8 @@ async function createWindow() {
       trayController = attachTray({ window: mainWindow, tray, menu: Menu, createNotification:options=>Notification.isSupported()?new Notification({...options,icon:path.join(__dirname,'renderer','assets','craftlink.ico')}):null, canOpenChat:(profile,id)=>direct?.canOpenChat(profile,id),openChat:(profile,id)=>sendEvent({type:'tray-chat',profile,id}),openGame:id=>sendEvent({type:'tray-game',id}), openRequests:kind=>sendEvent({type:'tray-requests',kind}),
         openUpdates:()=>sendEvent({type:'tray-update'}),showUpdateHint:version=>sendEvent({type:'release-offer',version}),
         stopSharing:()=>sendEvent({type:'tray-stop-sharing'}), leaveRoom:()=>sendEvent({type:'tray-leave'}), quit: () => app.quit(), isQuitting: () => quitting });
+      // Do not display names before the renderer has restored local notice preferences.
+      trayController.setNoticePolicy(false,false);
     } catch {
       tray?.destroy();
       await dialog.showMessageBox(mainWindow, { type: 'info', message: tr('Значок в трее недоступен. В этом сеансе крестик полностью закроет программу.') });
@@ -683,7 +691,16 @@ app.whenReady().then(async () => {
   if(process.platform==='win32'){
     const {PartialJournal}=require('./files/partial-journal.cjs');
     partialJournal=new PartialJournal(app.getPath('userData'));
-    for(const downloads of storageLocationController.downloadRoots())await partialJournal.recover(downloads).catch(()=>{});
+    // The journal itself is only a deletion receipt. Preserve a DM part on
+    // restart exclusively for a current, authenticated download checkpoint.
+    const {ProfileStore,publicCard}=require('./direct/identity.cjs');
+    const profiles=new ProfileStore(app.getPath('userData'),safeStorage);let claims=new Map();
+    try{
+      const profile=profiles.read();
+      if(profile){profiles.chatHistory.open(publicCard(profile));claims=profiles.chatHistory.resumeClaims(profile);}
+    }catch{/* An unavailable or different profile cannot authorize retention. */}
+    finally{profiles.chatHistory.close();}
+    for(const downloads of storageLocationController.downloadRoots())await partialJournal.recover(downloads,claims).catch(()=>{});
   }
   Menu.setApplicationMenu(null);
   accountProfile = new AccountProfile(app.getPath('userData'), safeStorage);

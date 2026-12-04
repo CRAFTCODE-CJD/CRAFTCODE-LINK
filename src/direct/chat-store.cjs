@@ -6,6 +6,17 @@ const {SCAN_LIMIT,MATCH_LIMIT,matchingExcerpt}=require('./chat-search.cjs');
 const PAGE_SIZE=128;
 const RECEIVED=2;
 const SNAPSHOT_PART=24*1024*16, SNAPSHOT_QUOTA=512*1024**2;
+const RESUME_LIMIT=8,RESUME_CHUNK=24*1024*8,MAX_RESUME_SIZE=64*1024**3;
+const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const token=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+function validResume(claim,item){
+  return claim?.v===1&&token(claim.token)&&sha(claim.root)&&sha(claim.prefixSha)&&sha(claim.person)&&token(claim.id)&&sha(claim.origin)&&
+    typeof claim.identity==='string'&&/^\d+\/\d+\/\d+$/.test(claim.identity)&&claim.room==='DM-'+claim.person.slice(0,12)&&
+    Number.isSafeInteger(claim.size)&&claim.size>=0&&claim.size<=MAX_RESUME_SIZE&&sha(claim.sha)&&
+    Number.isSafeInteger(claim.offset)&&claim.offset>=0&&claim.offset%RESUME_CHUNK===0&&
+    (claim.size===0?claim.offset===0:claim.offset<claim.size)&&claim.person===item.person&&claim.id===item.id&&
+    claim.origin===item.origin&&claim.size===item.attachment?.size&&claim.sha===item.attachment.sha;
+}
 const schema=`
   CREATE TABLE metadata (wrapped BLOB NOT NULL);
   CREATE TABLE messages (
@@ -61,6 +72,9 @@ class ChatStore {
       // Download receipts survive a text-only clear. They contain no message or
       // caption and can authorize deletion only on this profile and device.
       db.exec('CREATE TABLE IF NOT EXISTS downloads (n INTEGER PRIMARY KEY, person TEXT NOT NULL, payload BLOB NOT NULL); CREATE INDEX IF NOT EXISTS download_person ON downloads(person)');
+      // Only a user-started, authenticated checkpoint may keep a partial
+      // beyond this process. No filename or contact identifier is plaintext.
+      db.exec('CREATE TABLE IF NOT EXISTS resumable_downloads (n INTEGER PRIMARY KEY REFERENCES messages(n) ON DELETE CASCADE, token TEXT NOT NULL UNIQUE, payload BLOB NOT NULL)');
       this.count=db.prepare('SELECT count(*) AS n FROM messages').get().n;
       this.key=Buffer.from(meta.key,'hex');this.db=db;return db;
     }catch(e){db.close();throw e;}
@@ -199,8 +213,50 @@ class ChatStore {
     try{
       this.setAttachment(row.seq,'saved',Buffer.from(filename));
       this.rememberDownload(row,filename,identity);
+      this.db.prepare('DELETE FROM resumable_downloads WHERE n=?').run(row.seq);
       this.db.exec('COMMIT');
     }catch(e){this.db.exec('ROLLBACK');throw e;}
+  }
+  resumeAad(row,part){return ['resume-v1',row.person,row.epoch,row.uid,part].join('|');}
+  resumeCapacity(){return !!this.db&&this.db.prepare('SELECT count(*) AS n FROM resumable_downloads').get().n<RESUME_LIMIT;}
+  saveResume(row,claim){
+    const stored=this.db?.prepare('SELECT * FROM messages WHERE n=? AND state=?').get(row.seq,RECEIVED);
+    if(!stored||['saved','withdrawn'].includes(this.attachmentKind(row.seq))||!validResume(claim,this.unpackPayload(stored)))throw Error(tr('Вложение недоступно. Попросите друга поделиться им снова.'));
+    const existing=this.db.prepare('SELECT token FROM resumable_downloads WHERE n=?').get(row.seq),previous=this.resumeFor(row);
+    if(existing?existing.token!==claim.token||!previous||claim.offset<previous.offset:!this.resumeCapacity())throw Error(tr('Дождитесь завершения операции.'));
+    const payload=this.encryptBlob(this.resumeAad(stored,claim.token),Buffer.from(JSON.stringify(claim)));
+    this.db.prepare('INSERT INTO resumable_downloads(n,token,payload) VALUES(?,?,?) ON CONFLICT(n) DO UPDATE SET payload=excluded.payload')
+      .run(row.seq,claim.token,payload);
+  }
+  decodeResume(row){
+    if(!row||row.state!==RECEIVED||['saved','withdrawn'].includes(this.attachmentKind(row.n)))return null;
+    try{
+      const claim=JSON.parse(this.decryptBlob(this.resumeAad(row,row.partToken),row.partPayload).toString('utf8'));
+      if(claim.token!==row.partToken||!validResume(claim,this.unpackPayload(row)))return null;
+      return {...claim,seq:row.n,epochTag:row.epoch};
+    }catch{return null;}
+  }
+  resumeFor(row){
+    if(!this.db||row.direction!=='in')return null;
+    const stored=this.db.prepare('SELECT m.*,r.token AS partToken,r.payload AS partPayload FROM resumable_downloads r JOIN messages m ON m.n=r.n WHERE r.n=?').get(row.seq);
+    const claim=this.decodeResume(stored);return claim&&claim.person===row.person&&claim.id===row.id?claim:null;
+  }
+  resumeRecords(person){
+    if(!this.db)return [];
+    const rows=this.db.prepare('SELECT m.*,r.token AS partToken,r.payload AS partPayload FROM resumable_downloads r JOIN messages m ON m.n=r.n'+
+      (person===undefined?'':' WHERE m.person=?')+' LIMIT ?').all(...(person===undefined?[]:[this.tag('person',person)]),RESUME_LIMIT+1);
+    if(rows.length>RESUME_LIMIT)return [];
+    return rows.map(row=>this.decodeResume(row)).filter(Boolean);
+  }
+  forgetResume(seq,part){this.db?.prepare('DELETE FROM resumable_downloads WHERE n=? AND token=?').run(seq,part);}
+  resumeClaims(profile){
+    if(profile.privacy?.status==='invisible')return new Map();
+    const blocked=new Set((profile.blocked||[]).map(p=>p.id));
+    return new Map(this.resumeRecords().filter(claim=>{
+      const friend=profile.friends.find(p=>p.id===claim.person);
+      return friend?.state==='friend'&&!blocked.has(claim.person)&&friend.devices.includes(claim.origin)&&
+        this.scope(claim.person,friend.chatKey||String(friend.added))[1]===claim.epochTag;
+    }).map(claim=>[claim.token,claim]));
   }
   downloadIds(person){
     if(!this.db)return [];
@@ -286,7 +342,8 @@ class ChatStore {
     try{
       db.prepare('INSERT INTO attachment_data VALUES(?,?,?) ON CONFLICT(n) DO UPDATE SET kind=excluded.kind,payload=excluded.payload').run(n,kind,payload);
       if(kind==='withdrawn'){
-        db.prepare('DELETE FROM attachment_files WHERE n=?').run(n);db.exec('RELEASE revoke_attachment');
+        db.prepare('DELETE FROM attachment_files WHERE n=?').run(n);
+        db.prepare('DELETE FROM resumable_downloads WHERE n=?').run(n);db.exec('RELEASE revoke_attachment');
       }
     }catch(error){
       if(kind==='withdrawn')try{db.exec('ROLLBACK TO revoke_attachment; RELEASE revoke_attachment');}catch{}

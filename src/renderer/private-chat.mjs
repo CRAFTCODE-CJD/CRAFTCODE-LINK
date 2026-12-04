@@ -15,6 +15,10 @@ const day = new Intl.DateTimeFormat(language, {day:'numeric', month:'short'});
 const fullDate=new Intl.DateTimeFormat(language,{dateStyle:'long'});
 const collator = new Intl.Collator(language, {sensitivity:'base', numeric:true});
 const lastContact=new Intl.DateTimeFormat(language,{dateStyle:'medium',timeStyle:'short'});
+function mutedUntil(c){
+  const until=c?.chat?.mutedUntil,now=Date.now();
+  return until==='forever'||(Number.isSafeInteger(until)&&until>now&&until<=now+86400000)?until:0;
+}
 function label(tag, style, value) {
   const el=document.createElement(tag);
   el.className=style; el.textContent=value;
@@ -37,6 +41,17 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       revision:JSON.stringify([contact.online,contact.routes,contact.devices])}:null;
   }});
   $('dmSecurity').onclick=()=>{$('dmActions').open=false;security.open();};
+  $('dmMuteChoice').onchange=async()=>{
+    const choice=$('dmMuteChoice'),mode=choice.value,scope=searchScope();
+    choice.value='';
+    if(!scope||!mode)return;
+    choice.disabled=true;
+    try{
+      await api.direct({op:'chat-mute',owner:scope.profileId,device:scope.device,id:scope.id,mode});
+      await direct.sync();
+    }catch(error){onError(error);}
+    finally{choice.disabled=false;}
+  };
   const input=$('dmInput'), log=$('dmLog'), scroll=$('dmScroll');
   const replyDraft=label('div','dm-reply-draft','');replyDraft.id='dmReplyDraft';replyDraft.hidden=true;
   const draftQuote=makeQuote(),cancelReply=label('button','dm-reply-cancel','×');cancelReply.type='button';
@@ -94,7 +109,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
         const quote=makeQuote();paintQuote(quote,m.replyTo,scope);card.classList.add('has-reply');card.prepend(quote);
       }
     },
-    rowVersion:m=>JSON.stringify([m.attachment?.state,m.replyTo]),
+    rowVersion:m=>JSON.stringify([m.attachment?.state,m.attachment?.resumeAvailable,m.replyTo]),
     updateRow:attachments.updateRow,
     async onSend(text,clientId) {
       const id=selected, person=owner,device=ownerDevice,target=replyDrafts.get(id);
@@ -217,6 +232,10 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     if(!c){sharedKey='';if($('dmSharedList').childElementCount)$('dmSharedList').replaceChildren();return;}
     paintAvatar($('dmAvatar'),c.name,c.avatar);
     $('dmTitle').textContent=c.name;
+    const muted=mutedUntil(c);
+    const muteSummary=muted==='forever'?tr('Без звука до ручного включения'):
+      muted?tr('Без звука до {date}').replace('{date}',()=>lastContact.format(muted)):tr('Уведомления включены');
+    if($('dmMuteStatus').textContent!==muteSummary)$('dmMuteStatus').textContent=muteSummary;
     const online=c.online===true;
     const seen=!online&&c.status==='offline'&&Number.isFinite(c.lastSeen)&&c.lastSeen>0&&c.lastSeen<=Date.now();
     $('dmPresence').textContent=seen?tr('Последний раз в сети · {date}').replace('{date}',()=>lastContact.format(c.lastSeen)):contactStatusLabel(c);
@@ -315,7 +334,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const query=$('dmSearch').value.trim().toLocaleLowerCase();
     const rows=contacts.filter(c=>c.name.toLocaleLowerCase().includes(query)).sort((a,b)=>
       (b.chat?.last?.time||0)-(a.chat?.last?.time||0) || Number(!!b.online)-Number(!!a.online) || collator.compare(a.name,b.name));
-    const key=JSON.stringify([owner,selected,query,rows.map(c=>[c.id,c.name,c.avatarRev,c.online,c.status,c.inCall,c.chat?.last,c.chat?.unread])]);
+    const key=JSON.stringify([owner,selected,query,rows.map(c=>[c.id,c.name,c.avatarRev,c.online,c.status,c.inCall,c.chat?.last,c.chat?.unread,mutedUntil(c)])]);
     if(listKey===key)return;
     listKey=key;
     const previous=document.activeElement?.closest('.dm-entry')?.dataset.person;
@@ -331,6 +350,9 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       appendChatText(preview,last?(last.direction==='out'?tr('Вы · '):'')+
         (last.clip==='voice'?tr('Голосовое сообщение'):last.clip==='circle'?tr('Видеосообщение'):last.text):contactStatusLabel(c));
       copy.append(label('strong','dm-entry-name',c.name),preview);
+      if(mutedUntil(c)){
+        const indicator=label('span','dm-muted',tr('Без звука'));indicator.title=tr('Уведомления чата отключены');copy.append(indicator);
+      }
       const meta=document.createElement('span'); meta.className='dm-entry-meta';
       if(last){
         const when=new Date(last.time);
@@ -436,7 +458,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     menu.addEventListener('keydown',e=>{if(e.key==='Escape' && menu.open){e.stopPropagation();menu.open=false;menu.querySelector('summary').focus();}});
     document.addEventListener('pointerdown',e=>{if(menu.open && !menu.contains(e.target))menu.open=false;});
   }
-  return {select,sync,focused(){backgroundChat=null;markRead();},changed({id,profile,incoming,background,cleared}){
+  return {select,sync,focused(){backgroundChat=null;markRead();},changed({id,profile,incoming,background,cleared,muted}){
     const data=direct.raw();
     const open=visible && selected===id;
     if(cleared&&profile===owner){
@@ -447,7 +469,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       }
     }
     if(incoming && profile===owner && open)backgroundChat=background?id:null;
-    if(incoming && direct.active() && profile===data.me.id && data.friends.some(f=>f.state==='friend' && f.id===id) &&
+    if(incoming && !muted && direct.active() && profile===data.me.id && data.friends.some(f=>f.state==='friend' && f.id===id&&!mutedUntil(f)) &&
        !data.blocked?.some(f=>f.id===id) && (background || !open || document.hidden || !document.hasFocus()))messageCue();
     if(visible && selected && (id===null || open))void load();
   }};

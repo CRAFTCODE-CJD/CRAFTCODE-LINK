@@ -53,6 +53,7 @@
 .dm-preview,.dm-head-copy small,#dmStorageSize {color:var(--muted);font-size:12px}
 .dm-entry-meta {display:grid;gap:5px;justify-items:end}
 .dm-stamp {color:var(--muted);font-size:11px}
+.dm-muted {color:var(--muted);font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dm-unread {min-width:18px;padding:1px 5px;background:var(--accent);color:var(--accent-ink);border-radius:12px;text-align:center;font-size:11px;font-weight:650}
 #dmListEmpty {padding:8px 12px;line-height:1.5}
 .dm-conversation {position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);overflow:hidden;min-height:0;min-width:0;background:var(--bg)}
@@ -103,6 +104,9 @@
 .dm-pop {position:absolute;z-index:6;right:0;top:calc(100% + 5px);width:max-content;max-width:230px;display:grid;gap:4px;padding:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 20px #0005}
 .dm-pop button {border:0;background:transparent;text-align:start;color:var(--text);padding:8px 10px;font:inherit;border-radius:5px;cursor:pointer}
 .dm-pop button:hover:enabled {background:var(--surface-hover)}
+.dm-mute-picker {display:grid;gap:6px;min-width:0;padding:6px 7px 8px;border-bottom:1px solid var(--border)}
+.dm-mute-picker select {width:100%;min-width:0;max-width:100%;font-size:12px}
+.dm-mute-picker small {color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 #dmStorageSize {padding:6px 10px 2px}
 .dm-scroll {flex:1;min-height:0;overflow:auto;scrollbar-width:thin;padding:20px var(--dm-gutter);display:flex;flex-direction:column}
 #dmLog {flex:0 0 auto;display:flex;flex-direction:column;gap:6px;margin-top:auto}

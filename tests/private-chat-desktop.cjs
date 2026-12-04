@@ -61,6 +61,10 @@ async function run(){
       Notification.prototype.show=function(){globalThis.testNotifications.push(this);};
       Notification.prototype.close=function(){this.emit('close');};
       Tray.prototype.displayBalloon=()=>{};
+      if(process.env.LINK_QA_NOTICE_PRIVACY==='1'){
+        const {DirectService}=ownRequire('./src/direct/service.cjs'),start=DirectService.prototype.start;
+        DirectService.prototype.start=function(){globalThis.qaNoticeService=this;return start.call(this);};
+      }
       shell.openExternal=async url=>{globalThis.testExternal=url;};
       globalThis.testWebRequests=[];
       const updateFixture=process.env.LINK_QA_MESSENGER_FLOW==='1'?require(${JSON.stringify(path.join(__dirname,'signed-update-fixture.cjs'))}):null;
@@ -92,7 +96,7 @@ async function run(){
         dialog.showMessageBox=async(_win,options)=>{globalThis.qaCameraPrompts.push(options);return {response:globalThis.qaCameraAllow?1:0};};
         app.on('browser-window-created',(_,win)=>{win.isVisible=()=>true;win.isMinimized=()=>false;});
       }
-      if(process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'||process.env.LINK_QA_MEDIA_ROUTE==='1'||process.env.LINK_QA_TURN==='1'||process.env.LINK_QA_LINK_MEDIA==='1'){
+      if(process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'||process.env.LINK_QA_MEDIA_ROUTE==='1'||process.env.LINK_QA_TURN==='1'||process.env.LINK_QA_LINK_MEDIA==='1'||process.env.LINK_QA_NOTICE_PRIVACY==='1'){
         const {desktopCapturer,nativeImage}=require('electron');
         desktopCapturer.getSources=async()=>[{id:'screen:0:0',name:'Test screen',display_id:'0',thumbnail:nativeImage.createEmpty()}];
       }
@@ -214,6 +218,9 @@ async function run(){
     }
     if(process.env.LINK_QA_HELP==='1'){
       await require('./help-desktop.cjs')({a,b});assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_NOTICE_PRIVACY==='1'){
+      await require('./notice-privacy-desktop.cjs')({a,b});assert.deepEqual(errors,[]);return;
     }
     if(process.env.LINK_QA_LIVE_CAMERA==='1'){
       await require('./live-camera-desktop.cjs').run({a,b,open,create});assert.deepEqual(errors,[]);return;

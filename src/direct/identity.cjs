@@ -88,6 +88,7 @@ class ProfileStore {
     const contactAvatars=Object.fromEntries(profile.friends.filter(f=>f.state==='friend' && validAvatar(p.contactAvatars?.[f.id])).map(f=>[f.id,p.contactAvatars[f.id]]));
     const contactStyles=Object.fromEntries(profile.friends.filter(f=>f.state==='friend' && validStyleRecord(p.contactStyles?.[f.id])).map(f=>[f.id,p.contactStyles[f.id]]));
     const contactMix=require('./contact-mix.cjs').readMix(profile.friends,p.contactMix);
+    const chatMutes=require('./chat-mutes.cjs').readChatMutes(profile.friends,p.chatMutes);
     const contactSeen=Object.fromEntries(profile.friends.flatMap(f=>{
       const time=p.contactSeen?.[f.id];
       return f.state==='friend'&&Number.isSafeInteger(time)&&time>0&&time<=Date.now()?[[f.id,time]]:[];
@@ -95,7 +96,7 @@ class ProfileStore {
     const contactChecks=require('./identity-verification.cjs').savedChecks({...profile,contactChecks:p.contactChecks});
     const gameLaunch=require('../game/launcher.cjs').launchSelection(p.gameLaunch);
     const discoverySeeds=p.dht===true&&require('./discovery-seeds.cjs').readSeeds(p.discoverySeeds);
-    return {...profile,contactChecks,contactSeen,contactAvatars,contactStyles,contactMix,...(gameLaunch?{gameLaunch}:{}),...(discoverySeeds?{discoverySeeds}:{}),privacy:require('./privacy.cjs').privacyOf(p.privacy),device:p.device,dht:p.dht===true,lan:typeof p.lan==='string'?p.lan:''};
+    return {...profile,contactChecks,contactSeen,contactAvatars,contactStyles,contactMix,chatMutes,...(gameLaunch?{gameLaunch}:{}),...(discoverySeeds?{discoverySeeds}:{}),privacy:require('./privacy.cjs').privacyOf(p.privacy),device:p.device,dht:p.dht===true,lan:typeof p.lan==='string'?p.lan:''};
   }
   erase(){this.chatHistory.erase();require('../groups/store.cjs').eraseGroups(path.dirname(this.file));fs.rmSync(this.file,{force:true});fs.rmSync(this.file+'.tmp',{force:true});}
   write(p){

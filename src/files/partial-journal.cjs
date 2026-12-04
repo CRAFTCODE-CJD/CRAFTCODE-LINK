@@ -3,9 +3,17 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
 const {tr}=require('../native-language.cjs');
-const {unlinkOwned}=require('./saved-download.cjs');
+const {fileIdentity,ownedFile,unlinkOwned}=require('./saved-download.cjs');
 const tokenName=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/;
 const fingerprint=value=>createHash('sha256').update(value).digest('hex');
+const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+function validRecord(data){
+  const {safe}=require('./storage.cjs');
+  return !!data&&typeof data==='object'&&!Array.isArray(data)&&Object.keys(data).every(key=>['root','room','identity','resumable'].includes(key))&&
+    hex(data.root)&&typeof data.room==='string'&&data.room===safe(data.room)&&
+    (data.identity===undefined||typeof data.identity==='string'&&/^\d+\/\d+\/\d+$/.test(data.identity))&&
+    (data.resumable===undefined||data.resumable===true&&typeof data.identity==='string');
+}
 
 async function checkedDirectory(parent,name){
   const dir=path.join(parent,name),stat=await fs.lstat(dir);
@@ -18,48 +26,103 @@ async function checkedDirectory(parent,name){
 // Never walk the Downloads tree. Each record refers to one generated partial name.
 class PartialJournal{
   constructor(profile){this.profile=profile;this.dir=path.join(profile,'pending-downloads-v1');}
-  async track(id,downloads,room,identity){
+  async track(id,downloads,room,identity,resumable=false){
     const filename=id+'.json';if(!tokenName.test(filename))throw Error('Invalid transfer token');
     await fs.mkdir(this.dir,{recursive:true,mode:0o700});
     await checkedDirectory(this.profile,'pending-downloads-v1');
-    const data={root:fingerprint(await fs.realpath(downloads)),room,identity};
+    const data={root:fingerprint(await fs.realpath(downloads)),room,identity,...(resumable===true?{resumable:true}:{})};
+    if(!validRecord(data))throw Error('Invalid transfer record');
     const f=await fs.open(path.join(this.dir,filename),'wx',0o600);
-    try{await f.writeFile(JSON.stringify(data));await f.sync();}finally{await f.close();}
+    try{await f.writeFile(JSON.stringify(data));await f.sync();return fileIdentity(await f.stat({bigint:true}));}finally{await f.close();}
   }
-  async forget(id){
+  async forget(id,identity){
     if(!tokenName.test(id+'.json'))return;
-    await fs.rm(path.join(this.dir,id+'.json'),{force:true});
+    try{
+      const dir=await checkedDirectory(this.profile,'pending-downloads-v1'),record=path.join(dir,id+'.json');
+      const st=await fs.lstat(record,{bigint:true});
+      if(st.isFile()&&!st.isSymbolicLink()&&st.nlink===1n)unlinkOwned(record,await fs.realpath(dir),identity||fileIdentity(st));
+    }catch(e){if(e.code!=='ENOENT')throw e;}
   }
-  async recover(downloads){
+  async read(id){
+    if(!tokenName.test(id+'.json'))return;
+    const dir=await checkedDirectory(this.profile,'pending-downloads-v1'),record=path.join(dir,id+'.json');
+    const stat=await fs.lstat(record,{bigint:true});if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024n||stat.nlink!==1n)return;
+    const identity=fileIdentity(stat),physicalDir=await fs.realpath(dir),file=await fs.open(record,'r');
+    try{
+      const opened=await file.stat({bigint:true});
+      if(fileIdentity(opened)!==identity||opened.nlink!==1n||opened.size!==stat.size||opened.mtimeNs!==stat.mtimeNs)return;
+      const bytes=Buffer.alloc(Number(stat.size));let pos=0;
+      while(pos<bytes.length){const {bytesRead}=await file.read(bytes,pos,bytes.length-pos,pos);if(!bytesRead)return;pos+=bytesRead;}
+      const checked=ownedFile(record,physicalDir,identity);
+      if(checked?.nlink!==1n||checked.size!==stat.size||checked.mtimeNs!==stat.mtimeNs)return;
+      const data=JSON.parse(bytes.toString('utf8'));
+      if(!validRecord(data))return;
+      Object.defineProperty(data,'journalIdentity',{value:identity});return data;
+    }finally{await file.close();}
+  }
+  matchesRecord(data,claim){
+    return validRecord(data)&&data.resumable===true&&data.root===claim.root&&data.room===claim.room&&data.identity===claim.identity;
+  }
+  async matches(id,downloads,claim){
+    try{
+      const data=await this.read(id);
+      return fingerprint(await fs.realpath(downloads))===claim.root&&this.matchesRecord(data,claim)?data:null;
+    }
+    catch{return false;}
+  }
+  async part(downloads,id,room){
+    const base=await checkedDirectory(downloads,'CRAFTCODE LINK'),dir=await checkedDirectory(base,room);
+    return {dir:path.join(await fs.realpath(downloads),'CRAFTCODE LINK',room),filename:path.join(dir,'.link-'+id+'.part')};
+  }
+  async cleanup(downloads,id,data,root){
+    try{
+      const {dir,filename}=await this.part(downloads,id,data.room);
+      unlinkOwned(filename,dir,data.identity);
+    }catch(e){if(e.code!=='ENOENT')throw e;}
+    // A disk that vanished does not prove that the linked partial is absent.
+    if(fingerprint(await fs.realpath(downloads))!==root)throw Error('Download root changed');
+    await this.forget(id,data.journalIdentity);
+  }
+  // Cancellation/withdrawal may occur while the original disk is offline.
+  // The generic journal is retained for cleanup when that approved root returns.
+  async discardClaim(claim,roots){
+    try{
+      const data=await this.read(claim.token);
+      if(!this.matchesRecord(data,claim))return false;
+      for(const downloads of roots){
+        try{
+          if(fingerprint(await fs.realpath(downloads))!==data.root)continue;
+          await this.cleanup(downloads,claim.token,data,data.root);return true;
+        }catch{/* Retry cleanup when this volume is available. */}
+      }
+    }catch{/* Missing/unreadable journal never authorizes a path. */}
+    return false;
+  }
+  async recover(downloads,claims=new Map()){
     let dir;
     try{dir=await checkedDirectory(this.profile,'pending-downloads-v1');}
     catch(e){if(e.code==='ENOENT')return;throw e;}
     const root=fingerprint(await fs.realpath(downloads));
-    const {safe}=require('./storage.cjs');
     for(const filename of await fs.readdir(dir)){
       if(!tokenName.test(filename))continue;
-      const record=path.join(dir,filename);
       try{
-        const stat=await fs.lstat(record);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024)continue;
-        let data;try{data=JSON.parse(await fs.readFile(record,'utf8'));}
-        catch(e){if(e instanceof SyntaxError)await fs.unlink(record);continue;}
-        if(data?.root!==root||typeof data.room!=='string'||data.room!==safe(data.room))continue;
-        const id=filename.slice(0,-5);
-        try{
-          const base=await checkedDirectory(downloads,'CRAFTCODE LINK');
-          const room=await checkedDirectory(base,data.room),part=path.join(room,'.link-'+id+'.part');
-          // Old records contain no file identity. The name alone cannot
-          // distinguish a remaining partial from a user's replacement.
-          unlinkOwned(part,path.join(await fs.realpath(downloads),'CRAFTCODE LINK',data.room),data.identity);
-        }catch(e){if(e.code!=='ENOENT')continue;}
-        // A disk can disappear after the first root check. Retain the receipt
-        // until its approved root is available again, even when a lookup of
-        // the partial file just returned ENOENT.
-        if(fingerprint(await fs.realpath(downloads))!==root)continue;
-        await this.forget(id);
+        const id=filename.slice(0,-5),data=await this.read(id),claim=claims.get(id);
+        if(data?.root!==root)continue;
+        // A flag in this plaintext deletion journal is not consent. Only a
+        // matching authenticated checkpoint from the current chat database can
+        // retain its owned file, and the prefix is verified again on reopen.
+        if(claim&&this.matchesRecord(data,claim)&&Number.isSafeInteger(claim.offset)&&Number.isSafeInteger(claim.size)&&claim.offset>=0&&claim.offset<=claim.size){
+          try{
+            const {dir,filename:part}=await this.part(downloads,id,data.room),stat=ownedFile(part,dir,data.identity);
+            if(stat?.nlink===1n&&stat.size>=BigInt(claim.offset)&&stat.size<=BigInt(claim.size))continue;
+          }catch(e){if(e.code!=='ENOENT')continue;}
+        }
+        // Old records contain no file identity. The name alone cannot
+        // distinguish a remaining partial from a user's replacement.
+        await this.cleanup(downloads,id,data,root);
       }catch{ /* Keep the record for a later launch if the volume is temporarily unavailable. */ }
     }
     try{await fs.rmdir(dir);}catch(e){if(!['ENOTEMPTY','EEXIST','ENOENT'].includes(e.code))throw e;}
   }
 }
-module.exports={PartialJournal};
+module.exports={PartialJournal,fingerprint};

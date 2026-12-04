@@ -23,7 +23,7 @@ const actions={offer:[],clip:['kind','bytes'],download:['messageId'],cancel:['me
 class PersonalAttachments {
   constructor(chats,io){
     this.chats=chats;this.io=io;this.camera=new CameraConsent();
-    this.transfers=new Set();this.closing=new Set();this.starts=new WeakMap();this.pullAt=new WeakMap();this.sendAt=new WeakMap();this.recent=new Map();
+    this.transfers=new Set();this.closing=new Set();this.starts=new WeakMap();this.pullAt=new WeakMap();this.sendAt=new WeakMap();this.recent=new Map();this.resumeAfter=new Map();
   }
   get available(){return !!this.io && this.chats.usable();}
   ready(link){return this.available && link?.filesCapable && this.chats.eligible(link);}
@@ -40,27 +40,51 @@ class PersonalAttachments {
       store:new ShelfStorage(this.io.downloads(),this.io.journal?.())};
     this.transfers.add(t);return t;
   }
-  end(t,notify=false){
+  trackClosing(job){this.closing.add(job);const done=()=>this.closing.delete(job);job.then(done,done);return job;}
+  discardClaim(claim){
+    const journal=this.io?.journal?.();this.resumeAfter.delete(claim.token);
+    return journal?.discardClaim?.(claim,this.io.downloadRoots?.()??[this.io.downloads()]);
+  }
+  end(t,notify=false,retain=false){
     if(!this.transfers.delete(t))return t.closing;
+    const keep=retain&&t.resume;
+    if(t.resume&&!keep&&this.chats.owner===t.owner){
+      try{this.chats.storage.forgetResume(t.resume.seq,t.resume.token);}catch{this.chats.storageIssue();}
+    }
     if(['download','send'].includes(t.mode)){
       const saved=this.recent.get(t.person+'/'+t.id);
-      if(saved&&saved.epoch===t.epoch&&t.owner===this.chats.owner){saved.terminal=t.terminal||'cancelled';saved.pos=t.pos;}
+      if(saved&&saved.epoch===t.epoch&&t.owner===this.chats.owner){saved.terminal=keep?'reconnecting':t.terminal||'cancelled';saved.pos=keep?t.resume.offset:t.pos;}
     }
     clearTimeout(t.timer);clearTimeout(t.next);t.abort.abort();
     t.pending?.clear();t.blocks?.clear();
-    t.closing=Promise.allSettled([t.store.close(),t.opening]);this.closing.add(t.closing);
-    t.closing.finally(()=>this.closing.delete(t.closing));
+    t.closing=this.trackClosing(Promise.allSettled([t.store.close(keep?t.file:undefined),t.opening]).then(async()=>{
+      if(t.resume&&!keep)await this.discardClaim(t.resume);
+    }));
     if(notify && this.chats.usable())this.chats.changed(t.person);
     return t.closing;
   }
-  clear(person){
+  clear(person,preserve=false){
     if(person===undefined || person===this.cameraPerson){this.camera.reset();this.cameraPerson=null;}
-    for(const t of this.transfers)if(person===undefined || person===t.person)this.end(t);
+    const claims=preserve?[]:this.chats.storage?.resumeRecords?.(person)||[];
+    for(const claim of claims)this.chats.storage.forgetResume(claim.seq,claim.token);
+    for(const t of this.transfers)if(person===undefined || person===t.person)this.end(t,false,preserve&&t.mode==='download');
+    // Collect paused receipts before a chat clear/close deletes their rows.
+    // Wait for any old writer's handle to close before deleting its part.
+    const closing=[...this.closing];
+    if(claims.length)this.trackClosing(Promise.allSettled(closing).then(()=>Promise.allSettled(claims.map(claim=>this.discardClaim(claim)))));
     for(const [key,item] of this.recent)if(person===undefined||item.person===person)this.recent.delete(key);
+    if(person===undefined)this.resumeAfter.clear();
     return Promise.allSettled([...this.closing]);
   }
+  interrupt(t){
+    const f=this.chats.friend(t.person),service=this.chats.service;
+    const keep=!!(t.resume&&this.chats.owner===t.owner&&f&&this.chats.epoch(f)===t.epoch&&!service.strict&&!service.paused&&!service.hidden);
+    if(keep)this.resumeAfter.set(t.resume.token,Date.now()+5000);
+    else t.terminal='failed';
+    return this.end(t,true,keep);
+  }
   disconnected(link){
-    for(const t of this.transfers)if(t.link===link){t.terminal='failed';this.end(t,t.mode==='download');}
+    for(const t of this.transfers)if(t.link===link){if(t.mode==='download')this.interrupt(t);else{t.terminal='failed';this.end(t);}}
     if(link.card?.id && this.chats.usable())this.chats.changed(link.card.id);
   }
   row(person,id){
@@ -74,11 +98,13 @@ class PersonalAttachments {
     const peers=this.peers(row.person);
     const needsUpgrade=row.direction==='out' && row.status==='pending' && row.attachment.size>LEGACY_FILE_LIMIT &&
       peers.length>0 && !peers.some(link=>link.largeFiles);
-    const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(row.direction==='in'?'receiving':'sending'):
+    const claim=row.direction==='in'&&!transfer&&!['saved','withdrawn'].includes(kind)?this.chats.storage.resumeFor(row):null;
+    const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(row.direction==='in'?'receiving':'sending'):claim?'reconnecting':
       row.direction==='in' && !peers.some(l=>l.card.device===row.origin)?'offline':
       kind==='failed'||kind==='disk-full'?kind:'offered';
     return {...row.attachment,state,played:row.played===true,...(kind==='path'&&row.attachment.size>LEGACY_FILE_LIMIT?{originalRequired:true}:{}),
-      ...(transfer?{pos:transfer.pos,bytesPerSecond:Math.round(transfer.pos*1000/Math.max(1,performance.now()-transfer.started))}:{})};
+      ...(transfer?{pos:transfer.pos,bytesPerSecond:Math.round((transfer.pos-(transfer.startPos||0))*1000/Math.max(1,performance.now()-transfer.started))}:
+        claim?{pos:claim.offset,bytesPerSecond:0,resumeAvailable:peers.some(l=>l.card.device===row.origin&&l.fileResume===true)}:{})};
   }
   remember(row){
     const f=this.chats.friend(row?.person);
@@ -91,6 +117,7 @@ class PersonalAttachments {
   transferSnapshot(){
     if(!this.available||this.chats.service.paused||this.chats.service.strict)return [];
     const rows=[];
+    this.restoreWaiting();
     // Include active transfers even if a large history page evicted their reference.
     for(const t of this.transfers)if(['download','send'].includes(t.mode)&&this.fresh(t)){
       try{this.remember(this.row(t.person,t.id));}catch{}
@@ -104,16 +131,37 @@ class PersonalAttachments {
         const active=a.state==='receiving'||a.state==='sending',saved=a.state==='saved';
         const transfer=active&&this.find(own?'send':'download',ref.person,ref.id);
         const connected=this.peers(ref.person).some(l=>l.card.device===row.origin);
-        const status=active||saved||a.state==='update-required'||a.state==='disk-full'?a.state:ref.terminal||(!own||row.status!=='pending'?a.state:'queued');
-        const actions=saved?['reveal']:a.state==='receiving'?['cancel']:!own&&connected?['download']:[];
+        const status=active||saved||a.state==='reconnecting'||a.state==='update-required'||a.state==='disk-full'?a.state:ref.terminal||(!own||row.status!=='pending'?a.state:'queued');
+        const actions=saved?['reveal']:a.state==='receiving'?['cancel']:a.state==='reconnecting'?['cancel',...(a.resumeAvailable?['download']:[])]:!own&&connected?['download']:[];
         rows.push({scope:'dm',contact:ref.person,id:ref.id,location:f.alias||f.name,name:a.name,size:a.size,
-          direction:own?'out':'in',status,done:saved||status==='sent'?a.size:active?a.pos:ref.pos||0,
+          direction:own?'out':'in',status,done:saved||status==='sent'?a.size:active||status==='reconnecting'?a.pos:ref.pos||0,
           rate:active&&Number.isFinite(transfer?.progressAt)&&performance.now()-transfer.progressAt<4000?a.bytesPerSecond:0,actions,time:row.time});
       }catch{this.recent.delete(key);}
     }
     return rows;
   }
   find(mode,person,id,link){return [...this.transfers].find(t=>t.mode===mode && t.person===person && t.id===id && (!link || t.link===link));}
+  restoreWaiting(){
+    if(!this.available)return;
+    for(const claim of this.chats.storage.resumeClaims(this.chats.service.profile).values()){
+      try{this.remember(this.row(claim.person,claim.id));}catch{/* A stale dialogue is not permission. */}
+    }
+  }
+  async resumeWaiting(){
+    const service=this.chats.service,owner=this.chats.owner;
+    if(!this.available||service.strict||service.paused||service.hidden||this.resuming||this.closing.size)return;
+    this.resuming=true;
+    try{
+      for(const claim of this.chats.storage.resumeClaims(service.profile).values()){
+        if(this.chats.owner!==owner||service.strict||service.paused||service.hidden)break;
+        if(this.find('download',claim.person,claim.id)||Date.now()<(this.resumeAfter.get(claim.token)||0))continue;
+        if([...this.transfers].filter(t=>t.mode==='download').length>=4)break;
+        if(!this.peers(claim.person).some(l=>l.card.device===claim.origin&&l.fileResume===true))continue;
+        try{await this.download(claim.person,this.row(claim.person,claim.id));}
+        catch{/* Failed validation ends the checkpoint; a transient loss can retry later. */}
+      }
+    }finally{this.resuming=false;}
+  }
   async offer(person,kind,bytes,selection,caption=''){
     if(!this.available||this.chats.service.paused||this.chats.service.strict)throw offline();
     const t=this.task(person,'select'),storage=this.chats.storage,startedOffline=!this.peers(person).length;let staged;
@@ -207,14 +255,19 @@ class PersonalAttachments {
     }}catch{this.chats.storageIssue();}
     return this.end(t,true);
   }
-  deadline(t){clearTimeout(t.timer);t.timer=setTimeout(()=>{if(t.mode==='download')this.failDownload(t);else{t.terminal='failed';this.end(t);}},90000);t.timer.unref();}
+  deadline(t){clearTimeout(t.timer);t.timer=setTimeout(()=>{
+    if(t.mode==='download'){
+      if(t.resume){this.packet(t,'stop');this.interrupt(t);}else this.failDownload(t);
+    }else{t.terminal='failed';this.end(t);}
+  },90000);t.timer.unref();}
   // An explicit grant covers no more than eight chunks, or 1.5 MiB. Keep
   // another grant out of flight until the previous one is written to disk.
   requestWindow(t){
     if(!this.fresh(t)||t.pending.size||t.blocks.size)return false;
     const count=Math.min(FILE_WINDOW,Math.max(1,Math.ceil((t.size-t.pos)/FILE_CHUNK)));
     for(let n=0;n<count;n++)t.pending.add(t.pos+n*FILE_CHUNK);
-    if(!this.packet(t,'get-window',{pos:t.pos,count}))return false;
+    if(!this.packet(t,t.resumeFirst?'resume-window':'get-window',{pos:t.pos,count}))return false;
+    t.resumeFirst=false;
     this.deadline(t);return true;
   }
   async sendChunk(t,pos,data){
@@ -253,28 +306,54 @@ class PersonalAttachments {
     });
   }
   async download(person,row){
+    const owner=this.chats.owner;
+    let claim=this.chats.storage.resumeFor(row);
+    if(claim&&this.closing.size){
+      await Promise.allSettled([...this.closing]);if(this.chats.owner!==owner)throw absent();
+      row=this.row(person,row.id);claim=this.chats.storage.resumeFor(row);
+      if(!claim)throw absent(); // A pending resume was canceled while waiting.
+    }
     if(row.direction!=='in'||['withdrawn','saved'].includes(this.chats.storage.attachmentKind(row.seq))||this.find('download',person,row.id))throw absent();
-    const link=this.peers(person).find(l=>l.card.device===row.origin);
+    const link=this.peers(person).find(l=>l.card.device===row.origin&&(!claim||l.fileResume===true));
     if(!link)throw offline();
     const t=this.task(person,'download',row.id,link);t.token=randomUUID();t.chunk=link.fileChunks===true;t.size=row.attachment.size;
     t.window=t.chunk&&link.fileWindows===true;
     if(t.window){t.pending=new Set();t.blocks=new Map();}
     this.remember(row);
     try{
-      t.opening=t.store.begin(row.attachment,'DM-'+person.slice(0,12));t.file=await t.opening;
-      if(!(t.window?this.requestWindow(t):this.packet(t,t.chunk?'get-chunk':'get',{pos:0})))throw offline();
+      const room='DM-'+person.slice(0,12);
+      if(claim){
+        t.resume=claim;t.opening=t.store.reopen(row.attachment,room,claim);
+        const opened=await t.opening;t.file=opened.id;t.prefixHash=opened.hash;
+        t.pos=t.startPos=claim.offset;t.resumeFirst=claim.offset>0;
+      }else{
+        const retain=t.window&&link.fileResume===true&&typeof t.store.journal?.matches==='function'&&this.chats.storage.resumeCapacity();
+        t.opening=t.store.begin(row.attachment,room,retain);t.file=await t.opening;
+        if(retain&&this.fresh(t)){
+          const record={v:1,...t.store.resumeInfo(t.file),person,id:row.id,origin:row.origin,size:row.attachment.size,sha:row.attachment.sha,
+            prefixSha:createHash('sha256').digest('hex')};
+          this.chats.storage.saveResume(row,record);t.resume={...record,seq:row.seq};t.prefixHash=createHash('sha256');
+        }
+      }
+      t.started=performance.now();
+      if(!(t.window?this.requestWindow(t):this.packet(t,t.chunk?'get-chunk':'get',{pos:0}))){
+        if(t.resume&&!this.fresh(t)){await this.interrupt(t);return false;}
+        throw offline();
+      }
       this.deadline(t);this.chats.changed(person);return true;
-    }catch(e){const active=this.transfers.has(t);t.terminal='failed';await this.end(t,true);if(active)throw e;return false;}
+    }catch(e){const active=this.transfers.has(t);t.terminal='failed';
+      try{if(active&&claim&&this.fresh(t))this.chats.storage.setAttachment(row.seq,'failed');}catch{this.chats.storageIssue();}
+      await this.end(t,true);if(active)throw e;return false;}
   }
   async serve(link,m){
     const person=link.card.id;
-    const window=m.op==='get-window',chunk=window||m.op==='get-chunk';
+    const resume=m.op==='resume-window',window=resume||m.op==='get-window',chunk=window||m.op==='get-chunk';
     let t=this.find('send',person,m.id,link);
     // A duplicate or premature grant cannot unlock the active reader's
     // busy guard, change the negotiated framing, or advance its position.
-    if(t&&(t.token!==m.token||t.busy||t.pos!==m.pos||t.chunk!==chunk||t.window!==window))return;
+    if(t&&(resume||t.token!==m.token||t.busy||t.pos!==m.pos||t.chunk!==chunk||t.window!==window))return;
     if(!t){
-      if(m.pos!==0)return;
+      if(resume?m.pos===0:m.pos!==0)return;
       let rate=this.starts.get(link);
       if(!rate){rate=new TokenBucket(2,8);this.starts.set(link,rate);}
       if(!rate.take()){link.send({kind:'friend-file',to:person,id:m.id,token:m.token,op:'gone'});return;}
@@ -292,6 +371,7 @@ class PersonalAttachments {
         m.pos>=row.attachment.size||count>Math.ceil((row.attachment.size-m.pos)/FILE_CHUNK)))return;
       if(!t){
         t=this.task(person,'send',m.id,link);t.token=m.token;t.chunk=chunk;t.window=window;t.busy=true;this.deadline(t);
+        t.pos=t.startPos=m.pos;
         this.remember(row);
         t.file=await this.mount(t,row);
       }else t.busy=true;
@@ -316,6 +396,7 @@ class PersonalAttachments {
     let bytes;
     try{bytes=this.decodeBlock(t,m,FILE_CHUNK);}catch(error){await this.failDownload(t,error);return;}
     t.pending.delete(m.pos);t.blocks.set(m.pos,bytes);
+    t.receiving=true;
     // Once all granted data are here, local disk writing/verification owns
     // the phase, not the network idle timeout.
     if(t.pending.size)this.deadline(t);else clearTimeout(t.timer);
@@ -326,17 +407,25 @@ class PersonalAttachments {
         const pos=t.pos,part=t.blocks.get(pos);
         const result=await this.putBlock(t,pos,part);
         if(!this.fresh(t))return;
+        if(t.resume)t.prefixHash.update(part);
         t.blocks.delete(pos);this.progress(t,result.pos);
         if(result.done){t.terminal='saved';await this.end(t,true);return;}
       }
-      if(this.fresh(t)&&!t.pending.size&&!t.blocks.size&&!this.requestWindow(t))throw offline();
+      if(this.fresh(t)&&!t.pending.size&&!t.blocks.size){
+        if(t.resume){
+          const point=await t.store.checkpoint(t.file);if(!this.fresh(t))return;
+          const {seq,epochTag,...old}=t.resume,record={...old,...point,prefixSha:t.prefixHash.copy().digest('hex')};
+          this.chats.storage.saveResume(this.row(t.person,t.id),record);t.resume={...record,seq};
+        }
+        if(!this.requestWindow(t)){if(t.resume){await this.interrupt(t);return;}throw offline();}
+      }
     }catch(error){await this.failDownload(t,error);}finally{t.busy=false;}
   }
   async receive(link,m){
     if(!this.ready(link)||m.to!==this.chats.owner.id||!v4(m.id)||!v4(m.token))return;
     const base=['kind','to','id','token','op'];
     if((m.op==='get'||m.op==='get-chunk'&&link.fileChunks) && exactKeys(m,[...base,'pos']) && Number.isSafeInteger(m.pos) && m.pos>=0 && m.pos<=MAX_FILE && m.pos%(m.op==='get'?BLOCK:FILE_CHUNK)===0)return this.serve(link,m);
-    if(m.op==='get-window'&&link.fileWindows&&link.fileChunks&&exactKeys(m,[...base,'pos','count'])&&
+    if((m.op==='get-window'||m.op==='resume-window'&&link.fileResume)&&link.fileWindows&&link.fileChunks&&exactKeys(m,[...base,'pos','count'])&&
       Number.isSafeInteger(m.pos)&&m.pos>=0&&m.pos<=MAX_FILE&&m.pos%FILE_CHUNK===0&&
       Number.isInteger(m.count)&&m.count>=1&&m.count<=FILE_WINDOW)return this.serve(link,m);
     const person=link.card.id;
@@ -346,14 +435,17 @@ class PersonalAttachments {
     if(m.op==='revoked' && exactKeys(m,base)){
       const row=this.row(person,m.id);
       if(row.direction==='in' && row.origin===link.card.device && !['saved','withdrawn'].includes(this.chats.storage.attachmentKind(row.seq))){
+        const claim=this.chats.storage.resumeFor(row);
         this.chats.storage.setAttachment(row.seq,'withdrawn');
-        const t=this.find('download',person,m.id);if(t)this.end(t);
+        const t=this.find('download',person,m.id);if(t)await this.end(t);else if(claim){
+          const closing=[...this.closing];await this.trackClosing(Promise.allSettled(closing).then(()=>this.discardClaim(claim)));
+        }
         this.chats.changed(person);
       }return;
     }
     const t=this.find('download',person,m.id);
     if(!t||t.link!==link||t.token!==m.token)return;
-    if(m.op==='checking'&&link.largeFiles&&t.size>LEGACY_FILE_LIMIT&&!t.pos&&!t.busy&&exactKeys(m,[...base,'pos'])&&
+    if(m.op==='checking'&&link.largeFiles&&t.size>LEGACY_FILE_LIMIT&&(t.window?!t.receiving:!t.pos)&&!t.busy&&exactKeys(m,[...base,'pos'])&&
       Number.isSafeInteger(m.pos)&&m.pos>=(t.checked||0)+512*1024&&m.pos<=t.size){
       t.checked=m.pos;this.deadline(t);return;
     }
@@ -412,7 +504,17 @@ class PersonalAttachments {
     }
     if(action==='cancel'){
       const t=this.find('download',person,messageId);
-      if(t){this.packet(t,'stop');await this.end(t,true);}return true;
+      const claim=this.chats.storage.resumeFor(row);
+      // Invalidate consent durably before acknowledging cancellation, even
+      // when no sender is connected or a previous writer is closing.
+      if(claim)this.chats.storage.forgetResume(claim.seq,claim.token);
+      if(t){this.packet(t,'stop');await this.end(t,true);}
+      else if(claim){
+        const closing=[...this.closing];
+        await this.trackClosing(Promise.allSettled(closing).then(()=>this.discardClaim(claim)));
+        const recent=this.recent.get(person+'/'+messageId);if(recent){recent.terminal='cancelled';recent.pos=0;}
+        this.chats.changed(person);
+      }return true;
     }
     const local=this.chats.storage.attachmentData(row.seq);
     if(!local || local.kind==='withdrawn')throw absent();

@@ -135,6 +135,42 @@ test('untrusted notification names stay on one line and cannot reorder the appli
  controller.ring('call',{id:'caller',name:'Аня\u2028Первая строка\u0085\u2029\u061cВторая\u200f'});
  assert.equal(tray.balloons[0].content,'Аня Первая строка Вторая · Откройте CRAFTCODE LINK, чтобы ответить.');
 });
+test('notification redaction replaces names and closes already displayed notices without stealing focus',()=>{
+ const entries=[];
+ const {controller,window,actions}=shell(options=>{
+   const native=Object.assign(new EventEmitter(),{options,show(){},close(){this.closed=true;this.emit('close');}});
+   entries.push(native);return native;
+ });
+ controller.ring('call',{id:'demo-call',name:'Demo contact'});
+ assert.match(entries[0].options.body,/Demo contact/);
+ controller.setNoticePolicy(true,false,{hideNames:true});assert.equal(entries[0].closed,true);
+ entries[0].emit('click');assert(!window.focused);
+ for(const [kind,id,profile] of [['call','later'],['game','demo-game'],['friend-direct','demo-request'],['message','a'.repeat(64),'b'.repeat(64)]]){
+   controller.ring(kind,{id,profile,name:'Demo contact'});
+   assert.doesNotMatch(entries.at(-1).options.body,/Demo contact/);
+ }
+ assert.equal(entries.length,5);assert(!window.focused);assert.deepEqual(actions,[]);
+ controller.setNoticePolicy(true,false,{hideNames:false});
+ controller.ring('call',{id:'new-call',name:'Demo contact'});assert.match(entries.at(-1).options.body,/Demo contact/);
+});
+test('quiet sharing closes pending balloons, suppresses new notices and does not replay or activate them on exit',()=>{
+ const {controller,window,tray,actions}=shell();let removed=0;tray.removeBalloon=()=>removed++;
+ controller.setNoticePolicy(true,false,{hideNames:true});
+ const id='a'.repeat(64),profile='b'.repeat(64);
+ controller.ring('message',{id,profile,name:'Demo contact'});
+ assert.doesNotMatch(tray.balloons[0].content,/Demo contact/);
+ controller.setNoticePolicy(true,false,{hideNames:true,streamer:true});
+ assert.equal(removed,1);assert.equal(window.flashing,false);
+ tray.emit('balloon-click');assert.deepEqual(actions,[]);assert(!window.focused);
+ assert(!controller.ring('call',{id:'demo-call',name:'Demo contact'}));
+ assert(!controller.ring('game',{id:'demo-game',name:'Demo contact'}));
+ assert(!controller.ring('message',{id,profile,name:'Demo contact'}));
+ assert.equal(controller.offerUpdate('2.0.0'),false);assert.equal(tray.balloons.length,1);
+ controller.setNoticePolicy(true,false,{hideNames:true,streamer:false});
+ assert.equal(tray.balloons.length,1);
+ controller.ring('message',{id,profile,name:'Demo contact'});
+ assert.equal(tray.balloons.length,2);assert(!window.focused);
+});
 test('native failure falls back quietly and a cancelled call cannot reopen the window',()=>{
  const native=Object.assign(new EventEmitter(),{show(){},close(){}});
  const {controller,tray,window}=shell(()=>native);

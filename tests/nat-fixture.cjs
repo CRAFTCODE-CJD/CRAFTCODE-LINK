@@ -88,7 +88,7 @@ async function localNat(){
 }
 // Only the test's mapped UDP addresses are signalled. Chromium still performs its own
 // congestion control, encode/decode, retransmission and playout on this route.
-function useTestNetwork({port, preferH264}) {
+function useTestNetwork({port, preferH264, forceCodec}) {
   const Native = RTCPeerConnection;
   const mappedLine = line => / typ srflx /.test(line) && !line.startsWith('candidate:cl');
   const local = (cfg) => ({ ...cfg, iceServers: [{ urls: 'stun:127.0.0.1:' + (window.qaStunPort || port) }] });
@@ -96,7 +96,20 @@ function useTestNetwork({port, preferH264}) {
     constructor(cfg) { super(local(cfg)); window.qaPC = this; }
     addTransceiver(track, init) {
       const transceiver = super.addTransceiver(track, init);
-      if (preferH264 && (track === 'video' || track?.kind === 'video')) {
+      if (forceCodec && (track === 'video' || track?.kind === 'video')) {
+        // Benchmark only. Use actual API capabilities, preserving the
+        // browser's repair codecs, but exclude competing media codecs so the
+        // trial cannot silently fall back to another video codec. Both pages
+        // install this fixture before creating their peer connections.
+        const rx=RTCRtpReceiver.getCapabilities('video').codecs,tx=RTCRtpSender.getCapabilities('video').codecs;
+        const exact=(a,b)=>a.mimeType.toLowerCase()===b.mimeType.toLowerCase()&&a.clockRate===b.clockRate&&
+          (a.sdpFmtpLine||'')===(b.sdpFmtpLine||'');
+        const wanted=codec=>codec.mimeType.toLowerCase()==='video/'+forceCodec.toLowerCase();
+        const repair=codec=>/^video\/(rtx|red|ulpfec|flexfec-03)$/i.test(codec.mimeType);
+        const prefs=rx.filter(codec=>repair(codec)||wanted(codec)&&tx.some(candidate=>exact(codec,candidate)));
+        if(!prefs.some(wanted))throw Error('No common video codec profile for isolated '+forceCodec+' trial');
+        transceiver.setCodecPreferences(prefs);
+      } else if (preferH264 && (track === 'video' || track?.kind === 'video')) {
         const codecs = RTCRtpReceiver.getCapabilities('video').codecs;
         const h264 = codec => codec.mimeType.toLowerCase() === 'video/h264';
         transceiver.setCodecPreferences([...codecs.filter(h264), ...codecs.filter(codec => !h264(codec))]);

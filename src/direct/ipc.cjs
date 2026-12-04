@@ -40,9 +40,10 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       gameEvent:emit,chatEvent:event=>{
         const friend=service?.contact(event.id);
         const incoming=event.incoming===true && friend?.state==='friend' && !service.blocked(event.id) && !service.dnd && !service.paused;
+        const muted=incoming&&!!service.chatMutedUntil(friend.id);
         const win=window();
-        emit(incoming?{...event,profile:service.me.id,background:!win?.isVisible()||!win.isFocused()||win.isMinimized()}:{type:event.type,id:event.id,...(event.cleared?{cleared:true,profile:service.me?.id}:{})});
-        if(incoming){
+        emit(incoming?{...event,muted,profile:service.me.id,background:!win?.isVisible()||!win.isFocused()||win.isMinimized()}:{type:event.type,id:event.id,...(event.cleared?{cleared:true,profile:service.me?.id}:{})});
+        if(incoming&&!muted){
           ring('message',{id:friend.id,profile:service.me.id,name:friend.name});
         }else if(!event.id || !friend || !service.chats.summary(friend).unread)clearChatNotice?.(event.id);
       },changed:()=>{
@@ -131,7 +132,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       const next=raw.active===false;
       if(switching||busy()||locked||s.pending||s.out)throw Error(tr('Сначала завершите звонок или текущую операцию.'));
       if(next!==paused){switching=true;try{
-        if(next){clearChatNotice?.();s.paused=true;await s.stop();s.near.clear();s.grants.clear();s.nextLookup.clear();s.lastDial.clear();}
+        if(next){clearChatNotice?.();s.paused=true;await s.stop(false);s.near.clear();s.grants.clear();s.nextLookup.clear();s.lastDial.clear();}
         else {s.paused=false;s.start();}
         paused=next;
       }finally{switching=false;}}
@@ -163,6 +164,13 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     if(!s.profile && op!=='import')throw Error(tr('Создайте профиль или перенесите его с другого ПК.'));
     if(raw.owner!==undefined && ['add','forget','block','answer','cancel-request','unblock','refresh'].includes(op) && raw.owner!==s.me?.id)
       throw Error(tr('Профиль изменился.'));
+    if(op==='chat-mute'){
+      const fields=['op','owner','device','id','mode'];
+      if(Object.keys(raw).length!==fields.length||fields.some(key=>!Object.hasOwn(raw,key)))throw Error(tr('Чат недоступен.'));
+      s.setChatMute(raw);
+      if(s.chatMutedUntil(raw.id))clearChatNotice?.(raw.id);
+      return true;
+    }
     if(typeof op==='string' && op.startsWith('chat-')){
       const win=window();return chatCommand(s,raw,op!=='chat-read'||!!(win?.isVisible()&&win.isFocused()&&!win.isMinimized()));
     }
@@ -235,7 +243,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
           message:tr('Удалить локальный профиль с этого компьютера?'),detail:tr('Будут удалены ключи, контакты, личная история и данные групп на этом ПК. Для сохранения своих групп сначала передайте сервер другому администратору. Скачанные в «Загрузки» файлы останутся у вас.')});
         if(result.response===1){
           if(busy()||s.pending||s.out)throw Error(tr('Во время подтверждения начался вызов. Завершите его и повторите удаление.'));
-          await s.stop();s.store.erase();service=null;emit({type:'direct-updated'});
+          await s.stop(false);s.store.erase();service=null;emit({type:'direct-updated'});
         }
         return get().snapshot();
       } finally { locked=false; }

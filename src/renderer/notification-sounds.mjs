@@ -5,7 +5,7 @@ export function notificationSounds({state,settings,routeCue}) {
   const volume=()=>Math.max(0,Math.min(1,settings.cueVolume/100));
   function allowed(kind,preview){
     const enabled=kind==='message'?settings.cueMessages:settings.cueEnabled;
-    return volume()>0 && !state.deafened && !state.sharing && (preview || (enabled && !settings.dnd));
+    return volume()>0 && !state.deafened && !state.sharing && !(settings.streamerPrivacy===true&&state.captureBusy) && (preview || (enabled && !settings.dnd));
   }
   function hush(kind){
     const item=active;

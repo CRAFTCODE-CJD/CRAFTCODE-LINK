@@ -2,9 +2,10 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {spawn}=require('node:child_process'),{once}=require('node:events');
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const {CameraConsent}=require('../src/files/camera-consent.cjs');
 const {PartialJournal}=require('../src/files/partial-journal.cjs');
+const {ShelfStorage}=require('../src/files/storage.cjs');
 const {GameRoom}=require('../src/game/room.cjs');
 
 test('late camera consent cannot arm a cancelled recording or revoke the next recording',async()=>{
@@ -82,6 +83,29 @@ test('journal recovery leaves a redirected room, unrelated partial and saved fil
   await journal.recover(root);
   assert.equal(await fs.readFile(path.join(outside,file),'utf8'),'keep');
   assert.deepEqual(await fs.readdir(journal.dir),[id+'.json']);
+});
+
+test('a resumable journal marker retains only an independently authorized checkpoint from a regular record',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-resume-journal-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+  const profile=path.join(root,'profile'),downloads=path.join(root,'downloads');await Promise.all([fs.mkdir(profile),fs.mkdir(downloads)]);
+  const journal=new PartialJournal(profile),store=new ShelfStorage(downloads,journal),chunk=8*24576,data=Buffer.alloc(chunk*2,0x71);
+  const id=await store.begin({name:'sample.bin',size:data.length,sha:createHash('sha256').update(data).digest('hex')},'DM-'+'a'.repeat(12),true);
+  await store.putBytes(id,0,data.subarray(0,chunk));
+  const claim={...await store.checkpoint(id),size:data.length,prefixSha:createHash('sha256').update(data.subarray(0,chunk)).digest('hex')};
+  const part=path.join(downloads,'CRAFTCODE LINK',claim.room,'.link-'+id+'.part'),record=path.join(journal.dir,id+'.json');
+  await store.close(id);
+  await journal.recover(downloads,new Map([[id,claim]]));assert.equal((await fs.stat(part)).size,chunk);
+  const duplicate=path.join(root,'journal-hardlink.json');await fs.link(record,duplicate);
+  // Neither retention nor deletion is authorized via a substituted/shared
+  // journal entry. The bystander name and partial must remain untouched.
+  await journal.recover(downloads);assert.equal((await fs.stat(part)).size,chunk);assert.equal((await fs.stat(duplicate)).nlink,2);
+  await fs.unlink(duplicate);
+  // Once the regular receipt is available, no authenticated claim means
+  // ordinary recovery removes the owned incomplete file, not its neighbours.
+  const bystander=path.join(path.dirname(part),'bystander.bin');await fs.writeFile(bystander,'keep');
+  await journal.recover(downloads);await assert.rejects(fs.stat(part),{code:'ENOENT'});await assert.rejects(fs.stat(record),{code:'ENOENT'});
+  assert.equal(await fs.readFile(bystander,'utf8'),'keep');
 });
 
 test('endurance verdict requires elapsed real milliseconds, both audio streams, resource release and a clean exit',()=>{

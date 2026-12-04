@@ -80,6 +80,38 @@ test('sustained congestion is scoped to one recipient and upgrade probes restore
   assert.equal(q.limits('motion').bitrate,Infinity);
 });
 
+test('confirmed severe video loss reacts immediately; bounded recovery probes release a stuck low rate and back off if the route is still weak',()=>{
+  const q=new LinkQuality(),path={pairId:'path',active:1,rttMs:5,available:900000,audioTracks:{voice:1,system:1}};
+  const clean={sourceFps:60,fpsLimit:20,fps:20,reason:'none',fractionLost:0};
+  for(let n=0;n<8;n++)q.sample({...path,video:[clean]});
+  assert.equal(q.limits('motion').height,0,'low estimate alone cannot cut quality');
+  const severe={...clean,fps:6,reason:'bandwidth',fractionLost:.19};
+  assert(q.sample({...path,video:[severe]}));assert.equal(q.level,0);
+  for(let i=0;i<3;i++)q.sample({...path,video:[clean]});assert.equal(q.level,0);
+  q.sample({...path,video:[clean]});assert.equal(q.level,1);
+  assert(q.sample({...path,video:[severe]}));assert.equal(q.level,0);assert.equal(q.probePenalty,1);
+  for(let i=0;i<6;i++)q.sample({...path,video:[clean]});assert.equal(q.level,0);
+  q.sample({...path,video:[clean]});assert.equal(q.level,1);
+  for(let i=0;i<3;i++)q.sample({...path,available:20e6,video:[{...clean,fps:60,fpsLimit:60}]});
+  assert.deepEqual(q.limits('motion'),{height:0,fps:60,bitrate:Infinity});
+});
+
+test('a stable extra 100ms after a path change is not perpetual congestion when the current rate hides headroom',()=>{
+  const q=new LinkQuality(),path={pairId:'same selected pair',active:1,rttMs:4,available:900000,audioTracks:{voice:1,system:1}};
+  const clean={sourceFps:60,fpsLimit:20,fps:20,reason:'none',fractionLost:0,pipeline:{seconds:2,sendQueueMs:0,captureFps:60,encodedFps:20}};
+  q.sample({...path,video:[clean]});
+  for(let n=0;n<6;n++)q.sample({...path,rttMs:114,video:[clean]});
+  assert.equal(q.level,4,'stable propagation delay alone must not reduce video');
+  assert.equal(q.baseRtt,114);
+  q.sample({...path,rttMs:114,video:[{...clean,reason:'bandwidth',fps:6,fractionLost:.20}]});
+  assert.equal(q.level,0);
+  for(let n=0;n<6;n++)q.sample({...path,rttMs:234,video:[clean]});
+  assert(q.level>0,'low BWE cannot permanently block recovery on a clean stable route');
+  const held=q.level;
+  for(let n=0;n<2;n++)q.sample({...path,rttMs:360,video:[{...clean,pipeline:{...clean.pipeline,sendQueueMs:35}}]});
+  assert(q.level<held,'measured sender queue plus RTT growth remains actionable');
+});
+
 test('screen audio feedback never adds a video ceiling or prevents recovery on the same transport evidence',()=>{
   const normal=new LinkQuality(),rough=new LinkQuality();
   const open={height:0,fps:60,bitrate:Infinity};
@@ -155,8 +187,10 @@ test('sustained CPU pressure reduces encoding work; a static screen does not qua
   for(let i=0;i<8;i++)q.sample({active:1,available:0,rttMs:10,video:[{sourceFps:1,fps:1,reason:'cpu'}]});
   assert.equal(q.limits('detail').fps,60);
   for(let i=0;i<3;i++)q.sample({active:1,available:0,rttMs:10,video:[{sourceFps:60,fps:12,reason:'cpu'}]});
-  assert.equal(q.limits('motion').fps,30);assert.equal(q.limits('motion').bitrate,Infinity);
-  assert.equal(q.limits('motion').height,720);
+  assert.equal(q.limits('motion').fps,60);assert.equal(q.limits('motion').bitrate,Infinity);
+  assert.equal(q.limits('motion').height,1080);
+  for(let i=0;i<3;i++)q.sample({active:1,available:0,rttMs:10,video:[{sourceFps:60,fps:12,reason:'cpu'}]});
+  assert.equal(q.limits('motion').fps,60);assert.equal(q.limits('motion').height,720);
 });
 test('native spatial adaptation at the requested cadence does not stack a second downscale',()=>{
   const quality=new LinkQuality();

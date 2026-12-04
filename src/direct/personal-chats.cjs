@@ -25,15 +25,16 @@ class PersonalChats {
     this.readOutbox=new Set();this.readRetry=new WeakMap();this.readRates=new WeakMap();
   }
   open(me){
-    this.close();if(!this.storage)return;
+    this.close(!this.owner||this.owner.id===me.id&&this.owner.device===me.device);if(!this.storage)return;
     try{
       this.storage.open(me);this.owner={id:me.id,device:me.device};
       for(const id of this.storage.pendingContacts(this.service.profile.friends))this.queued.add(id);
       for(const id of this.storage.pendingReadContacts(this.service.profile.friends))this.readOutbox.add(id);
+      this.files.restoreWaiting();
     }catch{this.close();}
   }
-  close(){
-    const cleanup=this.files.clear();
+  close(preserve=true){
+    const cleanup=this.files.clear(undefined,preserve);
     this.storage?.close();this.owner=null;this.attempts.clear();this.inboundRates.clear();this.previews.clear();this.queued.clear();this.readOutbox.clear();
     return cleanup;
   }
@@ -228,7 +229,7 @@ class PersonalChats {
       else if(link.readReceipts)this.storage.expectRead(row.seq,device);
     }
   }
-  tick(){for(const person of new Set([...this.queued,...this.readOutbox]))this.flush(person);}
+  tick(){for(const person of new Set([...this.queued,...this.readOutbox]))this.flush(person);void this.files.resumeWaiting().catch(()=>this.storageIssue());}
   receive(link,m){
     if(!this.eligible(link) || m.to!==this.owner.id || !uuid(m.id) || !Number.isSafeInteger(m.seq) || m.seq<=0)return;
     const {id:person,device}=link.card,epoch=this.epoch(this.friend(person));

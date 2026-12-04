@@ -1,3 +1,5 @@
+import {CpuAdaptation} from './cpu-adaptation.mjs';
+
 // A ceiling on top of Chromium's congestion controller. Enter only on evidence from
 // active media; leave room for Opus and retransmissions. Probe upward on clean samples
 // even when the encoder is capped and the bandwidth estimate cannot grow on its own.
@@ -27,48 +29,59 @@ export function systemPlayoutPressure(samples=[]){
 }
 export class LinkQuality {
   constructor(){
-    this.level=levels.length;this.bad=0;this.good=0;this.cpu=false;this.cpuCount=0;this.cpuGood=0;
+    this.level=levels.length;this.bad=0;this.good=0;this.cpuAdaptation=new CpuAdaptation();
+    this.probePenalty=0;this.probe=null;
   }
   observeRoute(pairId) {
     if (!pairId || pairId === this.pairId) return;
     this.pairId = pairId;
     this.baseRtt = undefined;
     this.good = this.bad = 0;
+    this.probePenalty=0;this.probe=null;
     this.stableRtts = [];
     // Keep the sender ceiling until the new path has delivered clean samples.
   }
 
   sample({available,rttMs,video,active,receiverPressure=false,audioTracks,pairId}){
     this.observeRoute(pairId);
-    const before=this.level,oldCpu=this.cpu;
+    const before=this.level;
     if(!active || !video.length){
-      this.level=levels.length;this.cpu=false;this.good=this.bad=this.cpuCount=this.cpuGood=0;this.stableRtts=[];
-      return this.level!==before || this.cpu!==oldCpu;
+      this.level=levels.length;this.good=this.bad=0;this.stableRtts=[];
+      this.probePenalty=0;this.probe=null;
+      const cpuChanged=this.cpuAdaptation.clear();return this.level!==before||cpuChanged;
     }
     if(Number.isFinite(rttMs))this.baseRtt=Math.min(this.baseRtt??rttMs,rttMs);
     const loss=video.some(v=>v.fractionLost>=0.04);
+    const severeLoss=video.some(v=>v.fractionLost>=0.15);
     const missesCadence = sample => {
       const target = Math.min(sample.sourceFps, sample.fpsLimit ?? Infinity);
       return target >= 12 && Number.isFinite(sample.fps) && sample.fps < target * .65;
     };
     const slow=video.some(missesCadence);
-    const cpu=video.some(v=>v.reason==='cpu' && missesCadence(v));
+    const {pressure:cpu,changed:cpuChanged}=this.cpuAdaptation.sample(video);
     const bandwidthSlow=video.some(v=>v.reason==='bandwidth' && missesCadence(v));
-    this.cpuCount=cpu?this.cpuCount+1:0;this.cpuGood=cpu?0:this.cpuGood+1;
-    if(this.cpuCount>=3)this.cpu=true;
-    if(this.cpuGood>=5)this.cpu=false;
     const measured=Number.isFinite(available)&&available>0;
     const budget=measured?Math.max(0,(available*.82-mediaAudioReserve(audioTracks))/active):Infinity;
     let wanted=levels.findIndex(v=>budget<v.budget);
     if(wanted<0)wanted=levels.length;
     // A VPN can change the network below the existing ICE pair. Relearn the
-    // RTT floor only after sustained headroom and clean, consistently higher RTT.
+    // RTT floor only after clean, consistently higher RTT and independent
+    // evidence of headroom or a measured healthy sender queue/cadence.
     let queued=Number.isFinite(rttMs) && rttMs>(this.baseRtt??rttMs)+85;
     const headroom = measured && budget > (levels[this.level]?.budget ?? levels.at(-1).budget);
-    if (queued && headroom && !loss && !receiverPressure && video.every(v=>(v.reason==='none' || v.reason==='bandwidth') && v.fps>0)) {
+    const localSendWait=video.some(v=>Number.isFinite(v.pipeline?.sendQueueMs)&&v.pipeline.sendQueueMs>20);
+    const stableDelivery=!loss&&!receiverPressure&&!localSendWait&&video.every(v=>(v.reason==='none'||v.reason==='bandwidth')&&v.fps>0);
+    // Without headroom, require actual interval samples rather than treating
+    // missing telemetry or a still-stalling sender as a healthy high-RTT path.
+    const confirmedLowRate=measured&&stableDelivery&&video.every(v=>v.pipeline?.seconds>0&&
+      Number.isFinite(v.pipeline.sendQueueMs)&&v.pipeline.sendQueueMs<=20&&!missesCadence(v));
+    // A changed propagation delay is not by itself congestion. In particular,
+    // a cap set during an outage can suppress the very headroom estimate that
+    // the old relearning rule required, trapping high-RTT/VPN calls at 360p.
+    if(queued&&stableDelivery&&(headroom||confirmedLowRate)){
       this.stableRtts ??= [];
       this.stableRtts.push(rttMs);
-      if (this.stableRtts.length >= 8) {
+      if (this.stableRtts.length >= (headroom?8:6)) {
         const floor = Math.min(...this.stableRtts);
         if (Math.max(...this.stableRtts) - floor <= Math.max(20, floor * 0.15)) {
           this.baseRtt = floor;
@@ -83,32 +96,46 @@ export class LinkQuality {
     // transport pressure policy, with the budget for active audio tracks.
     // Do not impose a separate audio-first video rung or block recovery.
     const delivering=video.some(v=>v.fps>0 && (Number.isFinite(v.fractionLost) || Number.isFinite(rttMs)));
-    const pressured=receiverPressure || loss || queued || bandwidthSlow;
+    const queuePressure=queued&&(loss||receiverPressure||bandwidthSlow||localSendWait||!confirmedLowRate);
+    const pressured=receiverPressure || loss || queuePressure || bandwidthSlow;
     if(receiverPressure && (loss || queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-2));
     else if(loss && (queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-1));
+    if(this.probe)this.probe.age++;
     if(pressured && wanted<this.level){
       this.good=0;this.bad+=receiverPressure && loss?2:1;
-      if(this.bad>=2){this.level=wanted;this.bad=0;}
+      // A sharp capacity collapse at high quality can lose a keyframe and
+      // leave the decoder stalled for several seconds. A *fresh* severe video
+      // loss observation plus a lower measured budget justifies entering the
+      // lower ceiling immediately; a low estimate alone never does.
+      if(this.bad>=2||severeLoss&&measured){
+        if(this.probe&&this.probe.age<=5&&wanted<=this.probe.from)this.probePenalty=Math.min(3,this.probePenalty+1);
+        this.probe=null;this.level=wanted;this.bad=0;
+      }
     }else{
       this.bad=0;
-      const clean=delivering && !receiverPressure && !loss && !queued && !cpu && (!bandwidthSlow || headroom);
+      const clean=delivering && !receiverPressure && !loss && !queuePressure && !cpu && (!bandwidthSlow || headroom);
       this.good=clean?this.good+1:0;
+      if(this.probe&&this.probe.age>=5&&clean){this.probe=null;this.probePenalty=Math.max(0,this.probePenalty-1);}
       const measuredHeadroom=measured && wanted>this.level;
-      if(this.level<levels.length && this.good>=(measuredHeadroom?3:7)){
+      if(this.level<levels.length && this.good>=(measuredHeadroom?3:4+3*this.probePenalty)){
         // A measured recovery can skip intermediate caps. With no independent
-        // capacity estimate, only release one rung at a time as a probe.
+        // capacity estimate, release a single rung sooner: the old cap itself
+        // may be preventing the estimator from seeing restored capacity. Back
+        // off after a failed probe on a genuinely weak connection.
+        if(!measuredHeadroom)this.probe={from:this.level,age:0};else this.probe=null;
         this.level=measuredHeadroom ? wanted : this.level+1;
         this.good=0;
       }
     }
-    return before!==this.level || oldCpu!==this.cpu;
+    return before!==this.level || cpuChanged;
   }
-  limits(content){
+  limits(content,mid){
     const level=levels[this.level];
     const [height,fps]=level?.[content==='detail'?'detail':'motion'] || [0,60];
-    const cpuHeight = content==='detail' ? 1080 : 720;
-    return {height:this.cpu?Math.min(height || Infinity,cpuHeight):height,
-      fps:this.cpu?Math.min(30,fps):fps,bitrate:level?.rate??Infinity};
+    const cpu=this.cpuAdaptation.limit(content,mid);
+    const combinedHeight=Math.min(height||Infinity,cpu.height||Infinity);
+    return {height:Number.isFinite(combinedHeight)?combinedHeight:0,
+      fps:Math.min(fps,cpu.fps),bitrate:level?.rate??Infinity};
   }
 }
 

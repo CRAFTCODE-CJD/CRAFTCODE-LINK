@@ -7,12 +7,20 @@
 // for an independent matched network comparison. VIDEO_PROFILE can explicitly
 // select a larger canvas and matching profile (e.g. 1440p60/32 Mbps).
 // LINK_QA_AUDIO_NETWORK_MBPS=1.6 (0.25..5 private-fixture cap only).
+// Test-only strict codec comparison: LINK_QA_AUDIO_CODEC=VP8/H264/VP9/AV1.
+// LINK_QA_AUDIO_CODEC_CAPABILITIES=1 measures local WebRTC capability hints.
+// LINK_QA_AUDIO_CODEC_SWITCH_PROBE=1 is a separate, unforced session probe.
+// LINK_QA_AUDIO_VERIFY_PREVIEW=1 checks actual native window hide/restore and
+// navigation while the receiver keeps decoding the same screen track.
+// LINK_QA_AUDIO_NVIDIA=1 samples local NVIDIA encoder/decoder utilization;
+// system-wide, aggregate percentages only (not app-attributed GPU usage).
 // Set LINK_QA_AUDIO_VERIFY_CAPS=1 to require the ordinary sender ceilings
 // throughout the observed windows (no extra screen-audio emergency cap).
 // For sparse-video recovery: LINK_QA_AUDIO_PHASE_SECONDS=25,
 // LINK_QA_AUDIO_PHASES=moving-clear,weak,static-recovered,resume-motion
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),net=require('node:net');
+const {execFile}=require('node:child_process');
 const {setTimeout:wait}=require('node:timers/promises');
 const {_electron}=require(require.resolve('playwright',{paths:[__dirname,process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES||__dirname]}));
 const {testRuntime}=require('./electron-runtime.cjs');
@@ -33,6 +41,14 @@ const canvasWidth={720:1280,1080:1920,1440:2560}[canvasHeight];
 const networkMbps=Number(process.env.LINK_QA_AUDIO_NETWORK_MBPS||1.6);
 assert(Number.isFinite(networkMbps)&&networkMbps>=.25&&networkMbps<=5,'Invalid private-network fixture cap');
 const verifyCaps=process.env.LINK_QA_AUDIO_VERIFY_CAPS==='1';
+const forceCodec=process.env.LINK_QA_AUDIO_CODEC;
+assert(forceCodec===undefined||['VP8','H264','VP9','AV1'].includes(forceCodec),'Invalid isolated video codec');
+const codecCapabilities=process.env.LINK_QA_AUDIO_CODEC_CAPABILITIES==='1';
+const codecSwitch=process.env.LINK_QA_AUDIO_CODEC_SWITCH_PROBE==='1';
+const verifyPreview=process.env.LINK_QA_AUDIO_VERIFY_PREVIEW==='1';
+const nvidiaEvidence=process.env.LINK_QA_AUDIO_NVIDIA==='1';
+assert(!codecSwitch||!forceCodec,'The live codec switch probe needs ordinary negotiation, not a forced-codec trial');
+const compareCodec=!!forceCodec||codecSwitch||codecCapabilities;
 const phases=[
   {name:'clear'},
   {name:'ipc',pcm:{readDelayMs:18,readDelayPeriodMs:200}},
@@ -63,10 +79,48 @@ async function open(label,nat){
   apps.push(app);
   assert((await app.evaluate(({app})=>app.getPath('userData'))).startsWith(profile+path.sep));
   const page=await app.firstWindow();page.setDefaultTimeout(30000);
-  await page.click('#entryLater');await page.evaluate(useTestNetwork,{port:nat.port});
+  await page.click('#entryLater');await page.evaluate(useTestNetwork,{port:nat.port,forceCodec});
   await page.evaluate(installProbe,{sender:label==='host',pilot});
   await page.evaluate(installPCMMonitor,{sender:label==='host'});
   return {app,page};
+}
+
+// Capability declarations are hints, not proof of actual encoding/decoding.
+// Keep only known video MIME/format parameters and boolean results; no raw
+// device/driver identifiers, SDP, track IDs or benchmark profile data.
+async function localVideoCapabilities({width,height,fps,bitrate,details}){
+  const known=c=>/^video\/(vp8|h264|vp9|av1)$/i.test(c.mimeType);
+  const shape=c=>({mimeType:c.mimeType,clockRate:c.clockRate,...(typeof c.sdpFmtpLine==='string'&&/^[A-Za-z0-9._; =-]{1,256}$/.test(c.sdpFmtpLine)?{sdpFmtpLine:c.sdpFmtpLine}:{})});
+  const encoder=RTCRtpSender.getCapabilities('video')?.codecs?.filter(known).map(shape)||[];
+  const decoder=RTCRtpReceiver.getCapabilities('video')?.codecs?.filter(known).map(shape)||[];
+  const unique=list=>[...new Set(list.map(c=>c.mimeType))];
+  const exact=(a,b)=>a.mimeType.toLowerCase()===b.mimeType.toLowerCase()&&a.clockRate===b.clockRate&&(a.sdpFmtpLine||'')===(b.sdpFmtpLine||'');
+  const common=decoder.filter(c=>encoder.some(a=>exact(a,c)));
+  const result={send:unique(encoder),receive:unique(decoder),common:unique(common),setCodecPreferences:typeof RTCRtpTransceiver.prototype.setCodecPreferences==='function'};
+  if(!details)return result;
+  const inspect=async(type,entry)=>{
+    const format=entry.sdpFmtpLine||'';
+    // The local API's format-specific parameters are standardized codec
+    // profile declarations. Ignore malformed/unknown strings rather than
+    // exposing arbitrary text or constructing an invalid content type.
+    if(format&&!/^[A-Za-z0-9._; =-]{1,256}$/.test(format))return {status:'invalid-fmtp'};
+    const method=navigator.mediaCapabilities?.[type+'Info'];
+    if(typeof method!=='function')return {status:'unavailable'};
+    const contentType=entry.mimeType+(format?';'+format:'');
+    let timer;
+    try{
+      const info=await Promise.race([method.call(navigator.mediaCapabilities,{type:'webrtc',video:{contentType,width,height,bitrate,framerate:fps}}),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve(null),3000);})]);
+      return info?{supported:info.supported===true,smooth:info.smooth===true,powerEfficient:info.powerEfficient===true}:{status:'timeout'};
+    }catch{return {status:'rejected'};}finally{clearTimeout(timer);}
+  };
+  const union=[...encoder,...decoder.filter(c=>!encoder.some(a=>exact(a,c)))];
+  // Query each advertised primary profile once, bounded to local caps. Most
+  // browsers provide only a handful of H.264 and VP9 profile variants.
+  result.profiles=await Promise.all(union.slice(0,24).map(async entry=>({codec:entry,
+    encoding:encoder.some(c=>exact(c,entry))?await inspect('encoding',entry):{status:'not-advertised'},
+    decoding:decoder.some(c=>exact(c,entry))?await inspect('decoding',entry):{status:'not-advertised'}})));
+  return result;
 }
 
 // Aggregate actual sample data, never save raw audio. A silent branch on the
@@ -189,10 +243,18 @@ function installPicture({width,height,fps}){
 
 async function inbound(){
   const pc=window.qaPC,report=await pc.getStats(),rows=[...report.values()];
+  const family=value=>{
+    if(typeof value!=='string')return null;
+    for(const [pattern,label] of [[/libvpx/i,'libvpx'],[/libaom/i,'libaom'],[/dav1d/i,'dav1d'],[/openh264/i,'OpenH264'],[/ffmpeg/i,'FFmpeg'],[/media\s*foundation/i,'Media Foundation'],[/d3d11/i,'D3D11'],[/dxva/i,'DXVA'],[/nvenc/i,'NVENC'],[/quick\s*sync|\bqsv\b/i,'QSV'],[/\bamf\b/i,'AMF'],[/external/i,'external']])if(pattern.test(value))return label;
+    return 'other';
+  };
   const compact=(mid,keys)=>{
     const r=rows.find(item=>item.type==='inbound-rtp'&&item.mid===mid);
     if(!r)return null;
-    return {id:r.id,ssrc:r.ssrc,...Object.fromEntries(keys.map(key=>[key,Number.isFinite(r[key])?r[key]:null]))};
+    const codec=report.get(r.codecId),fmtp=codec?.sdpFmtpLine;
+    return {id:r.id,ssrc:r.ssrc,...Object.fromEntries(keys.map(key=>[key,Number.isFinite(r[key])?r[key]:null])),
+      ...(mid==='1'?{codec:codec?.mimeType??null,codecFmtp:typeof fmtp==='string'&&/^[A-Za-z0-9._; =-]{1,256}$/.test(fmtp)?fmtp:null,
+        decoder:family(r.decoderImplementation),powerEfficientDecoder:typeof r.powerEfficientDecoder==='boolean'?r.powerEfficientDecoder:null}: {})};
   };
   const audio=['bytesReceived','packetsReceived','packetsLost','totalSamplesReceived','totalSamplesDuration',
     'concealedSamples','silentConcealedSamples','concealmentEvents','insertedSamplesForDeceleration','removedSamplesForAcceleration',
@@ -200,7 +262,7 @@ async function inbound(){
   const transport=rows.find(r=>r.type==='transport'&&r.selectedCandidatePairId),pair=report.get(transport?.selectedCandidatePairId);
   const receiverTarget=mid=>pc.getTransceivers().find(t=>t.mid===mid)?.receiver.jitterBufferTarget??null;
   return {state:pc.connectionState,voice:compact('0',audio),system:compact('2',audio),
-    video:compact('1',['bytesReceived','framesDecoded','frameWidth','frameHeight','packetsLost','freezeCount','totalFreezesDuration',
+    video:compact('1',['bytesReceived','framesReceived','framesDecoded','framesDropped','frameWidth','frameHeight','packetsLost','packetsReceived','freezeCount','totalFreezesDuration','totalDecodeTime','retransmittedPacketsReceived','keyFramesDecoded',
       'jitterBufferDelay','jitterBufferTargetDelay','jitterBufferMinimumDelay','jitterBufferEmittedCount']),
     pair:pair?.id,route:report.get(pair?.remoteCandidateId)?.candidateType||null,rttMs:Number.isFinite(pair?.currentRoundTripTime)?pair.currentRoundTripTime*1000:null,
     receiverTargetMs:receiverTarget('2'),videoReceiverTargetMs:receiverTarget('1')};
@@ -210,17 +272,29 @@ async function outbound(){
   const pc=window.qaPC,report=await pc.getStats(),rows=[...report.values()];
   const transport=rows.find(r=>r.type==='transport'&&r.selectedCandidatePairId),pair=report.get(transport?.selectedCandidatePairId);
   const finite=value=>Number.isFinite(value)?value:null;
+  const family=value=>{
+    if(typeof value!=='string')return null;
+    for(const [pattern,label] of [[/libvpx/i,'libvpx'],[/libaom/i,'libaom'],[/dav1d/i,'dav1d'],[/openh264/i,'OpenH264'],[/ffmpeg/i,'FFmpeg'],[/media\s*foundation/i,'Media Foundation'],[/d3d11/i,'D3D11'],[/dxva/i,'DXVA'],[/nvenc/i,'NVENC'],[/quick\s*sync|\bqsv\b/i,'QSV'],[/\bamf\b/i,'AMF'],[/external/i,'external']])if(pattern.test(value))return label;
+    return 'other';
+  };
   const encoding=mid=>{
     const sender=pc.getTransceivers().find(t=>t.mid===mid)?.sender;
     const params=sender?.getParameters(),e=params?.encodings?.[0],r=rows.find(item=>item.type==='outbound-rtp'&&item.mid===mid);
-    const source=report.get(r?.mediaSourceId),codec=report.get(r?.codecId);
+    const source=report.get(r?.mediaSourceId),codec=report.get(r?.codecId),fmtp=codec?.sdpFmtpLine,encodingCodec=e?.codec?.mimeType;
     return {active:!!sender?.track&&sender.track.readyState==='live'&&e?.active!==false,
       maxBitrate:finite(e?.maxBitrate),maxFramerate:finite(e?.maxFramerate),scaleResolutionDownBy:finite(e?.scaleResolutionDownBy),
       priority:e?.priority??null,networkPriority:e?.networkPriority??null,degradationPreference:params?.degradationPreference??null,
       bytes:finite(r?.bytesSent),frames:finite(r?.framesEncoded),frameWidth:finite(r?.frameWidth),frameHeight:finite(r?.frameHeight),
-      framesPerSecond:finite(r?.framesPerSecond),sourceHeight:finite(source?.height),sourceFps:finite(source?.framesPerSecond),
+      framesPerSecond:finite(r?.framesPerSecond),sourceWidth:finite(source?.width),sourceHeight:finite(source?.height),sourceFps:finite(source?.framesPerSecond),sourceFrames:finite(source?.frames),
       targetBitrate:finite(r?.targetBitrate),qualityLimitationReason:r?.qualityLimitationReason??null,
-      codec:codec?.mimeType??null};
+      codec:codec?.mimeType??null,
+      ...(mid==='1'?{codecFmtp:typeof fmtp==='string'&&/^[A-Za-z0-9._; =-]{1,256}$/.test(fmtp)?fmtp:null,
+        framesSent:finite(r?.framesSent),packetsSent:finite(r?.packetsSent),retransmittedPacketsSent:finite(r?.retransmittedPacketsSent),totalPacketSendDelay:finite(r?.totalPacketSendDelay),
+        keyFrames:finite(r?.keyFramesEncoded),qualityChanges:finite(r?.qualityLimitationResolutionChanges),totalEncodeTime:finite(r?.totalEncodeTime),
+        encoder:family(r?.encoderImplementation),powerEfficientEncoder:typeof r?.powerEfficientEncoder==='boolean'?r.powerEfficientEncoder:null,
+        getParametersEncodingCodec:typeof encodingCodec==='string'&&/^video\/(vp8|h264|vp9|av1)$/i.test(encodingCodec)?encodingCodec:null,
+        negotiatedPrimaryCodecs:[...new Set((params?.codecs||[]).filter(c=>/^video\/(vp8|h264|vp9|av1)$/i.test(c.mimeType)).map(c=>c.mimeType))],
+        negotiatedRepairCodecs:[...new Set((params?.codecs||[]).filter(c=>/^video\/(rtx|red|ulpfec|flexfec-03)$/i.test(c.mimeType)).map(c=>c.mimeType))]}:{})};
   };
   return {availableOutgoingBitrate:finite(pair?.availableOutgoingBitrate),voice:encoding('0'),screen:encoding('1'),system:encoding('2')};
 }
@@ -254,9 +328,37 @@ function outboundSummary(samples,elapsed){
       systemActive:values[5],systemBitrate:values[6],systemPriority:values[7],systemNetworkPriority:values[8],voiceBitrate:values[9],voicePriority:values[10]});
   }
   const encodedFrames=delta(first.screen,last.screen,'frames');
+  const encodeTime=delta(first.screen,last.screen,'totalEncodeTime');
+  const queueSeconds=delta(first.screen,last.screen,'totalPacketSendDelay'),sentPackets=delta(first.screen,last.screen,'packetsSent');
+  const rate=key=>{const d=delta(first.screen,last.screen,key);return d!==null&&d>=0?rounded(d/elapsed):null;};
   return {availableBps:available.length?{first:available[0],minimum:Math.min(...available),mean:Math.round(available.reduce((a,b)=>a+b,0)/available.length),last:available.at(-1)}:null,
     transmittedBytes:{system:delta(first.system,last.system,'bytes'),voice:delta(first.voice,last.voice,'bytes'),video:delta(first.screen,last.screen,'bytes')},
-    encodedFps:encodedFrames===null?null:rounded(encodedFrames/elapsed),finalScreen:last.screen,finalVoice:last.voice,finalSystem:last.system,caps};
+    capturedFps:rate('sourceFrames'),encodedFps:rate('frames'),sentFps:rate('framesSent'),encodeMsPerFrame:encodedFrames>0&&encodeTime!==null&&encodeTime>=0?rounded(1000*encodeTime/encodedFrames):null,
+    keyFrames:delta(first.screen,last.screen,'keyFrames'),qualityChanges:delta(first.screen,last.screen,'qualityChanges'),
+    packetsSent:sentPackets,retransmittedPacketsSent:delta(first.screen,last.screen,'retransmittedPacketsSent'),
+    sendQueueMs:sentPackets>0&&queueSeconds!==null&&queueSeconds>=0?rounded(1000*queueSeconds/sentPackets):null,
+    finalScreen:last.screen,finalVoice:last.voice,finalSystem:last.system,caps};
+}
+
+function videoDelta(before,after,elapsed){
+  const d=key=>delta(before,after,key),bytes=d('bytesReceived'),decoded=d('framesDecoded'),decodeTime=d('totalDecodeTime'),lost=d('packetsLost'),received=d('packetsReceived');
+  const rate=key=>{const n=d(key);return n!==null&&n>=0?rounded(n/elapsed):null;};
+  return {codec:after.codec,codecFmtp:after.codecFmtp,decoder:after.decoder,powerEfficientDecoder:after.powerEfficientDecoder,
+    receivedFps:rate('framesReceived'),decodedFps:rate('framesDecoded'),receivedMbps:bytes!==null&&bytes>=0?rounded(bytes*8/elapsed/1e6):null,
+    decodeMsPerFrame:decoded>0&&decodeTime!==null&&decodeTime>=0?rounded(1000*decodeTime/decoded):null,
+    packetsReceived:received,packetsLost:lost,lossPercent:received!==null&&received>=0&&lost!==null&&received+Math.max(0,lost)>0?rounded(100*Math.max(0,lost)/(received+Math.max(0,lost))):null,
+    retransmittedPacketsReceived:d('retransmittedPacketsReceived'),droppedFrames:d('framesDropped'),keyFrames:d('keyFramesDecoded'),freezeCount:d('freezeCount'),freezeSeconds:rounded(d('totalFreezesDuration'))};
+}
+
+async function appProcessEvidence(app){
+  return app.evaluate(({app})=>{
+    const metrics=app.getAppMetrics(),status=app.getGPUFeatureStatus();
+    const sum=(rows,select)=>{const values=rows.map(select).filter(Number.isFinite);return values.length?Number(values.reduce((a,b)=>a+b,0).toFixed(2)):null;};
+    const cpu=rows=>sum(rows,r=>r.cpu?.percentCPUUsage);
+    const memory=sum(metrics,r=>Number.isFinite(r.memory?.workingSetSize)?r.memory.workingSetSize/1024:null);
+    return {processCpuPercent:cpu(metrics),rendererCpuPercent:cpu(metrics.filter(r=>r.type==='Tab')),gpuProcessCpuPercent:cpu(metrics.filter(r=>r.type==='GPU')),
+      workingSetMiB:memory,videoEncodeFeature:status.video_encode??null,videoDecodeFeature:status.video_decode??null,hardwareAccelerationEnabled:app.isHardwareAccelerationEnabled()};
+  });
 }
 
 function tapDelta(before,after){
@@ -270,19 +372,110 @@ function timedSummary(before,after){
   const elapsed=(after.at-before.at)/1000,voice=audioDelta(before.rx.voice,after.rx.voice,elapsed),system=audioDelta(before.rx.system,after.rx.system,elapsed);
   const emitted=delta(before.rx.video,after.rx.video,'jitterBufferEmittedCount');
   const videoBuffer=key=>{const d=delta(before.rx.video,after.rx.video,key);return emitted>0&&d!==null?rounded(1000*d/emitted):null;};
+  const txRate=key=>{const d=delta(before.tx.screen,after.tx.screen,key);return d!==null&&d>=0?rounded(d/elapsed):null;};
   const compact=row=>({concealmentPercent:row.nonSilentConcealmentPercent,acceleratedMsPerSecond:row.acceleratedMsPerSecond,
     slowedMsPerSecond:row.slowedMsPerSecond,meanBufferMs:row.meanBufferMs,meanTargetBufferMs:row.meanTargetBufferMs,meanMinimumBufferMs:row.meanMinimumBufferMs,
     lostPackets:row.lostPackets,discardedPackets:row.discardedPackets,bytes:row.bytes});
   return {elapsedSeconds:rounded(elapsed),voice:compact(voice),system:compact(system),
     measuredPCM:{sender:tapDelta(before.sender.taps.sender,after.sender.taps.sender),viewer:tapDelta(before.viewer.taps.system,after.viewer.taps.system)},
     video:{width:after.rx.video.frameWidth,height:after.rx.video.frameHeight,fps:rounded(delta(before.rx.video,after.rx.video,'framesDecoded')/elapsed),
+      ...videoDelta(before.rx.video,after.rx.video,elapsed),capturedFps:txRate('sourceFrames'),encodedFps:txRate('frames'),
       meanBufferMs:videoBuffer('jitterBufferDelay'),meanTargetBufferMs:videoBuffer('jitterBufferTargetDelay'),meanMinimumBufferMs:videoBuffer('jitterBufferMinimumDelay')},
     finalCaps:{videoBitrate:after.tx.screen.maxBitrate,videoFps:after.tx.screen.maxFramerate,systemBitrate:after.tx.system.maxBitrate,
       systemPriority:after.tx.system.priority,availableOutgoingBitrate:after.tx.availableOutgoingBitrate}};
 }
 
+// This optional local measurement never enumerates GPU names, IDs, driver
+// versions or processes. Another local app can contribute to these readings.
+async function sampleNvidia(){
+  if(!nvidiaEvidence)return null;
+  return new Promise(resolve=>execFile('nvidia-smi',['--query-gpu=utilization.encoder,utilization.decoder','--format=csv,noheader,nounits'],
+    {timeout:900,windowsHide:true,maxBuffer:4096},(error,stdout)=>{
+      if(error)return resolve(null);
+      const rows=stdout.trim().split(/\r?\n/).map(line=>line.match(/^\s*(\d{1,3}),\s*(\d{1,3})\s*$/)).filter(Boolean).map(row=>row.slice(1).map(Number)).filter(row=>row.every(value=>value<=100));
+      resolve(rows.length?{encoder:Math.max(...rows.map(row=>row[0])),decoder:Math.max(...rows.map(row=>row[1]))}:null);
+    }));
+}
+function gpuSummary(samples){
+  const rows=samples.filter(Boolean);
+  const field=key=>rows.length?{mean:rounded(rows.reduce((sum,row)=>sum+row[key],0)/rows.length),peak:Math.max(...rows.map(row=>row[key]))}:null;
+  return {scope:'system-wide maximum utilization across NVIDIA GPUs',validSamples:rows.length,attemptedSamples:samples.length,encoder:field('encoder'),decoder:field('decoder')};
+}
+
+// Test-only, after an unforced clean-route phase. A resolved setParameters()
+// promise is not codec-switch evidence: require the sender and actual
+// decoded receiver to report the new negotiated media codec and advancing
+// counters. An older Chromium can ignore an unknown dictionary field.
+async function probeLiveCodecSwitch(host,viewer){
+  const [beforeTx,beforeRx]=await Promise.all([host.evaluate(outbound),viewer.evaluate(inbound)]);
+  const prepared=await host.evaluate(async current=>{
+    const sender=window.qaPC.getTransceivers().find(t=>t.mid==='1')?.sender,params=sender?.getParameters();
+    if(!sender?.track||!params?.encodings?.length)return {status:'no-active-sender'};
+    window.qaSwitchTrack=sender.track;
+    const primary=(params.codecs||[]).filter(c=>/^video\/(vp8|h264|vp9|av1)$/i.test(c.mimeType));
+    const candidate=['H264','VP8','VP9','AV1'].map(mime=>primary.find(c=>c.mimeType.toLowerCase()==='video/'+mime.toLowerCase()&&c.mimeType.toLowerCase()!==current.toLowerCase())).find(Boolean);
+    const readback=params.encodings[0].codec?.mimeType??null;
+    if(!candidate)return {status:'no-other-negotiated-codec',readback,negotiated:[...new Set(primary.map(c=>c.mimeType))]};
+    const field=c=>({mimeType:c.mimeType,clockRate:c.clockRate,...(c.channels!==undefined?{channels:c.channels}:{}),...(c.sdpFmtpLine?{sdpFmtpLine:c.sdpFmtpLine}:{})});
+    try{
+      params.encodings[0].codec=field(candidate);await sender.setParameters(params);
+      return {status:'accepted',requested:candidate.mimeType,readbackBefore:readback,readbackAfter:sender.getParameters().encodings[0]?.codec?.mimeType??null};
+    }catch(error){return {status:'rejected',requested:candidate.mimeType,readbackBefore:readback,errorName:['InvalidModificationError','InvalidStateError','OperationError','NotSupportedError','TypeError'].includes(error?.name)?error.name:'other'};}
+  },beforeTx.screen.codec||'');
+  const result={...prepared,initialCodec:beforeTx.screen.codec,initialReceiverCodec:beforeRx.video.codec};
+  if(prepared.status==='accepted'){
+    const start=Date.now();let observed=null;
+    while(Date.now()-start<12000){
+      await wait(400);
+      const [tx,rx]=await Promise.all([host.evaluate(outbound),viewer.evaluate(inbound)]);
+      if(tx.screen.codec?.toLowerCase()===prepared.requested.toLowerCase()&&rx.video?.codec?.toLowerCase()===prepared.requested.toLowerCase()){
+        if(observed&&rx.video.framesDecoded>observed.frames&&rx.video.bytesReceived>observed.bytes){result.status='actual-switch';result.elapsedMs=Date.now()-start;break;}
+        observed={frames:rx.video.framesDecoded,bytes:rx.video.bytesReceived};
+      }
+    }
+    const [tx,rx]=await Promise.all([host.evaluate(outbound),viewer.evaluate(inbound)]);
+    if(result.status==='accepted')result.status='accepted-no-decoded-switch-observed';
+    result.finalCodec=tx.screen.codec;result.finalReceiverCodec=rx.video?.codec??null;
+    result.getParametersEncodingCodec=tx.screen.getParametersEncodingCodec;
+    result.sameTrack=await host.evaluate(()=>window.qaPC.getTransceivers().find(t=>t.mid==='1')?.sender.track===window.qaSwitchTrack);
+    result.finalCaps={bitrate:tx.screen.maxBitrate,fps:tx.screen.maxFramerate,scale:tx.screen.scaleResolutionDownBy};
+    result.restoration=await host.evaluate(async initial=>{
+      const sender=window.qaPC.getTransceivers().find(t=>t.mid==='1')?.sender,params=sender?.getParameters();
+      const candidates=params?.codecs?.filter(c=>c.mimeType.toLowerCase()===initial.codec.toLowerCase())||[];
+      const match=candidates.find(c=>(c.sdpFmtpLine||'')===(initial.codecFmtp||''))||candidates[0];
+      if(!match||!params?.encodings?.length)return 'unavailable';
+      try{params.encodings[0].codec={mimeType:match.mimeType,clockRate:match.clockRate,...(match.sdpFmtpLine?{sdpFmtpLine:match.sdpFmtpLine}:{})};await sender.setParameters(params);return 'accepted';}
+      catch{return 'rejected';}
+    },beforeTx.screen);
+    if(result.restoration==='accepted'){
+      const start=Date.now();let observed=null;
+      while(Date.now()-start<12000){
+        await wait(400);
+        const [tx,rx]=await Promise.all([host.evaluate(outbound),viewer.evaluate(inbound)]);
+        if(tx.screen.codec?.toLowerCase()===beforeTx.screen.codec?.toLowerCase()&&rx.video?.codec?.toLowerCase()===beforeTx.screen.codec?.toLowerCase()){
+          if(observed&&rx.video.framesDecoded>observed.frames&&rx.video.bytesReceived>observed.bytes){result.restoration='actual-restoration';result.restorationElapsedMs=Date.now()-start;break;}
+          observed={frames:rx.video.framesDecoded,bytes:rx.video.bytesReceived};
+        }
+      }
+      if(result.restoration==='accepted')result.restoration='accepted-no-decoded-restoration-observed';
+      const [tx,rx]=await Promise.all([host.evaluate(outbound),viewer.evaluate(inbound)]);
+      result.restoredCodec=tx.screen.codec;result.restoredReceiverCodec=rx.video?.codec??null;
+    }
+  }
+  console.log('CODEC SWITCH '+JSON.stringify(result));
+  return result;
+}
+
 async function run(nat){
-  const {app,page:host}=await open('host',nat),{page:g}=await open('viewer',nat);
+  const {app,page:host}=await open('host',nat),{app:viewerApp,page:g}=await open('viewer',nat);
+  if(compareCodec||codecCapabilities){
+    const args={width:canvasWidth,height:canvasHeight,fps:canvasFps,bitrate:Number(videoCap||32)*1e6||32000000,details:codecCapabilities};
+    const [hostCaps,viewerCaps]=await Promise.all([host.evaluate(localVideoCapabilities,args),g.evaluate(localVideoCapabilities,args)]);
+    console.log('CODEC CAPABILITIES '+JSON.stringify({profile:{width:args.width,height:args.height,fps:args.fps,bitrate:args.bitrate},host:hostCaps,viewer:viewerCaps}));
+    if(forceCodec&&![hostCaps,viewerCaps].every(caps=>caps.setCodecPreferences&&caps.common.some(c=>c.toLowerCase()==='video/'+forceCodec.toLowerCase()))){
+      console.log('CODEC SKIP '+JSON.stringify({codec:forceCodec,reason:'not advertised for both send and receive on both clients'}));return;
+    }
+  }
   const server=net.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;
   await new Promise(r=>server.close(r));
   await host.evaluate(receivedVoice.installTestVoice);
@@ -315,9 +508,36 @@ async function run(nat){
   await host.waitForFunction(()=>qaPCMReady('worklet')&&qaPCMReady('sender'));
   await wait(2500);
   const startup=await g.evaluate(inbound);assert.equal(startup.state,'connected');assert(nat.stats().forwarded>0,'Media bypassed local network');
+  if(forceCodec){
+    const tx=await host.evaluate(outbound),wanted='video/'+forceCodec.toLowerCase();
+    assert.equal(tx.screen.codec?.toLowerCase(),wanted,'Actual sender negotiated a different video codec');
+    assert.equal(startup.video.codec?.toLowerCase(),wanted,'Actual receiver negotiated a different video codec');
+  }
+  if(verifyPreview){
+    await host.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
+    await host.evaluate(()=>{
+      window.qaPreviewTrack=qaPC.getTransceivers().find(t=>t.mid==='1').sender.track;
+      window.qaMovingVideo=true;
+    });
+    const sameTrack=()=>window.qaPreviewTrack?.readyState==='live'&&qaPC.getTransceivers().find(t=>t.mid==='1').sender.track===window.qaPreviewTrack;
+    const hidden=()=>document.querySelector('#remoteVideo').srcObject===null;
+    const visible=()=>document.querySelector('#remoteVideo').srcObject?.getVideoTracks()[0]===window.qaPreviewTrack&&document.querySelector('#remoteVideo').videoWidth>0;
+    const continued=async()=>{
+      const before=await g.evaluate(inbound);await wait(2500);const after=await g.evaluate(inbound);
+      assert(after.video.framesDecoded>before.video.framesDecoded&&after.video.bytesReceived>before.video.bytesReceived,'Hidden preview stopped sending real data');
+      assert(await host.evaluate(sameTrack),'Sender track replaced or stopped');
+    };
+    await host.click('#navFriends');await host.waitForFunction(hidden);await continued();
+    await host.click('#navRoom');await host.waitForFunction(visible);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].minimize());
+    await host.waitForFunction(hidden);await continued();
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].restore());
+    await host.waitForFunction(visible);
+    console.log('PASS hidden local preview detached on navigation and native minimize; original track and decoded receiver frames continued, restored without recapture');
+  }
   console.log('PCM START '+JSON.stringify({version:require(path.join(path.dirname(entry),'../package.json')).version,route:startup.route,
     phaseSeconds:seconds,phases:selected.map(p=>p.name),continuousSource:true,clockStressPpm:2000,videoCapMbps:videoCap??null,networkMbps,
-    videoProfile:videoProfile??(videoCap!==undefined?'720p30':null),canvas:{width:canvasWidth,height:canvasHeight,fps:canvasFps},verifyCaps}));
+    videoProfile:videoProfile??(videoCap!==undefined?'720p30':null),canvas:{width:canvasWidth,height:canvasHeight,fps:canvasFps},verifyCaps,forceCodec:forceCodec??null}));
 
   for(const phase of selected){
     const drawsBefore=await host.evaluate(({moving,cadenceMs})=>{
@@ -326,17 +546,21 @@ async function run(nat){
     const nativeBefore=await app.evaluate((_electron,config)=>globalThis.qaConfigurePCM(config),phase.pcm||{});
     nat.shape(phase.network||null);const netBefore=nat.stats();
     await Promise.all([host.evaluate(()=>qaPCMReset()),g.evaluate(()=>qaPCMReset())]);
+    if(compareCodec)await Promise.all([appProcessEvidence(app),appProcessEvidence(viewerApp)]);
     const [before,senderBefore,viewerBefore,txBefore]=await Promise.all([g.evaluate(inbound),host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),host.evaluate(outbound)]);
     const start=Date.now(),samples=[before],txSamples=[txBefore];
+    const gpuSamples=[];
     const timed=[{at:start,rx:before,tx:txBefore,sender:senderBefore,viewer:viewerBefore}];
     while(Date.now()-start<seconds*1000){
-      await wait(1000);const [rx,tx,sender,viewer]=await Promise.all([g.evaluate(inbound),host.evaluate(outbound),
-        host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead())]);
+      await wait(1000);const [rx,tx,sender,viewer,gpu]=await Promise.all([g.evaluate(inbound),host.evaluate(outbound),
+        host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),sampleNvidia()]);
+      if(nvidiaEvidence)gpuSamples.push(gpu);
       samples.push(rx);txSamples.push(tx);timed.push({at:Date.now(),rx,tx,sender,viewer});
     }
     const end=Date.now(),after=samples.at(-1),elapsed=(end-start)/1000;
-    const [nativeAfter,sender,viewer,picture,heard,drawsAfter]=await Promise.all([app.evaluate(()=>globalThis.qaPCMState()),
-      host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),host.evaluate(()=>qaPulseEvents()),g.evaluate(()=>qaPulseEvents()),host.evaluate(()=>window.qaVideoDraws)]);
+    const [nativeAfter,sender,viewer,picture,heard,drawsAfter,processEvidence]=await Promise.all([app.evaluate(()=>globalThis.qaPCMState()),
+      host.evaluate(()=>qaPCMRead()),g.evaluate(()=>qaPCMRead()),host.evaluate(()=>qaPulseEvents()),g.evaluate(()=>qaPulseEvents()),host.evaluate(()=>window.qaVideoDraws),
+      compareCodec?Promise.all([appProcessEvidence(app),appProcessEvidence(viewerApp)]):null]);
     const netAfter=nat.stats(),voice=audioDelta(before.voice,after.voice,elapsed),system=audioDelta(before.system,after.system,elapsed);
     const progress=role=>samples.slice(1).filter((row,i)=>row[role]?.bytesReceived>samples[i][role]?.bytesReceived&&
       row[role]?.totalSamplesReceived>samples[i][role]?.totalSamplesReceived).length;
@@ -362,11 +586,25 @@ async function run(nat){
     const result={phase:phase.name,elapsedSeconds:rounded(elapsed),configuration:{pcm:nativeAfter.config,network:phase.network||null,moving:!!phase.moving,cadenceMs:phase.cadenceMs??Math.floor(1000/canvasFps)},
       pcm,measuredAudio:{sender:sender.taps,viewer:viewer.taps},voice:{...voice,advancingWindows:progress('voice')},
       system:{...system,advancingWindows:progress('system')},totalWindows:samples.length-1,video:{frames,decodedFps:rounded(frames/elapsed),draws:drawsAfter-drawsBefore,drawFps:rounded((drawsAfter-drawsBefore)/elapsed),
-        width:after.video.frameWidth,height:after.video.frameHeight,bytes:delta(before.video,after.video,'bytesReceived')},
+        width:after.video.frameWidth,height:after.video.frameHeight,bytes:delta(before.video,after.video,'bytesReceived'),...videoDelta(before.video,after.video,elapsed)},
       rttMs:rounded(after.rttMs),maxJitterMs:{system:rounded(1000*Math.max(...samples.map(s=>s.system?.jitter||0))),voice:rounded(1000*Math.max(...samples.map(s=>s.voice?.jitter||0)))},
       receiverTargetMs:after.receiverTargetMs,videoReceiverTargetMs:after.videoReceiverTargetMs,network:{forwarded:netAfter.forwarded-netBefore.forwarded,dropped:netAfter.dropped-netBefore.dropped},
       marker:{outputPictureMinusAudio:marker.outputPictureMinusAudio,sourcePictureMinusAudio:marker.sourcePictureMinusAudio,receivedPictureMinusAudio:marker.receivedPictureMinusAudio}};
     result.senderTransport=outboundSummary(txSamples,elapsed);
+    if(processEvidence)result.resources={host:processEvidence[0],viewer:processEvidence[1]};
+    if(nvidiaEvidence)result.nvidiaUtilization=gpuSummary(gpuSamples);
+    if(compareCodec){
+      // Automatic mode can change the negotiated codec during startup. The
+      // final codec alone must not mislabel mixed-codec phase averages.
+      result.codecTimeline=[];
+      for(const row of timed){
+        const state={sender:row.tx.screen.codec,senderFormat:row.tx.screen.codecFmtp,selectedEncoding:row.tx.screen.getParametersEncodingCodec,
+          receiver:row.rx.video?.codec??null,receiverFormat:row.rx.video?.codecFmtp??null};
+        const previous=result.codecTimeline.at(-1);
+        if(previous&&Object.entries(state).every(([key,value])=>previous[key]===value))continue;
+        result.codecTimeline.push({atSeconds:rounded((row.at-start)/1000),...state});
+      }
+    }
     if(elapsed>=20){
       const last=timed.at(-1),firstEight=timed.find(s=>s.at-start>=8000),tailStart=timed.find(s=>s.at>=last.at-12000);
       result.early=timedSummary(timed[0],firstEight);result.tail=timedSummary(tailStart,last);
@@ -385,6 +623,13 @@ async function run(nat){
     }
     console.log('PCM PHASE '+JSON.stringify(result));
     assert.equal(after.state,'connected');assert(frames>0&&voice.bytes>0&&voice.samples>0&&system.bytes>0&&system.samples>0,'Media did not reach receivers');
+    if(forceCodec){
+      const wanted='video/'+forceCodec.toLowerCase();
+      for(const row of txSamples)assert.equal(row.screen.codec?.toLowerCase(),wanted,'Sender switched codec during benchmark');
+      for(const row of samples)assert.equal(row.video?.codec?.toLowerCase(),wanted,'Receiver switched codec during benchmark');
+      const negotiated=result.senderTransport.finalScreen.negotiatedPrimaryCodecs;
+      assert(negotiated.length>0&&negotiated.every(c=>c.toLowerCase()===wanted),'Another primary video codec was negotiated');
+    }
     if(verifyCaps)for(const tx of txSamples){
       assert(tx.screen.active&&tx.system.active,'Screen or its audio was disabled');
       assert.equal(tx.system.maxBitrate,192000,'Screen audio left the ordinary stereo bitrate ceiling');
@@ -402,6 +647,7 @@ async function run(nat){
       result.video.decodedFps<=2,'The 1 FPS screen fixture did not exercise low real frame cadence');
     if(phase.name==='clear')assert(marker.outputPictureMinusAudio.n>=2,'Missing independent timing markers');
   }
+  if(codecSwitch){nat.shape(null);await probeLiveCodecSwitch(host,g);}
   console.log('PASS isolated continuous PCM, real audio samples, media counters and injected disturbances (compare phase metrics to judge quality)');
 }
 

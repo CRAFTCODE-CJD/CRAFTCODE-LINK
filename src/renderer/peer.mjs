@@ -7,6 +7,7 @@ import { MediaRelayRoute, isMediaRelayCandidate, mediaRelayDescription } from '.
 import { videoSamples } from './video-stats.mjs';
 import { outboundAudioSamples } from './audio-stats.mjs';
 import { ScreenSubscriptions } from './screen-subscriptions.mjs';
+import { ScreenSenderCodec } from './stream-codec.mjs';
 export const MAX_PARTICIPANTS = 8;
 export const ROLES = Object.freeze(['voice', 'screen', 'system']);
 const VISUAL_ROLES = Object.freeze([...ROLES, 'camera']);
@@ -112,7 +113,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null, screenSubscriptions=false }) {
+  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -144,6 +145,7 @@ export class RoomMedia {
     // Deliberately opt-in until the explicit viewer UI and source switching
     // lifecycle are integrated. Ordinary and older clients keep their UX.
     this.screenSubscriptions=new ScreenSubscriptions(this,screenSubscriptions);
+    this.screenCodec=codecOptimization?new ScreenSenderCodec():null;
     this.bitrate = 8_000_000;
     this.fps = 30;
     this.closed = false;
@@ -1254,6 +1256,8 @@ export class RoomMedia {
   async applyEncodingNow(ep) {
     if (this.closed || !ep.pc.remoteDescription || ep.pc.signalingState !== 'stable') return;
     const transceivers = ep.pc.getTransceivers();
+    const codecWork=[];
+    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.pc.signalingState==='stable';
     const activeTrack=(track,forwarded,role,peer)=>Boolean(track && track.readyState!=='ended' &&
       (!forwarded || (!track.muted && (role==='voice' ? peer?.micMuted!==true : peer?.sharing!==false))));
     // The LINK media lane has a bounded 4 MiB/s datagram budget. Leave headroom
@@ -1265,7 +1269,7 @@ export class RoomMedia {
     }).length:0;
     const relayVideoCeiling=ep.linkRelayActive?28000000/Math.max(1,screens):Infinity;
     for (let i = 0; i < transceivers.length; i++) {
-      const { sender, currentDirection, direction } = transceivers[i];
+      const { sender, currentDirection, direction, mid } = transceivers[i];
       if(!sender.track && !['sendonly','sendrecv'].includes(currentDirection ?? direction))continue;
       const {role,slot} = this.endpointTrackIdentity(ep,i);
       const forwarded=slot!==this.selfSlot;
@@ -1274,10 +1278,18 @@ export class RoomMedia {
       // Local placeholder transceivers reserve audio/video bandwidth as soon as
       // DTLS connects. A forwarded receiver can also exist before it has media.
       const active=this.screenSubscriptions.permits(ep,slot,role)&&activeTrack(track,forwarded,role,peer);
+      // Only a locally selected screen, never a camera or a forwarded source.
+      // Apply ordinary bitrate, FPS, audio and permissions first; this optional
+      // one-time encoder choice cannot prevent their normal configuration.
+      if(this.screenCodec&&!forwarded&&role==='screen'){
+        const screen=active&&this.actualTrack(slot,'screen')===track?track:null;
+        const settings=screen?.getSettings?.()||{};
+        codecWork.push({sender,track:screen,profile:{width:settings.width,height:settings.height,fps:this.fps,bitrate:this.bitrate}});
+      }
       const params = sender.getParameters();
       if (!params.encodings?.length) continue;
       const origin=forwarded ? this.endpoints.get(peer?.id)?.shareProfile : this;
-      const limits=ep.quality?.limits(origin?.content || 'motion') || {height:0,fps:60,bitrate:Infinity};
+      const limits=ep.quality?.limits(origin?.content || 'motion',mid??undefined) || {height:0,fps:60,bitrate:Infinity};
       const ceiling=origin?.bitrate ?? 32000000;
       const wanted=active ? {
         active,
@@ -1309,6 +1321,10 @@ export class RoomMedia {
       }
     }
     this.restoreCameraStreams(ep);
+    for(const {sender,track,profile} of codecWork){
+      if(!current())return;
+      await this.screenCodec.update(sender,track,profile,current);
+    }
   }
 
   restoreFileChannel(ep){
@@ -1405,11 +1421,19 @@ export class RoomMedia {
         }
         const outbound=rawVideo.filter(v=>v.direction==='out' && screens.has(v.mid) && (v.mbps>0 || v.sourceFps>0))
           .map(v=>({...v,fpsLimit:screens.get(v.mid)}));
+        const codecFallbacks=this.screenCodec?senders.filter(({sender,mid})=>this.screenCodec.needsFallback(sender,rawVideo.find(v=>v.direction==='out'&&v.mid===mid))):[];
+        if(codecFallbacks.length){
+          const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.pc.signalingState==='stable';
+          ep.encodingQueue=ep.encodingQueue.then(async()=>{
+            for(const {sender} of codecFallbacks)if(current())await this.screenCodec.fallback(sender,current);
+          }).catch(()=>{});
+          await ep.encodingQueue;
+        }
         const active=new Set(outbound.map(v=>v.mid)).size;
         const systemRough=systemPlayoutPressure(audio.samples);
         // The legacy rough flag is a video control input. Do not mix in
         // audio-only symptoms; older versions ignore the separated flags.
-        const general=videos.some(v=>v.fractionLost>0.05 && v.mbps>0 && v.fps<12);
+        const general=videos.some(v=>v.mbps>0&&(v.fractionLost>=0.15||v.fractionLost>0.05&&v.fps<12));
         const rough=general;
         ep.voicePressureSamples=voicePlayoutPressure(audio.samples)?Math.min(2,(ep.voicePressureSamples||0)+1):0;
         ep.systemPressureSamples=systemRough?Math.min(2,(ep.systemPressureSamples||0)+1):0;
@@ -1496,6 +1520,7 @@ export class RoomMedia {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.statsTimer);
+    this.screenCodec?.close();
     this.watchBuffer.close();
     for (const ep of this.endpoints.values()) {
       ep.linkRelay?.close();

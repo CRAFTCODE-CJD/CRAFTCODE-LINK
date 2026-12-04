@@ -56,7 +56,7 @@ function attachTray({ window, tray, menu, quit, isQuitting, stopSharing, leaveRo
   });
   return {
     setCall,
-    setNoticePolicy(enabled,dnd){notices.policy(enabled,dnd);quietUpdates=dnd;systemNotices=enabled;updatePolicyReady=true;},
+    setNoticePolicy(enabled,dnd,options={}){notices.policy(enabled,dnd,options);quietUpdates=dnd||options.streamer===true;systemNotices=enabled;updatePolicyReady=true;},
     offerUpdate(version){
       if(!updatePolicyReady||quietUpdates||lastCallState!=='idle'||htmlFullscreen||window.isDestroyed()||tray.isDestroyed()||window.isFullScreen?.())return false;
       if(window.isVisible()&&window.isFocused()){if(!showUpdateHint)return false;showUpdateHint(version);return true;}
