@@ -18,6 +18,7 @@ const files=Object.freeze({
   'resources/app/src/direct/networks.cjs':['application-source',miB],
   'resources/app/src/core/reconnect.cjs':['application-source',miB],
   'resources/app/src/core/interface-observer.cjs':['application-source',miB],
+  'resources/app/src/core/route-watch.cjs':['application-source',miB],
   'resources/app/src/renderer/app.mjs':['application-source',miB],
   'resources/app/src/renderer/peer.mjs':['application-source',miB],
   'resources/app/src/renderer/diagnostics.mjs':['application-source',miB],
@@ -33,6 +34,7 @@ const files=Object.freeze({
   'resources/app/bin/link-audio.exe':['audio-helper',64*miB],
   'resources/app/bin/link-game.exe':['lan-helper',64*miB],
   'resources/app/bin/wintun.dll':['lan-driver',64*miB],
+  'resources/app/bin/link-route-watch.exe':['route-helper',64*miB],
 });
 
 function invalid(){return Object.assign(new Error('Invalid application component'),{code:'LINK_COMPONENT_INVALID'});}

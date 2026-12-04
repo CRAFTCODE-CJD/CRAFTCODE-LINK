@@ -88,6 +88,8 @@ module.exports=async({a,b})=>{
     assert(articleText.includes(expected.includes('ПК')?'Резервное подключение':'Fallback connection'));
     assert(articleText.includes(expected.includes('ПК')?'Хронология связи':'Connection timeline'));
     assert(articleText.includes(expected.includes('ПК')?'важных компонентов установки':'critical installation components'));
+    assert(articleText.includes(expected.includes('ПК')?'таблицы сетевых маршрутов':'IP route table changes'));
+    assert(articleText.includes(expected.includes('ПК')?'не меняет настройки VPN и маршрутов':'does not change VPN or routing settings'));
     await client.page.click('#helpConnectivity');
     const diagnostics=client.page.locator('#connectionFriendHelp');
     await diagnostics.locator('summary').click();
@@ -113,6 +115,12 @@ module.exports=async({a,b})=>{
   await a.page.fill('#helpSearch','WASAPI');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/настройки Windows менять не нужно/);
+  await a.page.fill('#helpSearch','кадровый конвейер');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  await a.page.fill('#helpSearch','подписанные сведения');
+  assert(await a.page.locator('[data-help-topic=releases]').isVisible());
+  await a.page.fill('#helpSearch','несколько частей файла');
+  assert(await a.page.locator('[data-help-topic=attachments]').isVisible());
   await a.page.fill('#helpSearch','восстановить программу');
   assert(await a.page.getByText('Чтобы исправить установку,', {exact:false}).isVisible());
   await a.page.fill('#helpSearch','видеокруж');
@@ -316,6 +324,12 @@ module.exports=async({a,b})=>{
   await b.page.fill('#helpSearch','MMCSS');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/no Windows settings need changing/);
+  await b.page.fill('#helpSearch','visible player’s presentation estimate');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  await b.page.fill('#helpSearch','publisher-signed');
+  assert(await b.page.locator('[data-help-topic=releases]').isVisible());
+  await b.page.fill('#helpSearch','several file parts');
+  assert(await b.page.locator('[data-help-topic=attachments]').isVisible());
   await b.page.fill('#helpSearch','repair application');
   assert(await b.page.getByText('To repair LINK,', {exact:false}).isVisible());
   await b.page.fill('#helpSearch','Search older messages');

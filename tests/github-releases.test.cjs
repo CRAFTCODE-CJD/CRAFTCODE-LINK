@@ -2,20 +2,25 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
 const {createHash}=require('node:crypto'),{EventEmitter}=require('node:events');
-const {lookup,download,supportURL,latestURL,home}=require('../src/github-releases.cjs');
-const {UpdateService,DAY}=require('../src/update-service.cjs');
-const {registerUpdates}=require('../src/release-update.cjs');
+const {lookup:verifyLookup,download,supportURL,latestURL,home}=require('../src/github-releases.cjs');
+const {UpdateService:ActualUpdateService,DAY}=require('../src/update-service.cjs');
+const {registerUpdates:register}=require('../src/release-update.cjs');
+const {publisherKey,signedPackageResponse,signedPackagePrefix}=require('./signed-update-fixture.cjs');
+const lookup=(current,fetcher,signal)=>verifyLookup(current,fetcher,signal,publisherKey);
+class UpdateService extends ActualUpdateService{constructor(options){super({...options,publisherKey});}}
+const registerUpdates=options=>register({...options,publisherKey});
 const bytes=Buffer.from('MZsample installer; must never be executed');
 const sha=createHash('sha256').update(bytes).digest('hex'),version='0.20.1',tag='v'+version;
 const name='CRAFTCODE-LINK-'+version+'-Setup-x64.exe';
 function feed(version){
   const prefix=home+'/releases/download/v'+version+'/CRAFTCODE-LINK-'+version;
-  return {tag:home+'/releases/tag/v'+version,sums:prefix+'-SHA256SUMS.txt',exe:prefix+'-Setup-x64.exe'};
+  return {tag:home+'/releases/tag/v'+version,sums:prefix+'-SHA256SUMS.txt',exe:prefix+'-Setup-x64.exe',offline:prefix+'-Offline-x64.linkupdate'};
 }
 function published(url,opts,v=version){
   const f=feed(v);
   if(url===latestURL){assert.equal(opts.method,'HEAD');return Response.redirect(f.tag,302);}
   if(url===f.sums){assert.equal(opts.method,'GET');return new Response(sha+'  CRAFTCODE-LINK-'+v+'-Setup-x64.exe\n');}
+  if(url===f.offline){assert.equal(opts.method,'GET');assert.equal(new Headers(opts.headers).get('range'),'bytes=0-511');return signedPackageResponse(v,bytes);}
   assert.equal(url,f.exe);
   return opts.method==='HEAD'?new Response(null,{headers:{'Content-Length':String(bytes.length)}}):new Response(bytes);
 }
@@ -28,7 +33,7 @@ test('Public latest permalink needs one HEAD for a current client and pinned ass
   const calls=[],check=(url,opts)=>{calls.push(url);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual');return published(url,opts);};
   const r=await lookup('0.9.9',check,signal());
   assert.equal(r.phase,'available');assert.equal(r.release.sha,sha);assert.equal(r.release.size,bytes.length);
-  assert.deepEqual(calls,[latestURL,feed(version).sums,feed(version).exe]);
+  assert.deepEqual(calls,[latestURL,feed(version).sums,feed(version).exe,feed(version).offline]);
   for(const current of [version,'0.21.0']){
     calls.length=0;assert.deepEqual(await lookup(current,check,signal()),{phase:'current'});assert.deepEqual(calls,[latestURL]);
   }
@@ -48,6 +53,34 @@ test('Public latest permalink needs one HEAD for a current client and pinned ass
   assert.equal(supportURL(null),null);
   assert.equal(supportURL('https://support.example/path'),'https://support.example/path');
   for(const url of ['http://example.org','file:///C:/x','https://user@example.org','https://example.org:8443'])assert.equal(supportURL(url),null);
+});
+test('online update requires publisher-authenticated metadata and reads only the bounded offline header',async()=>{
+  const f=feed(version);
+  const withHeader=header=>(url,opts)=>url===f.offline?header():published(url,opts);
+  const {prefix,total}=signedPackagePrefix(version,bytes);
+  const response=(body=prefix,length=total)=>new Response(body,{status:206,headers:{'Content-Range':`bytes 0-${body.length-1}/${length}`,'Content-Length':String(body.length)}});
+  assert.equal((await lookup('0.9.9',withHeader(()=>response()),signal())).release.sha,sha);
+  const tampered=Buffer.from(prefix);tampered[35]^=1;
+  const invalidHeaders=[
+    ()=>new Response(null,{status:404}),()=>response(tampered),()=>response(prefix.subarray(0,100)),()=>response(prefix,total+1),
+    ()=>signedPackageResponse('0.20.2',bytes),()=>signedPackageResponse(version,Buffer.from('MZdifferent')),
+    ()=>signedPackageResponse(version,bytes,'f'.repeat(64)),()=>Response.redirect('https://untrusted.invalid/package'),
+    ()=>new Response(prefix,{status:200}),()=>new Response(prefix,{status:206,headers:{'Content-Range':`bytes 1-${prefix.length}/${total}`}}),
+  ];
+  for(const header of invalidHeaders)await assert.rejects(lookup('0.9.9',withHeader(header),signal()));
+  // Even a perfectly formed fixture signature cannot replace the production
+  // pinned publisher identity.
+  await assert.rejects(verifyLookup('0.9.9',published,signal()));
+  const big=Buffer.concat([Buffer.from('MZ'),Buffer.alloc(5000,8)]),bigSha=createHash('sha256').update(big).digest('hex');
+  const signedBig=signedPackagePrefix(version,big);let cancelled=false,reads=0;
+  const fallback=(url,opts)=>{
+    if(url===f.sums)return new Response(bigSha+'  '+name+'\n');
+    if(url===f.exe)return new Response(null,{headers:{'Content-Length':String(big.length)}});
+    if(url===f.offline)return new Response(new ReadableStream({pull(controller){reads++;controller.enqueue(signedBig.prefix);},cancel(){cancelled=true;}}),{status:200,headers:{'Content-Length':String(signedBig.total)}});
+    return published(url,opts);
+  };
+  assert.equal((await lookup('0.9.9',fallback,signal())).release.sha,bigSha);
+  assert(cancelled&&reads<=2,'Range-less response must be cancelled after the header, not downloaded');
 });
 test('Binary retrieves only the bound asset or GitHub release CDN, checks every byte and removes failed downloads',async t=>{
   const cache=await temp(t),{release}=await lookup('0.1.0',published,signal()),cdn='https://release-assets.githubusercontent.com/r/1234?sig=ref';
@@ -118,7 +151,7 @@ test('Restart preserves the available-version hint only and revalidates with the
   const pref=path.join(directory,'release-check-v1.json'),p=JSON.parse(await fs.readFile(pref,'utf8'));
   assert.deepEqual(p.offer,{version,size:bytes.length});p.offer.url='https://attacker.invalid/untrusted';p.offer.sha='0'.repeat(64);
   await fs.writeFile(pref,JSON.stringify(p));hub=mk();t.after(()=>hub.close());assert.equal(hub.state().version,version);
-  assert.equal(hub.phase,'available');await hub.check(true);const check=[latestURL,feed(version).sums,feed(version).exe];assert.deepEqual(calls,check);
+  assert.equal(hub.phase,'available');await hub.check(true);const check=[latestURL,feed(version).sums,feed(version).exe,feed(version).offline];assert.deepEqual(calls,check);
   assert.equal((await hub.command({op:'download'})).phase,'ready');
   assert.deepEqual(calls,[...check,...check,feed(version).exe]);
 });
@@ -177,12 +210,24 @@ test('Windows IPC separates download and consent, refuses newly active sessions,
   active=false;await op('install');assert.equal(prompts,1);assert.equal(launched.length,0);
   consent=1;beforeAnswer=()=>{active=true;};await assert.rejects(op('install'));assert.equal(launched.length,0);
   active=false;beforeAnswer=()=>{};
-  const cached=async()=>path.join(cache,(await fs.readdir(cache))[0],name);
+  // Windows file monitors can briefly create a sibling .tmp during renames.
+  // Assert the same exact contents after bounded settling, without deleting
+  // or accepting any unrelated entry, including transient monitor files.
+  const cacheEntries=async count=>{
+    let entries;
+    for(let n=0;n<40;n++){
+      entries=await fs.readdir(cache);
+      if(entries.length===count&&entries.every(entry=>/^install-/.test(entry)))break;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal(entries.length,count);assert(entries.every(entry=>/^install-/.test(entry)));return entries;
+  };
+  const cached=async()=>path.join(cache,(await cacheEntries(1))[0],name);
   await fs.writeFile(await cached(),'MZtampered');assert.equal((await op('install')).phase,'available');
-  assert.deepEqual(await fs.readdir(cache),[]);assert.equal(launched.length,0);await op('download');
-  await fs.unlink(await cached());assert.equal((await op('install')).phase,'available');assert.deepEqual(await fs.readdir(cache),[]);
+  assert.deepEqual(await cacheEntries(0),[]);assert.equal(launched.length,0);await op('download');
+  await fs.unlink(await cached());assert.equal((await op('install')).phase,'available');assert.deepEqual(await cacheEntries(0),[]);
   await op('download');launchFails=true;await assert.rejects(op('install'),/simulated launch/);
-  assert.equal(ctrl.launching,false);assert.equal(quits,0);assert.equal((await fs.readdir(cache)).length,1);
+  assert.equal(ctrl.launching,false);assert.equal(quits,0);assert.equal((await cacheEntries(1)).length,1);
   launchFails=false;await op('install');assert.deepEqual(await fs.readFile(launched.at(-1)),bytes);assert.equal(quits,1);assert.equal(ctrl.launching,true);
 });
 

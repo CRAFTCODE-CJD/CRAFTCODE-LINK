@@ -15,7 +15,7 @@ import {roomPortraits} from './room-portraits.mjs';
 import {participantMix} from './participant-mix.mjs';
 import {participantSoundMenu} from './participant-sound-menu.mjs';
 import {attachVideo, bindPlayerControls} from './player-controls.mjs';
-import {localCaptureFormat, outgoingScreens, videoFormat} from './stream-inspector.mjs';
+import {localCaptureFormat, outgoingScreens, videoFormat, playbackProbe} from './stream-inspector.mjs';
 import {bitrateChoice, streamProfile} from './stream-profile.mjs';
 import { RoomMedia, ROLES } from './peer.mjs';
 import {RoomMicrophoneChoice} from './room-microphone.mjs';
@@ -131,6 +131,14 @@ const portraits=roomPortraits({grid:$('voiceGrid'),speakers:$('streamSpeakers'),
   const input=mic.stream?.getAudioTracks()[0];
   return input?.readyState==='live' && !input.muted && input.enabled && mic.outputTrack?.readyState==='live' && mic.outputTrack.enabled && mic.context?.state==='running'?ownVoiceLevel:0;
 }});
+const stagePlayback=playbackProbe();
+
+function stagePresentation(measure=false){
+  const participant=state.peers.find(p=>p.id===state.selectedPeerId&&p.sharing),player=$('remoteVideo');
+  const track=screenTrack(participant);
+  const visible=!!participant&&firstFrameShown&&frameTrack===track&&framePeer===participant.id&&roomViewing()&&!player.hidden&&(!document.fullscreenElement||document.fullscreenElement.contains(player));
+  return stagePlayback[measure?'sample':'snapshot'](player,track,participant?.slot,visible);
+}
 
 function showMicProcessing(input) {
   const actual = input?.getSettings();
@@ -142,7 +150,7 @@ function showMicProcessing(input) {
 }
 function voiceRoomReport() {
   const input = mic.stream?.getAudioTracks()[0];
-  return roomReport({...state,routeTimeline:state.routeTimeline?.snapshot(), micInput: input?.readyState === 'live' ? input.getSettings() : null, micGain: settings.micGain,
+  return roomReport({...state,playback:stagePresentation(),routeTimeline:state.routeTimeline?.snapshot(), micInput: input?.readyState === 'live' ? input.getSettings() : null, micGain: settings.micGain,
     outputLatency: mixer.context?.state === 'running' ? mixer.context.outputLatency : null});
 }
 
@@ -494,7 +502,8 @@ async function handleEvent(event) {
     if(state.session===info){await sendPresence();startSavedMic();renderAll();}
   } else if(event.type==='network-route-changed'){
     if(event.reason==='wakeup')state.routeTimeline?.add({phase:'system-resume'});
-    if(event.reason!=='wakeup'||event.added||event.removed||event.changed)
+    if(event.reason==='route-table')state.routeTimeline?.add({phase:'route-table'});
+    if((event.reason!=='wakeup'&&event.reason!=='route-table')||event.added||event.removed||event.changed)
       state.routeTimeline?.add({phase:'interfaces',added:event.added,removed:event.removed,changed:event.changed});
     if(state.session.internet)internet.account.probe();
     for(const ep of state.media?.endpoints.values() || [])state.media.checkRoute(ep);
@@ -814,12 +823,25 @@ function renderStage() {
   player.classList.toggle('camera-mirror',selected?.id===state.session?.selfId&&state.captureKind==='camera');
   attachVideo(player,track);
   if(frameTrack!==track || framePeer!==selected?.id){
-    if(frameTicket)player.cancelVideoFrameCallback(frameTicket);
+    if(frameTicket)player.cancelVideoFrameCallback?.(frameTicket);
+    if(frameReadyListener)player.removeEventListener('loadeddata',frameReadyListener);
+    frameReadyListener=null;const generation=++frameGeneration;
+    stagePlayback.reset();portraits.clearPreview();
     firstFrameShown=false;frameTicket=0;frameTrack=track;framePeer=selected?.id;
-    if(track)frameTicket=player.requestVideoFrameCallback(()=>{
+    const shown=(_time,metadata)=>{
+      if(generation!==frameGeneration||frameTrack!==track||framePeer!==selected?.id)return;
+      if(frameReadyListener)player.removeEventListener('loadeddata',frameReadyListener);
+      frameReadyListener=null;
       frameTicket=0;firstFrameShown=true;renderAvailability();
-      portraits.preview(selected.id,player);
-    });
+      portraits.preview(selected.id,player,metadata);
+    };
+    if(track){
+      try{if(typeof player.requestVideoFrameCallback==='function')frameTicket=player.requestVideoFrameCallback(shown);}catch{}
+      if(!frameTicket){
+        if(player.readyState>=2&&player.videoWidth>0)queueMicrotask(()=>shown());
+        else{frameReadyListener=()=>shown();player.addEventListener('loadeddata',frameReadyListener,{once:true});}
+      }
+    }
   }
   const cameraSelected=selected&&state.media?.videoSource(selected.slot)==='camera';
   const screenName=selected ? selected.id===state.session?.selfId ? tr(cameraSelected?'Ваша камера':'Ваш экран') : tr(cameraSelected?'Камера · ':'Экран · ')+selected.name : '';
@@ -861,16 +883,23 @@ function renderStudio() {
   const rows=send.map(row=>{
     const group=node('div','send-row');
     group.append(node('span','',tr('Отправка · ')+row.name),node('strong','',row.value));
-    if(row.encoder)group.append(node('small','',tr('Кодировщик · ')+row.encoder));
+    if(row.encoder||typeof row.powerEfficient==='boolean'){
+      const codec=node('small','',tr('Кодировщик · ')+(row.encoder||tr('нет данных')));
+      if(typeof row.powerEfficient==='boolean')codec.title=tr('Энергоэффективный кодировщик WebRTC')+' · '+tr(row.powerEfficient?'да':'не отмечен');
+      group.append(codec);
+    }
     return group;
   });
   target.replaceChildren(...rows);
 }
-function stageFormat(value) {
+function stageFormat(value,presentation) {
   $('stageStats').textContent=value;
   $('playerFormat').textContent=value;
+  const detail=presentation?value+' · '+tr('Отображение проигрывателем (оценка)')+' · '+videoFormat(0,0,presentation.fps):value;
+  $('stageStats').title=detail;$('playerFormat').title=detail;
 }
 function renderStatistics() {
+  const presentation=stagePresentation(true);
   renderStudio();
   if ($('networkDialog').open && !$('helpNetwork').hidden && $('technicalReport').open && state.environment) $('mediaDiagnostics').textContent = voiceRoomReport();
   if (!state.session) { stageFormat('—'); $('diagnosticsText').textContent = ''; return; }
@@ -883,11 +912,11 @@ function renderStatistics() {
   if (!participant) { stageFormat('—'); return; }
   if (participant.id === state.session.selfId) {
     const s = screenTrack(participant)?.getSettings() || {};
-    stageFormat(s.width ? localCaptureFormat(s,participant.slot,state.stats,state.shareStarted)+tr(' · захват') : tr('Подготовка…'));
+    stageFormat(s.width ? localCaptureFormat(s,participant.slot,state.stats,state.shareStarted)+tr(' · захват') : tr('Подготовка…'),presentation);
   } else {
     const endpoint=state.stats.get(state.session.role==='host'?participant.id:state.session.hostId);
     const video=endpoint?.state==='connected' && endpoint.videos.find(v=>String(v.mid)===String(participant.slot*3+1));
-    stageFormat(video?.width?videoFormat(video.width,video.height,video.fps)+tr(' · приём'):tr('Ожидание кадров…'));
+    stageFormat(video?.width?videoFormat(video.width,video.height,video.fps)+tr(' · приём'):tr('Ожидание кадров…'),presentation);
   }
 }
 
@@ -968,7 +997,7 @@ function renderAvailability(){
     $('useStun').hidden=$('stunHint').hidden=!!settings.proxyOnly || !!settings.publicStun || configured.includes('stun');
   }
 }
-let firstFrameShown=false, frameTicket=0,frameTrack,framePeer;
+let firstFrameShown=false, frameTicket=0,frameTrack,framePeer,frameGeneration=0,frameReadyListener;
 let trayState;
 let audienceSignature='';
 function saveAudience(){

@@ -66,14 +66,26 @@ module.exports = async (host, guest) => {
     assert(healthy.frames>before.frames && healthy.audio>before.audio);
     console.log('PASS working direct-profile route survives simultaneous adapter-event burst with the same ICE generation, voice and decoded frames');
 
+    // A native NotifyRouteChange2 event can occur with unchanged interface
+    // bindings (for example a VPN changes only its split-tunnel routes).
+    // Exercise the new anonymous event shape without changing real routes.
+    const routeOnly={added:0,removed:0,changed:0,reason:'route-table'};
+    for(let i=0;i<3;i++){await Promise.all([networkChanged(host,routeOnly),networkChanged(guest,routeOnly)]);await wait(400);}
+    await wait(4500);
+    const routed=await guest.page.evaluate(sample);
+    assert.equal(routed.generation,healthy.generation,'healthy media was restarted solely because the route table changed');
+    assert.equal(routed.track,healthy.track);
+    assert(routed.audio>healthy.audio&&routed.frames>healthy.frames);
+    console.log('PASS anonymous route-table-only hints preserve the healthy ICE generation, audio, track and decoded input');
+
     // Exercise Electron's OS power notification while bindings remain
     // unchanged. This emits the real application's resume event handler only,
     // without suspending the user's computer or touching its network.
     for (const {app} of [host,guest])await app.evaluate(({powerMonitor})=>powerMonitor.emit('resume'));
     await wait(4500);
     const resumed=await guest.page.evaluate(sample);
-    assert.equal(resumed.generation,healthy.generation,'healthy media was restarted solely because the OS resumed');
-    assert(resumed.audio>healthy.audio&&resumed.frames>healthy.frames);
+    assert.equal(resumed.generation,routed.generation,'healthy media was restarted solely because the OS resumed');
+    assert(resumed.audio>routed.audio&&resumed.frames>routed.frames);
     console.log('PASS system resume with unchanged bindings preserves the media route and decoded input');
 
     // A transient interruption during interface settling must not churn ICE

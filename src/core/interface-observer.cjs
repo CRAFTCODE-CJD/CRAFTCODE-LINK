@@ -22,13 +22,28 @@ function compare(previous,next){
   return {added:Math.min(64,added),removed:Math.min(64,removed),changed:Math.min(64,changed)};
 }
 class InterfaceObserver {
-  constructor(read){this.read=read;this.previous=null;}
+  constructor(read,routes){this.read=read;this.routes=routes;this.previous=null;this.session=null;this.routeHint=false;}
   sample(){try{return snapshot(this.read());}catch{return null;}}
-  start(){this.previous=this.sample();}
-  stop(){this.previous=null;}
+  start(){
+    this.stop();
+    const session={};this.session=session;this.previous=this.sample();
+    // Hints may arrive concurrently with a room switch. Do not retain route
+    // details, queue every notification, or allow old callbacks into a room.
+    try{this.routes?.start(()=>{if(this.session===session)this.routeHint=true;});}catch{}
+  }
+  stop(){
+    const active=this.session;this.session=null;this.previous=null;this.routeHint=false;
+    if(active)try{this.routes?.stop();}catch{}
+  }
   poll(){
-    const next=this.sample();if(!next)return null;
-    const result=compare(this.previous,next);this.previous=next;return result;
+    if(!this.session)return null;
+    const route=this.routeHint;this.routeHint=false;
+    const next=this.sample();let result=null;
+    if(next){result=compare(this.previous,next);this.previous=next;}
+    // Route-only changes do not invent interface counts. Coalesce them into
+    // the same poll used for an address change; the owner still verifies its
+    // connection and keeps healthy media untouched.
+    return route?{...(result||{added:0,removed:0,changed:0}),reason:'route-table'}:result;
   }
 }
 module.exports={InterfaceObserver};

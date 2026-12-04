@@ -5,7 +5,7 @@ const {randomUUID}=require('node:crypto');
 const {publicCard,sign,verify,validCard}=require('./identity.cjs');
 const {BLOCK}=require('../files/storage.cjs');
 const {TokenBucket}=require('../core/protocol.cjs');
-const FILE_CHUNK=8*BLOCK,BASE_FRAME=48000,FILE_FRAME=4*Math.ceil(FILE_CHUNK/3)+1024;
+const FILE_CHUNK=8*BLOCK,FILE_WINDOW=8,BASE_FRAME=48000,FILE_FRAME=4*Math.ceil(FILE_CHUNK/3)+1024;
 class ContactLink {
   constructor(socket,route,binding,profile,expected,device,authenticated,packet,closed){
     this.socket=socket;this.route=route;this.binding=binding;
@@ -80,4 +80,4 @@ class ContactLink {
     wire.push(Buffer.from(m.data,'base64'));
   }
 }
-module.exports={ContactLink,FILE_CHUNK};
+module.exports={ContactLink,FILE_CHUNK,FILE_WINDOW};

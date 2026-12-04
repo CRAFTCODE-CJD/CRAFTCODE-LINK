@@ -54,7 +54,9 @@ async function run(){
       };
       const ctx=c.getContext('2d');
       let frame=0;
+      window.qaMoving=true;
       const draw=()=>{
+        if(!window.qaMoving)return;
         ctx.fillStyle='#171d21';ctx.fillRect(0,0,c.width,c.height);
         for(let i=0;i<140;i++){
           ctx.fillStyle='hsl('+((i*7)%360)+' 60% 55%)';
@@ -113,6 +115,46 @@ async function run(){
     console.log('PASS fullscreen receiver overlay',await guest.textContent('#playerFormat'));
     await guest.click('#exitPlayer');await guest.waitForFunction(()=>!document.fullscreenElement);
     assert(await guest.locator('#playerFormat').isHidden());
+  }
+  if(process.env.LINK_QA_PIPELINE==='1'){
+    await guest.selectOption('#watchBuffer','0');
+    await guest.waitForFunction(()=>window.qaPC.getTransceivers()[1].receiver.jitterBufferTarget===null);
+    await guest.waitForFunction(()=>/Отображение проигрывателем \(оценка\) · [1-9]\d*(?:,\d+)? FPS/.test(document.querySelector('#stageStats').title));
+    assert(await guest.locator('.voice-tile[data-slot="0"] .tile-screen-image').isVisible());
+    await clickPath(host,'#networkHelpBtn');
+    await host.waitForFunction(()=>/Кадровый конвейер за интервал[^\n]*кодирование кадров \d/.test(document.querySelector('#mediaDiagnostics').textContent));
+    await clickPath(guest,'#networkHelpBtn');
+    await guest.waitForFunction(()=>/Кадровый конвейер за интервал[^\n]*декодировано кадров \d/.test(document.querySelector('#mediaDiagnostics').textContent)&&document.querySelector('#mediaDiagnostics').textContent.includes('Отображение проигрывателем (оценка)'));
+    for(const [role,page] of [['host',host],['viewer',guest]]){
+      const lines=(await page.textContent('#mediaDiagnostics')).split('\n').filter(line=>/Кадровый конвейер|Отображение проигрывателем|Декодер WebRTC|Кодировщик WebRTC|Энергоэффективный|Очередь пакетов до сокета|Ключевых кадров|Состояния ограничения/.test(line));
+      assert(lines.length>0);console.log('PASS actual renderer diagnostic pipeline '+role+' '+JSON.stringify(lines));
+      await page.click('#closeNetworkDialog');
+    }
+    await guest.evaluate(()=>{
+      const original=CanvasRenderingContext2D.prototype.drawImage;
+      window.qaThumbnailDraws=0;
+      CanvasRenderingContext2D.prototype.drawImage=function(...args){
+        if(this.canvas.classList.contains('tile-screen-image'))window.qaThumbnailDraws++;
+        return original.apply(this,args);
+      };
+    });
+    await guest.waitForFunction(()=>qaThumbnailDraws>0);
+    await host.evaluate(()=>{qaMoving=false;});
+    await new Promise(resolve=>setTimeout(resolve,3000));
+    const frozen=await snapshot(guest,'inbound'),copies=await guest.evaluate(()=>qaThumbnailDraws);
+    await new Promise(resolve=>setTimeout(resolve,3300));
+    assert.equal((await snapshot(guest,'inbound')).frames,frozen.frames,'the synthetic static source should not deliver a new decoded frame');
+    assert.equal(await guest.evaluate(()=>qaThumbnailDraws),copies,'no redundant thumbnail copy while the player has no new frame');
+    await host.evaluate(()=>{qaMoving=true;});
+    await guest.waitForFunction(before=>qaThumbnailDraws>before,copies);
+    await guest.click('#closeScreenView');
+    await guest.waitForFunction(()=>document.querySelector('#remoteVideo').srcObject===null);
+    const closed=await guest.evaluate(()=>qaThumbnailDraws);
+    await new Promise(resolve=>setTimeout(resolve,1700));
+    assert.equal(await guest.evaluate(()=>qaThumbnailDraws),closed,'closed view cannot schedule an old thumbnail');
+    assert.equal(await guest.locator('.tile-screen-image').count(),0);
+    console.log('PASS visible preview requests new frames only, static/source resumed and closed-view cleanup');
+    return;
   }
   if(process.env.LINK_QA_SHORT)return;
   await guest.selectOption('#watchBuffer','1000');

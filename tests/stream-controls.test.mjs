@@ -41,9 +41,9 @@ test('inspector selects only own fresh outbound tracks for each endpoint and sep
  const session={role:'guest',selfId:'guest',hostId:'host'};
  const peers=[{id:'host',slot:0,name:'Анна'},{id:'guest',slot:1,name:'Иван'},{id:'third',slot:2,name:'Борис'}];
  const now=Date.now(),sample={sampledAt:new Date(now).toISOString(),state:'connected',video:[
-  {direction:'in',mid:'4',mbps:33},{direction:'out',mid:'1',mbps:28},{direction:'out',mid:'4',fps:24,width:1280,height:720,mbps:2.5,encoder:'test'}]};
+  {direction:'in',mid:'4',mbps:33},{direction:'out',mid:'1',mbps:28},{direction:'out',mid:'4',fps:24,width:1280,height:720,mbps:2.5,encoder:'libvpx private-test-details',pipeline:{powerEfficient:false}}]};
  const stats=new Map([['host',sample]]);const view=()=>outgoingScreens(peers,session,stats,now-2000,now);
- assert.deepEqual(view(),[{name:'Анна',value:'1280 × 720 · 24 FPS · 2,5 Мбит/с',encoder:'test'}]);
+ assert.deepEqual(view(),[{name:'Анна',value:'1280 × 720 · 24 FPS · 2,5 Мбит/с',encoder:'libvpx',powerEfficient:false}]);
  sample.video[2].mbps=0;assert.match(view()[0].value,/Новых видеоданных/);assert.equal(view()[0].encoder,null);
  sample.sampledAt=new Date(now-10000).toISOString();assert(!view()[0].value.includes('Мбит'));
  assert.equal(outgoingScreens([peers[1]],session,stats,now,now).length,0);

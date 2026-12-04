@@ -1,11 +1,12 @@
 import {tr} from './locale.mjs';
 import {journalLines} from './network-journal.mjs';
+import {videoImplementation} from './video-stats.mjs';
 
 const INSTALL_STATUS={ok:'Важные компоненты установки согласованы',mismatch:'Компоненты установки не совпадают. Восстановите приложение официальным установщиком.',
   unavailable:'Не удалось проверить компоненты установки. Проверьте установку перед обращением в поддержку.'};
 const INSTALL_ISSUES={'build-info':'сведения о сборке','build-version':'версия сборки','build-runtime':'версия среды выполнения',
   'package-version':'версия приложения','catalog-invalid':'список компонентов','app-executable':'исполняемый файл','application-source':'файлы приложения',
-  'media-helper':'помощник медиа','audio-helper':'помощник звука','lan-helper':'помощник игровой LAN','lan-driver':'драйвер игровой LAN',
+  'media-helper':'помощник медиа','audio-helper':'помощник звука','route-helper':'помощник сетевых маршрутов','lan-helper':'помощник игровой LAN','lan-driver':'драйвер игровой LAN',
   'read-failed':'чтение компонентов','package-metadata':'метаданные приложения'};
 export function installationMessage(installation){
   if(!installation||typeof installation.status!=='string'||!Object.hasOwn(INSTALL_STATUS,installation.status))return '';
@@ -24,7 +25,7 @@ export function routeProblem(samples, { publicStun, proxyOnly }) {
   return { stalled: stalled.length > 0, hostOnly, offerStun, noRelay };
 }
 
-export function roomReport({ media, selectedPeerId, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery, routeTimeline }) {
+export function roomReport({ media, selectedPeerId, playback, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery, routeTimeline }) {
   const audio = protectedSound?.track?.readyState === 'live';
   const localSlot = peers.find(p => p.id === session?.selfId)?.slot;
   const lines = [
@@ -82,6 +83,12 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
   const capture=screenStream?.getVideoTracks()[0]?.getSettings();
   if(capture)lines.push(tr('Настройки захвата ')+(capture.width??'—')+'×'+(capture.height??'—')+' · '+(capture.frameRate??'—')+' FPS');
   const metric=(v,digits=1)=>Number.isFinite(v)?v.toFixed(digits):'—';
+  const nonnegative=v=>Number.isFinite(v)&&v>=0;
+  const shown=peers.find(p=>p.id===selectedPeerId&&p.sharing);
+  if(shown&&playback?.slot===shown.slot&&Number.isInteger(playback.slot)&&playback.slot>=0&&playback.slot<=7&&
+    nonnegative(playback.fps)&&Number.isSafeInteger(playback.dropped)&&playback.dropped>=0&&nonnegative(playback.seconds)&&playback.seconds>=1&&playback.seconds<=10){
+    lines.push(tr('Отображение проигрывателем (оценка)')+' · '+tr('слот ')+playback.slot+' · '+metric(playback.fps)+' FPS · '+tr('пропущено проигрывателем')+' '+playback.dropped+' · '+tr('за интервал')+' '+metric(playback.seconds)+tr(' с'));
+  }
   const reasons={cpu:tr('процессор'),bandwidth:tr('сеть'),none:tr('нет'),other:tr('другое')};
   const remotes = peers.filter(p => p.slot !== localSlot);
   const endpoints = session?.role === 'host' ? remotes : remotes.filter(p => p.id === session?.hostId);
@@ -125,7 +132,9 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
       const out=v.direction==='out';
       lines.push((out?tr('Отправка'):tr('Приём'))+tr(' видео · слот ')+Math.floor(Number(v.mid)/3)+' · '+(v.codec || '—')+
         ' · '+(v.width || '—')+'×'+(v.height || '—')+' · '+metric(v.fps)+' FPS · '+metric(v.mbps,2)+tr(' Мбит/с'));
-      if(out && v.encoder)lines.push(tr('  Кодировщик WebRTC · ')+v.encoder);
+      const family=videoImplementation(out?v.encoder:v.decoder),pipe=v.pipeline;
+      if(family)lines.push(tr(out?'  Кодировщик WebRTC · ':'  Декодер WebRTC · ')+(family==='other'?tr('другой'):family));
+      if(typeof pipe?.powerEfficient==='boolean')lines.push(tr(out?'Энергоэффективный кодировщик WebRTC':'Энергоэффективный декодер WebRTC')+' · '+tr(pipe.powerEfficient?'да':'не отмечен'));
       if(out){
         const slot=Math.floor(Number(v.mid)/3);
         const profile=slot===localSlot?{fps:sample.fpsLimit,bitrate:sample.bitrateLimit}:media?.endpoints?.get(peers.find(p=>p.slot===slot)?.id)?.shareProfile;
@@ -139,6 +148,18 @@ export function roomReport({ media, selectedPeerId, graphics, environment, sessi
           tr(' · замираний ')+metric(w.freezes,0)+tr(' · время замираний ')+metric(w.freezeSeconds)+tr(' с'));
       }
       if(!out)lines.push(tr('  За весь поток · пропущено кадров ')+metric(v.dropped,0)+tr(' · замираний ')+metric(v.freezes,0));
+      if(pipe&&nonnegative(pipe.seconds)&&pipe.seconds>0&&pipe.seconds<=10){
+        const rates=out?[[tr('захват'),pipe.captureFps],[tr('кодирование кадров'),pipe.encodedFps],[tr('отправка кадров'),pipe.sentFps]]:
+          [[tr('получено кадров'),pipe.receivedFps],[tr('декодировано кадров'),pipe.decodedFps]];
+        if(rates.some(([,rate])=>nonnegative(rate)))lines.push(tr('  Кадровый конвейер за интервал')+' '+metric(pipe.seconds)+tr(' с')+' · '+rates.map(([label,rate])=>label+' '+metric(nonnegative(rate)?rate:null)+' FPS').join(' · '));
+        if(!out&&nonnegative(pipe.droppedFrames))lines.push(tr('  Пропущено кадров WebRTC за интервал')+' · '+metric(pipe.droppedFrames,0));
+        if(out){
+          if(nonnegative(pipe.sendQueueMs))lines.push(tr('  Очередь пакетов до сокета')+' · '+metric(pipe.sendQueueMs,2)+tr(' мс/пакет'));
+          if(nonnegative(pipe.keyFrames)||nonnegative(pipe.resolutionChanges))lines.push(tr('  Ключевых кадров за интервал')+' '+metric(nonnegative(pipe.keyFrames)?pipe.keyFrames:null,0)+' · '+tr('изменений разрешения')+' '+metric(nonnegative(pipe.resolutionChanges)?pipe.resolutionChanges:null,0));
+          const limits=pipe.limitationSeconds;
+          if(limits&&['none','cpu','bandwidth','other'].some(key=>nonnegative(limits[key])))lines.push(tr('  Состояния ограничения за интервал')+' · '+['none','cpu','bandwidth','other'].map(key=>reasons[key]+' '+metric(nonnegative(limits[key])?limits[key]:null)+tr(' с')).join(' · '));
+        }
+      }
       if(!out && Number.isFinite(v.bufferMs))lines.push(tr('  Видео в буфере · ')+metric(v.bufferMs,0)+tr(' мс'));
       lines.push('  '+(out?tr('Кодирование'):tr('Декодирование'))+' '+metric(v.workMs)+tr(' мс/кадр'));
       lines.push(tr('  За весь поток · потери пакетов ')+metric(v.lost,0)+tr(' · джиттер ')+metric(v.jitterMs)+tr(' мс'));

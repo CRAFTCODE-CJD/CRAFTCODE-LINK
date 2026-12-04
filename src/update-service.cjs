@@ -10,8 +10,10 @@ const busyMessage='Дождитесь завершения текущей опе
 const platformMessage='Этот установщик предназначен для Windows x64.';
 
 class UpdateService {
-  constructor({directory,cache,current,allowed,supported,scheduled,changed,announce,install,openExternal,fetcher=fetch,now=Date.now}){
-    Object.assign(this,{cache,current,allowed,supported,scheduled,changed,announce,install,openExternal,fetcher,now});
+  constructor({directory,cache,current,allowed,supported,scheduled,changed,announce,install,openExternal,fetcher=fetch,now=Date.now,publisherKey}){
+    // publisherKey is a trusted internal dependency used by isolated tests.
+    // The production main process never receives this value from any IPC.
+    Object.assign(this,{cache,current,allowed,supported,scheduled,changed,announce,install,openExternal,fetcher,now,publisherKey});
     this.file=path.join(directory,'release-check-v1.json');
     this.preferences={automatic:true,checked:0,retryAt:0,offer:null,pending:null,announced:''};
     try{
@@ -92,7 +94,7 @@ class UpdateService {
     const request=this.start('checking');this.background=background;this.release=null;
     try{
       this.save({...this.preferences,checked:this.now(),retryAt:0});
-      const result=await lookup(this.current,this.fetcher,AbortSignal.any([request.signal,AbortSignal.timeout(15000)]));
+      const result=await lookup(this.current,this.fetcher,AbortSignal.any([request.signal,AbortSignal.timeout(15000)]),this.publisherKey);
       request.signal.throwIfAborted();if(!this.allowed())throw Error(tr(strictMessage));
       const offer=savedOffer(result.release,this.current);
       this.save({...this.preferences,offer,announced:!background&&offer?offer.version:this.preferences.announced});
@@ -122,7 +124,7 @@ class UpdateService {
       if(!this.release){
         // After a restart only the user's selection is persisted. Resolve the URL and hash from the publisher.
         const lookupSignal=AbortSignal.any([request.signal,AbortSignal.timeout(15000)]);
-        const result=await lookup(this.current,this.fetcher,lookupSignal);
+        const result=await lookup(this.current,this.fetcher,lookupSignal,this.publisherKey);
         request.signal.throwIfAborted();
         this.release=result.release||null;
         const found=savedOffer(this.release,this.current);

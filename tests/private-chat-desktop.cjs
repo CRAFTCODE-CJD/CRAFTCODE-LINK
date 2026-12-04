@@ -63,6 +63,11 @@ async function run(){
       Tray.prototype.displayBalloon=()=>{};
       shell.openExternal=async url=>{globalThis.testExternal=url;};
       globalThis.testWebRequests=[];
+      const updateFixture=process.env.LINK_QA_MESSENGER_FLOW==='1'?require(${JSON.stringify(path.join(__dirname,'signed-update-fixture.cjs'))}):null;
+      if(updateFixture){
+        const updater=ownRequire('./src/release-update.cjs'),register=updater.registerUpdates;
+        updater.registerUpdates=options=>register({...options,publisherKey:updateFixture.publisherKey});
+      }
       globalThis.fetch=async (url,options={})=>{
         globalThis.testWebRequests.push(String(url));
         if(String(url).startsWith('https://www.youtube.com/oembed?'))return Response.json({title:'Тестовый ролик',author_name:'Автор',thumbnail_url:'ignored'});
@@ -72,6 +77,7 @@ async function run(){
           const bytes=Buffer.from('MZ test bytes only');
           if(String(url)===home+'/releases/latest')return Response.redirect(home+'/releases/tag/v0.8.0',302);
           if(String(url)===prefix+'-SHA256SUMS.txt')return new Response(require('node:crypto').createHash('sha256').update(bytes).digest('hex')+'  CRAFTCODE-LINK-0.8.0-Setup-x64.exe');
+          if(String(url)===prefix+'-Offline-x64.linkupdate')return updateFixture.signedPackageResponse('0.8.0',bytes);
           if(String(url)===prefix+'-Setup-x64.exe'){
             if(options.method==='HEAD')return new Response(null,{headers:{'Content-Length':String(bytes.length)}});
             globalThis.testInstallerGets=(globalThis.testInstallerGets||0)+1;return new Response(bytes);

@@ -10,7 +10,8 @@ const root=path.resolve(__dirname,'..'),pause=ms=>new Promise(resolve=>setTimeou
 async function runDesktop(){
   const {app,dialog,Notification,Tray}=require('electron');
   const {home,latestURL}=require('../src/github-releases.cjs'),version='99.1.0';
-  const prefix=home+'/releases/download/v'+version+'/CRAFTCODE-LINK-'+version,installer=prefix+'-Setup-x64.exe',sumsURL=prefix+'-SHA256SUMS.txt';
+  const {publisherKey,signedPackageResponse}=require('./signed-update-fixture.cjs');
+  const prefix=home+'/releases/download/v'+version+'/CRAFTCODE-LINK-'+version,installer=prefix+'-Setup-x64.exe',sumsURL=prefix+'-SHA256SUMS.txt',offlineURL=prefix+'-Offline-x64.linkupdate';
   const data=Buffer.alloc(48*1024,0x24);data.write('MZ');
   const digest=createHash('sha256').update(data).digest('hex');
   const calls=[],balloons=[],ranges=[];let confirmations=0,visibleRequests=0,errorResponse=false,damaged=false,disconnect=false,fixtureTray;
@@ -25,6 +26,7 @@ async function runDesktop(){
   dialog.showMessageBox=async()=>{confirmations++;return {response:0};};
   const release=require('../src/release-update.cjs'),register=release.registerUpdates;
   release.registerUpdates=options=>register({...options,
+    publisherKey,
     app:{getVersion:app.getVersion,getPath:app.getPath.bind(app),quit:()=>assert.fail('Unexpected quit for update'),isPackaged:true},
     launcher:()=>assert.fail('Unexpected OS launch'),fetcher:(url,{signal,method,headers})=>{
       calls.push([method,url]);
@@ -33,6 +35,7 @@ async function runDesktop(){
         return Response.redirect(home+'/releases/tag/v'+version,302);
       }
       if(url===sumsURL)return new Response(digest+'  CRAFTCODE-LINK-'+version+'-Setup-x64.exe');
+      if(url===offlineURL){assert.equal(new Headers(headers).get('range'),'bytes=0-511');return signedPackageResponse(version,data);}
       assert.equal(url,installer);
       if(method==='HEAD')return new Response(null,{headers:{'Content-Length':String(data.length)}});
       const range=new Headers(headers).get('Range'),half=data.length/2;
@@ -67,7 +70,7 @@ async function runDesktop(){
     // scheduler delay. No window, native dialog, download or installer starts.
     await until('document.querySelector("#githubDownload").hidden===false',35000);
     assert.equal(win.isVisible(),false);assert.equal(visibleRequests,initialShows);assert.equal(confirmations,0);
-    assert.deepEqual(calls,[['HEAD',latestURL],['GET',sumsURL],['HEAD',installer]]);assert.equal(await js('document.querySelector("#networkDialog").open'),false);
+    assert.deepEqual(calls,[['HEAD',latestURL],['GET',sumsURL],['HEAD',installer],['GET',offlineURL]]);assert.equal(await js('document.querySelector("#networkDialog").open'),false);
     assert.equal(balloons.length,1);assert.match(balloons[0].content,/99\.1\.0/);
     assert.ok(balloons[0].noSound&&balloons[0].respectQuietTime);
     await js('document.querySelector("#closeInternet").click()');

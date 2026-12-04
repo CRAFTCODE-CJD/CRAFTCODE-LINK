@@ -38,7 +38,7 @@ async function cleanup(dir,{strict=false}={}){
     await removeStage(path.join(dir,e.name)).catch(e=>{if(strict)throw e;});
 }
 function registerUpdates({handle,app,dialog,window,allowed,updateBlocker,gameRoom,leaveGame,changed,announce,openExternal,
-  supported=process.platform==='win32'&&process.arch==='x64',fetcher,launcher=spawn}){
+  supported=process.platform==='win32'&&process.arch==='x64',fetcher,launcher=spawn,publisherKey}){
   const dir=path.join(app.getPath('userData'),'update-cache');
   let busy=false,launching=false,closed=false;
   function ensureAvailable(){
@@ -69,7 +69,7 @@ function registerUpdates({handle,app,dialog,window,allowed,updateBlocker,gameRoo
     }finally{if(copy){launching=false;await removeStage(path.dirname(copy));}}
   }
   const hub=new UpdateService({directory:app.getPath('userData'),cache:dir,current:app.getVersion(),allowed,supported,
-    scheduled:app.isPackaged===true,changed,announce,openExternal,fetcher,install:async(file,expected)=>{
+    scheduled:app.isPackaged===true,changed,announce,openExternal,fetcher,publisherKey,install:async(file,expected)=>{
       if(busy)throw Error(tr('Обновление уже открыто.'));
       busy=true;try{return await confirmInstall(file,expected);}finally{busy=false;}
     }});

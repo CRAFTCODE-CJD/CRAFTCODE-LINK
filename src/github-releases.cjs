@@ -2,6 +2,7 @@
 const fs=require('node:fs/promises');
 const {receiveInstaller,partialSize,cleanupPartials}=require('./update-download.cjs');
 const {stableVersion,newerVersion,installerName}=require('./release-version.cjs');
+const {signedUpdateHeader,headerPrefixBytes}=require('./offline-update.cjs');
 const {repository,donationURL}=require('./project-links.json');
 
 const home='https://github.com/'+repository;
@@ -55,7 +56,44 @@ async function releaseAsset(url,method,fetcher,signal,headers){
     url=target.href;
   }
 }
-async function lookup(current,fetcher,signal){
+const positiveLength=value=>typeof value==='string'&&/^[1-9]\d{0,8}$/.test(value)?Number(value):0;
+async function publisherManifest(url,fetcher,signal,key){
+  // The official offline package already has a signed, bounded header. Fetch
+  // only that prefix; never download another full installer merely to check
+  // its authenticity. Range-less servers are allowed only with a known size.
+  const res=await releaseAsset(url,'GET',fetcher,signal,{'Accept-Encoding':'identity',Range:`bytes=0-${headerPrefixBytes-1}`});
+  const encoding=res.headers.get('content-encoding');
+  let total=0,expected=0;
+  if(res.status===206){
+    const range=/^bytes 0-(\d{1,3})\/([1-9]\d{0,8})$/.exec(res.headers.get('content-range')||'');
+    if(range){total=Number(range[2]);expected=Number(range[1])+1;}
+    if(expected!==Math.min(total,headerPrefixBytes) ||
+      res.headers.has('content-length')&&positiveLength(res.headers.get('content-length'))!==expected)total=0;
+  }else if(res.status===200){total=positiveLength(res.headers.get('content-length'));expected=Math.min(total,headerPrefixBytes);}
+  if(!res.body || total<2 || total>maxSize+headerPrefixBytes || (encoding&&encoding.toLowerCase()!=='identity')){
+    await res.body?.cancel();throw invalid();
+  }
+  const reader=res.body.getReader(),prefix=Buffer.alloc(expected);
+  let received=0,overlong=false;
+  try{
+    while(received<expected){
+      const {done,value}=await reader.read();
+      if(done)break;
+      if(res.status===206&&value.byteLength>expected-received){overlong=true;break;}
+      const count=Math.min(value.byteLength,expected-received);
+      prefix.set(value.subarray(0,count),received);received+=count;
+    }
+  }catch(e){
+    signal.throwIfAborted();
+    throw Object.assign(unavailable(),{retryable:true,cause:e});
+  }finally{await reader.cancel().catch(()=>{});}
+  if(overlong||received!==expected)throw invalid();
+  let manifest;
+  try{manifest=signedUpdateHeader(prefix,key);}catch{throw invalid();}
+  if(total!==manifest.bytes+manifest.offset)throw invalid();
+  return manifest;
+}
+async function lookup(current,fetcher,signal,publisherKey){
   if(!stableVersion(current))throw unavailable();
   // GitHub's public permalink points directly to the latest stable tag.
   // A current installation needs one HEAD and no release assets or REST quota.
@@ -92,6 +130,10 @@ async function lookup(current,fetcher,signal){
   await info.body?.cancel();
   const bytes=Number(info.headers.get('content-length'));
   if(info.status!==200||!Number.isSafeInteger(bytes)||bytes<2||bytes>maxSize)throw invalid();
+  const manifest=await publisherManifest(assetPrefix+'-Offline-x64.linkupdate',fetcher,signal,publisherKey);
+  // GitHub checksums support older clients. Our independent publisher key
+  // authenticates the same version/size/digest even on the online path.
+  if(manifest.version!==version||manifest.name!==name||manifest.sha!==sha||manifest.bytes!==bytes)throw invalid();
   return {phase:'available',release:{version,name,sha,size:bytes,url}};
 }
 async function download(release,dir,fetcher,signal,progress,options){

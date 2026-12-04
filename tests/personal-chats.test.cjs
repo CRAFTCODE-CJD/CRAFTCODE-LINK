@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),tls=require('node:tls');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net'),tls=require('node:tls');
 const crypto=require('node:crypto'),{once}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
 const {DirectService}=require('../src/direct/service.cjs');
@@ -8,6 +8,7 @@ const {ProfileStore,friend}=require('../src/direct/identity.cjs');
 const {chatCommand}=require('../src/direct/personal-chats.cjs');
 const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
 const {createRoomCertificate,fingerprintOf}=require('../src/core/certificate.cjs');
+const {FILE_CHUNK,FILE_WINDOW}=require('../src/direct/links.cjs');
 
 const certificate=createRoomCertificate();
 const history=(s,peer)=>chatCommand(s,{op:'chat-history',id:peer.me.id});
@@ -38,20 +39,60 @@ function lab(t){
     service.chatEvents=events;return service;
   };
 }
-async function connect(a,b){
+// Test-only private TCP forwarder. Delay both directions without serially
+// stalling each segment or touching Windows routing/firewall/VPN. The real
+// peers still complete and authenticate their ordinary TLS 1.3 session.
+async function delayedTcp(target,latencyMs){
+  const proxy=net.createServer(client=>{
+    const server=net.connect({host:'127.0.0.1',port:target}),cleanups=[];
+    let closed=false;
+    const close=()=>{
+      if(closed)return;closed=true;
+      for(const cleanup of cleanups)cleanup();client.destroy();server.destroy();
+    };
+    for(const s of [client,server]){s.on('error',close);s.once('close',close);}
+    function direction(source,dest){
+      const queue=[];let queued=0,timer=null,blocked=false;
+      cleanups.push(()=>{clearTimeout(timer);queue.length=0;queued=0;});
+      function flush(){
+        if(closed||blocked||timer)return;
+        while(queue.length){
+          const item=queue[0],wait=item.at-performance.now();
+          if(wait>0){timer=setTimeout(()=>{timer=null;flush();},Math.ceil(wait));return;}
+          queue.shift();queued-=item.bytes.length;
+          if(!dest.write(item.bytes)){
+            blocked=true;source.pause();dest.once('drain',()=>{blocked=false;if(queued<2*1024**2)source.resume();flush();});return;
+          }
+        }
+        if(queued<2*1024**2)source.resume();
+      }
+      source.on('data',bytes=>{
+        if(closed)return;
+        queue.push({at:performance.now()+latencyMs,bytes});queued+=bytes.length;
+        if(queued>8*1024**2){close();return;}
+        if(queued>=4*1024**2)source.pause();flush();
+      });
+    }
+    direction(client,server);direction(server,client);
+  });
+  proxy.listen(0,'127.0.0.1');await once(proxy,'listening');return proxy;
+}
+async function connect(a,b,latencyMs=0){
   const cert=await certificate;
   const binding=s=>s.exportKeyingMaterial(32,'CRAFTCODE LINK LAN').toString('hex');
   const server=tls.createServer({key:cert.key,cert:cert.cert,minVersion:'TLSv1.3'},sock=>a.attach(sock,'lan',binding(sock),b.me.id,b.me.device));
   server.listen(0,'127.0.0.1');await once(server,'listening');
+  let proxy;
   try{
-    const sock=tls.connect({host:'127.0.0.1',port:server.address().port,minVersion:'TLSv1.3',rejectUnauthorized:false});
+    if(latencyMs)proxy=await delayedTcp(server.address().port,latencyMs);
+    const sock=tls.connect({host:'127.0.0.1',port:(proxy||server).address().port,minVersion:'TLSv1.3',rejectUnauthorized:false});
     await once(sock,'secureConnect');assert.equal(fingerprintOf(sock.getPeerCertificate().raw),cert.fingerprint);
     b.attach(sock,'lan',binding(sock),a.me.id,a.me.device);
     await wait(()=>a.linksTo(b.me.id).some(l=>l.card.device===b.me.device) && b.linksTo(a.me.id).length);
-  }finally{server.close();}
+  }finally{proxy?.close();server.close();}
 }
-async function befriend(a,b){
-  a.add(b.card());await connect(a,b);await wait(()=>b.requests.has(a.me.id));b.answer(a.me.id,true);
+async function befriend(a,b,latencyMs=0){
+  a.add(b.card());await connect(a,b,latencyMs);await wait(()=>b.requests.has(a.me.id));b.answer(a.me.id,true);
   await wait(()=>a.snapshot().friends[0]?.chat.supported && b.snapshot().friends[0]?.chat.supported);
 }
 
@@ -78,6 +119,154 @@ test('measured private attachment transfer over loopback TLS verifies every rece
   for await(const block of fs.createReadStream(saved))actual.update(block);
   const sha=actual.digest('hex');assert.equal(sha,expected.digest('hex'));
   t.diagnostic(`${size} bytes, loopback TLS, explicit download to verified save: ${Math.round(elapsed)} ms (${(mib*1000/elapsed).toFixed(2)} MiB/s), SHA-256 ${sha}`);
+});
+
+test('negotiated personal file windows improve useful throughput on a delayed real TLS link; 0.7.31 fallback keeps the one-block protocol',async t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'link-dm-window-rate-')),open=lab(t);
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+  const data=crypto.randomBytes(3*1024**2+37),source=path.join(temp,'sample.bin');fs.writeFileSync(source,data);
+  const expected=crypto.createHash('sha256').update(data).digest('hex'),blocks=Math.ceil(data.length/FILE_CHUNK);
+  const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
+  async function run(latency,window){
+    const tag=latency+'-'+window,downloads=path.join(temp,tag);fs.mkdirSync(downloads);
+    const io={downloads:()=>downloads,choose:async()=>source,reveal:p=>p};
+    const a=open('a-'+tag,'Sender',io),b=open('b-'+tag,'Recipient',io);
+    if(!window)for(const peer of [a,b]){
+      const signal=peer.friendSignal.bind(peer);peer.friendSignal=kind=>{const m=signal(kind);delete m.fileWindows;return m;};
+    }
+    await befriend(a,b,latency);
+    const sender=a.linksTo(b.me.id)[0],receiver=b.linksTo(a.me.id)[0];
+    assert(sender.fileChunks&&receiver.fileChunks);assert.equal(sender.fileWindows,window);assert.equal(receiver.fileWindows,window);
+    const requests=[],responses=[],sendRequest=receiver.send.bind(receiver),sendResponse=sender.send.bind(sender);
+    receiver.send=m=>{
+      if(m.kind==='friend-file'&&['get-chunk','get-window'].includes(m.op))requests.push({op:m.op,pos:m.pos,count:m.count});
+      return sendRequest(m);
+    };
+    sender.send=m=>{
+      if(m.kind==='friend-file'&&m.op==='chunk')responses.push(m.pos);
+      return sendResponse(m);
+    };
+    try{
+      await action(a,b,'offer');await wait(()=>history(b,a).messages[0]?.attachment.state==='offered');
+      assert.deepEqual(fs.readdirSync(downloads),[]);assert.equal(requests.length,0);assert.equal(responses.length,0);
+      const messageId=history(b,a).messages[0].id,start=performance.now();
+      await action(b,a,'download',{messageId});
+      const row=()=>history(b,a).messages.find(m=>m.id===messageId);
+      await wait(()=>responses.length>0,10000);
+      // The control/chat stream remains usable during a granted bulk window.
+      const chatId=crypto.randomUUID();send(a,b,'Chat remains available',chatId);
+      await wait(()=>row().attachment.state==='saved',20000);
+      const elapsed=performance.now()-start;
+      await wait(()=>history(a,b).messages.find(m=>m.id===chatId)?.status==='delivered',10000);
+      const saved=await action(b,a,'reveal',{messageId});assert.equal(crypto.createHash('sha256').update(fs.readFileSync(saved)).digest('hex'),expected);
+      assert.equal(responses.length,blocks);assert(responses.every((pos,n)=>pos===n*FILE_CHUNK));
+      const count=window?FILE_WINDOW:1;
+      assert.equal(requests.length,Math.ceil(blocks/count));
+      assert(requests.every((r,n)=>r.op===(window?'get-window':'get-chunk')&&r.pos===n*count*FILE_CHUNK&&
+        (window?r.count===Math.min(count,blocks-n*count):r.count===undefined)));
+      return {elapsed,requests:requests.length};
+    }finally{await Promise.all([a.stop(),b.stop()]);}
+  }
+  for(const latency of [50,100]){
+    const old=await run(latency,false),next=await run(latency,true);
+    t.diagnostic(`Private fixture RTT ${2*latency}ms: ${data.length} verified bytes, legacy ${Math.round(old.elapsed)}ms/${old.requests} grants (${(data.length/1024**2*1000/old.elapsed).toFixed(2)} MiB/s), window ${Math.round(next.elapsed)}ms/${next.requests} grants (${(data.length/1024**2*1000/next.elapsed).toFixed(2)} MiB/s), x${(old.elapsed/next.elapsed).toFixed(2)}`);
+    assert(next.elapsed<old.elapsed,'multi-block window should reduce the RTT-bound transfer time');
+  }
+});
+
+test('personal file windows admit only granted blocks, retain bounded out-of-order data and discard them on cancel',async t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'link-dm-window-bounds-')),open=lab(t);
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+  const data=crypto.randomBytes((FILE_WINDOW+1)*FILE_CHUNK+37),source=path.join(temp,'sample.bin'),downloads=path.join(temp,'downloads');
+  fs.writeFileSync(source,data);fs.mkdirSync(downloads);
+  const io={downloads:()=>downloads,choose:async()=>source,reveal:p=>p};
+  const a=open('a','Sender',io),b=open('b','Recipient',io);await befriend(a,b);
+  const sender=a.linksTo(b.me.id)[0],receiver=b.linksTo(a.me.id)[0],sendRequest=receiver.send.bind(receiver),sendResponse=sender.send.bind(sender);
+  assert(sender.fileWindows&&receiver.fileWindows);
+  const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
+  await action(a,b,'offer');await wait(()=>history(b,a).messages[0]?.attachment.state==='offered');
+  const messageId=history(b,a).messages[0].id;
+  // Invalid requests are rejected before creating a read task. Only the
+  // ordinary negotiated transfer below may start one for this offer.
+  const malformed={kind:'friend-file',to:a.me.id,id:messageId,token:crypto.randomUUID(),op:'get-window'};
+  await a.chats.files.receive(sender,{...malformed,pos:0,count:FILE_WINDOW+1});
+  await a.chats.files.receive(sender,{...malformed,pos:FILE_CHUNK,count:1});
+  await a.chats.files.receive(sender,{...malformed,pos:0,count:1.5});
+  assert(!a.chats.files.find('send',b.me.id,messageId));
+  let held,release=false,duplicateRequest=false,emitted=[];
+  sender.send=m=>{
+    if(m.kind==='friend-file'&&m.op==='chunk'){
+      emitted.push(m.pos);
+      if(m.pos===0&&!held){held=m;return true;}
+      if(m.pos===FILE_CHUNK&&release){
+        // Force two consecutive chunks to arrive out of order. Respect
+        // actual socket backpressure even for this fixture's delayed frame.
+        const first=held;held=null;const ok=sendResponse(m);
+        void (async()=>{
+          await delay(3);
+          if(sender.writeBlocked&&!sender.socket.destroyed)await once(sender.socket,'drain');
+          if(!sender.socket.destroyed)sendResponse(first);
+          // The receiver ignores a duplicate pending offset; inject it via
+          // its same parser handler rather than overfilling the TLS queue.
+          await b.chats.files.receive(receiver,m);
+        })().catch(()=>{});
+        return ok;
+      }
+    }
+    return sendResponse(m);
+  };
+  receiver.send=m=>{
+    const ok=sendRequest(m);
+    if(m.kind==='friend-file'&&m.op==='get-window'&&!m.pos&&!duplicateRequest){duplicateRequest=true;sendRequest(m);}
+    return ok;
+  };
+  await action(b,a,'download',{messageId});
+  const transfer=()=>b.chats.files.find('download',a.me.id,messageId);
+  await wait(()=>transfer()?.blocks.size>=2);
+  const task=transfer();assert.equal(task.pos,0);assert.equal(task.pending.size+task.blocks.size,FILE_WINDOW);
+  assert(task.blocks.size<=FILE_WINDOW);assert([...task.blocks.values()].reduce((sum,b)=>sum+b.length,0)<=FILE_WINDOW*FILE_CHUNK);
+  const stale=held;assert(stale);const folder=path.join(downloads,'CRAFTCODE LINK','DM-'+a.me.id.slice(0,12));
+  await action(b,a,'cancel',{messageId});
+  assert.equal(task.pending.size,0);assert.equal(task.blocks.size,0);assert.deepEqual(fs.readdirSync(folder),[]);
+  await wait(()=>!a.chats.files.find('send',b.me.id,messageId));
+  // Late bytes from the cancelled window cannot resurrect its part or fill
+  // the next transfer's buffers. Retry uses a new token and saves exact bytes.
+  sendResponse(stale);held=null;release=true;duplicateRequest=false;emitted=[];
+  await action(b,a,'download',{messageId});
+  try{await wait(()=>history(b,a).messages[0].attachment.state==='saved',10000);}
+  catch(error){t.diagnostic(JSON.stringify({status:history(b,a).messages[0].attachment.state,senderClosed:sender.socket.destroyed,
+    emitted,position:transfer()?.pos,pending:transfer()?.pending.size,buffered:transfer()?.blocks.size}));throw error;}
+  const saved=await action(b,a,'reveal',{messageId});assert.deepEqual(fs.readFileSync(saved),data);
+  assert.equal(emitted.length,Math.ceil(data.length/FILE_CHUNK));assert(emitted.every((pos,n)=>pos===n*FILE_CHUNK));
+  await wait(()=>!transfer()&&fs.readdirSync(folder).length===1);
+  assert.deepEqual(fs.readdirSync(folder),['sample.bin']);assert.deepEqual(fs.readFileSync(source),data);
+});
+
+test('four concurrent windows share one paced TLS link without growing its write queue or losing chat',async t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'link-dm-window-many-')),open=lab(t);
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+  const data=crypto.randomBytes(2*1024**2+3),source=path.join(temp,'sample.bin'),downloads=path.join(temp,'downloads');
+  fs.writeFileSync(source,data);fs.mkdirSync(downloads);
+  const io={downloads:()=>downloads,choose:async()=>source,reveal:p=>p};
+  const a=open('a','Sender',io),b=open('b','Recipient',io);await befriend(a,b);
+  const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
+  const sender=a.linksTo(b.me.id)[0],transmit=sender.send.bind(sender),times=[],queues=[];
+  sender.send=m=>{
+    if(m.kind==='friend-file'&&m.op==='chunk'){times.push(performance.now());queues.push(sender.socket.writableLength);}
+    return transmit(m);
+  };
+  for(let n=0;n<4;n++){await action(a,b,'offer');await wait(()=>history(b,a).messages.length===n+1);}
+  const messageIds=history(b,a).messages.map(m=>m.id);
+  await Promise.all(messageIds.map(messageId=>action(b,a,'download',{messageId})));
+  await wait(()=>times.length>=2);
+  const chatId=crypto.randomUUID();send(a,b,'Concurrent chat',chatId);
+  await wait(()=>history(a,b).messages.find(m=>m.id===chatId)?.status==='delivered',10000);
+  await wait(()=>messageIds.every(id=>history(b,a).messages.find(m=>m.id===id)?.attachment.state==='saved'),20000);
+  for(const messageId of messageIds)assert.deepEqual(fs.readFileSync(await action(b,a,'reveal',{messageId})),data);
+  await wait(()=>!b.chats.files.transfers.size);
+  assert.equal(times.length,messageIds.length*Math.ceil(data.length/FILE_CHUNK));
+  assert(times.every((at,n)=>n===0||at-times[n-1]>=14),'shared link does not release a burst after several senders wake from drain');
+  assert(Math.max(...queues)<=128*1024);assert(!sender.socket.destroyed);
 });
 
 test('identity comparison is symmetric, local, durable and tied to the exact profile and certified device list',async t=>{

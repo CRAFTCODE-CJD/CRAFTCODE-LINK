@@ -80,7 +80,7 @@ jobs:
         run: python tests/payload-privacy.py
       - name: Test native Windows helpers
         run: |
-          foreach ($module in @('native/loopback', 'native/game-lan', 'native/peer-turn', 'installer/care')) {
+          foreach ($module in @('native/loopback', 'native/game-lan', 'native/peer-turn', 'native/route-watch', 'installer/care')) {
             Push-Location -LiteralPath $module
             try {
               go test ./...

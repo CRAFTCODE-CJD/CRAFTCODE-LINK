@@ -11,6 +11,7 @@ const path=require('node:path');
 const {setTimeout:delay}=require('node:timers/promises');
 const {UpdateService}=require('../src/update-service.cjs');
 const {home,latestURL}=require('../src/github-releases.cjs');
+const {publisherKey,signedPackagePrefix}=require('./signed-update-fixture.cjs');
 
 const checksum=bytes=>createHash('sha256').update(bytes).digest('hex');
 const version='1.2.0';
@@ -42,6 +43,10 @@ async function interruptedDownload(t){
       res.writeHead(302,{Location:home+'/releases/tag/v'+version}).end();
     }else if(requested.pathname===new URL(prefix+'-SHA256SUMS.txt').pathname){
       res.writeHead(200).end(publishedSha+'  CRAFTCODE-LINK-'+version+'-Setup-x64.exe\n');
+    }else if(requested.pathname===new URL(prefix+'-Offline-x64.linkupdate').pathname){
+      assert.equal(req.headers.range,'bytes=0-511');
+      const signed=signedPackagePrefix(version,payload,publishedSha);
+      res.writeHead(206,{'Content-Length':signed.prefix.length,'Content-Range':`bytes 0-${signed.prefix.length-1}/${signed.total}`}).end(signed.prefix);
     }else if(requested.pathname===new URL(prefix+'-Setup-x64.exe').pathname){
       const ticket=req.method==='GET'?String(++requests):'size';
       res.writeHead(302,{Location:cdn+'/asset?ticket='+ticket}).end();
@@ -85,7 +90,7 @@ async function interruptedDownload(t){
   function client(){
     const hub=new UpdateService({
       directory,cache:path.join(directory,'cache'),current:'1.1.0',supported:true,
-      scheduled:true,allowed:()=>permitted,changed:()=>{},
+      scheduled:true,allowed:()=>permitted,changed:()=>{},publisherKey,
       install:async file=>{installed=await fs.readFile(file);},
       fetcher:(url,options)=>{
         const target=new URL(url);

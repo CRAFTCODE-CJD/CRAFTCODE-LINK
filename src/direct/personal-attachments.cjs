@@ -6,10 +6,11 @@ const {ShelfStorage,BLOCK}=require('../files/storage.cjs');
 const {MAX_FILE,LEGACY_FILE_LIMIT,validMeta}=require('../files/attachment-meta.cjs');
 const {CameraConsent}=require('../files/camera-consent.cjs');
 const {MAX_CLIP}=require('../files/chat-media.cjs');
-const {FILE_CHUNK}=require('./links.cjs');
+const {FILE_CHUNK,FILE_WINDOW}=require('./links.cjs');
 const {SNAPSHOT_PART}=require('./chat-store.cjs');
 const {createHash}=require('node:crypto');
 const {once}=require('node:events');
+const {setTimeout:delay}=require('node:timers/promises');
 const {tr}=require('../native-language.cjs');
 
 const v4=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s);
@@ -22,7 +23,7 @@ const actions={offer:[],clip:['kind','bytes'],download:['messageId'],cancel:['me
 class PersonalAttachments {
   constructor(chats,io){
     this.chats=chats;this.io=io;this.camera=new CameraConsent();
-    this.transfers=new Set();this.closing=new Set();this.starts=new WeakMap();this.pullAt=new WeakMap();this.recent=new Map();
+    this.transfers=new Set();this.closing=new Set();this.starts=new WeakMap();this.pullAt=new WeakMap();this.sendAt=new WeakMap();this.recent=new Map();
   }
   get available(){return !!this.io && this.chats.usable();}
   ready(link){return this.available && link?.filesCapable && this.chats.eligible(link);}
@@ -46,6 +47,7 @@ class PersonalAttachments {
       if(saved&&saved.epoch===t.epoch&&t.owner===this.chats.owner){saved.terminal=t.terminal||'cancelled';saved.pos=t.pos;}
     }
     clearTimeout(t.timer);clearTimeout(t.next);t.abort.abort();
+    t.pending?.clear();t.blocks?.clear();
     t.closing=Promise.allSettled([t.store.close(),t.opening]);this.closing.add(t.closing);
     t.closing.finally(()=>this.closing.delete(t.closing));
     if(notify && this.chats.usable())this.chats.changed(t.person);
@@ -206,22 +208,71 @@ class PersonalAttachments {
     return this.end(t,true);
   }
   deadline(t){clearTimeout(t.timer);t.timer=setTimeout(()=>{if(t.mode==='download')this.failDownload(t);else{t.terminal='failed';this.end(t);}},90000);t.timer.unref();}
+  // An explicit grant covers no more than eight chunks, or 1.5 MiB. Keep
+  // another grant out of flight until the previous one is written to disk.
+  requestWindow(t){
+    if(!this.fresh(t)||t.pending.size||t.blocks.size)return false;
+    const count=Math.min(FILE_WINDOW,Math.max(1,Math.ceil((t.size-t.pos)/FILE_CHUNK)));
+    for(let n=0;n<count;n++)t.pending.add(t.pos+n*FILE_CHUNK);
+    if(!this.packet(t,'get-window',{pos:t.pos,count}))return false;
+    this.deadline(t);return true;
+  }
+  async sendChunk(t,pos,data){
+    const link=t.link;
+    while(this.fresh(t)){
+      // SecretStream exposes write backpressure even when it does not expose
+      // Node's writableLength/writableNeedDrain properties.
+      if(link.writeBlocked||link.socket.writableLength>128*1024){
+        if(link.writeBlocked||link.socket.writableNeedDrain)await once(link.socket,'drain',{signal:t.abort.signal});
+        else await delay(5,undefined,{signal:t.abort.signal});
+        continue;
+      }
+      const now=performance.now(),next=this.sendAt.get(link)||0;
+      if(now<next){await delay(next-now,undefined,{signal:t.abort.signal});continue;}
+      // Claim the pace slot and send in the same synchronous turn. Several
+      // senders may wake after a drain/stall, but cannot all seize its credit.
+      // At most one timer and one read block per active sender can wait.
+      this.sendAt.set(link,now+15);
+      const sent=this.packet(t,'chunk',{pos,data});
+      this.sendAt.set(link,performance.now()+15);
+      return sent;
+    }
+    return false;
+  }
+  decodeBlock(t,m,block){
+    const expected=Math.min(block,t.size-m.pos);
+    if(m.data.length!==4*Math.ceil(expected/3))throw invalid();
+    const bytes=Buffer.from(m.data,'base64');
+    if(bytes.length!==expected||bytes.toString('base64')!==m.data)throw invalid();
+    return bytes;
+  }
+  putBlock(t,pos,bytes){
+    return t.store.putBytes(t.file,pos,bytes,(filename,identity)=>{
+      if(!this.fresh(t))throw absent();
+      this.chats.storage.saveDownload(this.row(t.person,t.id),filename,identity);
+    });
+  }
   async download(person,row){
     if(row.direction!=='in'||['withdrawn','saved'].includes(this.chats.storage.attachmentKind(row.seq))||this.find('download',person,row.id))throw absent();
     const link=this.peers(person).find(l=>l.card.device===row.origin);
     if(!link)throw offline();
     const t=this.task(person,'download',row.id,link);t.token=randomUUID();t.chunk=link.fileChunks===true;t.size=row.attachment.size;
+    t.window=t.chunk&&link.fileWindows===true;
+    if(t.window){t.pending=new Set();t.blocks=new Map();}
     this.remember(row);
     try{
       t.opening=t.store.begin(row.attachment,'DM-'+person.slice(0,12));t.file=await t.opening;
-      if(!this.packet(t,t.chunk?'get-chunk':'get',{pos:0}))throw offline();
+      if(!(t.window?this.requestWindow(t):this.packet(t,t.chunk?'get-chunk':'get',{pos:0})))throw offline();
       this.deadline(t);this.chats.changed(person);return true;
     }catch(e){const active=this.transfers.has(t);t.terminal='failed';await this.end(t,true);if(active)throw e;return false;}
   }
   async serve(link,m){
     const person=link.card.id;
+    const window=m.op==='get-window',chunk=window||m.op==='get-chunk';
     let t=this.find('send',person,m.id,link);
-    if(t && t.token!==m.token)return;
+    // A duplicate or premature grant cannot unlock the active reader's
+    // busy guard, change the negotiated framing, or advance its position.
+    if(t&&(t.token!==m.token||t.busy||t.pos!==m.pos||t.chunk!==chunk||t.window!==window))return;
     if(!t){
       if(m.pos!==0)return;
       let rate=this.starts.get(link);
@@ -234,32 +285,60 @@ class PersonalAttachments {
       if(this.chats.storage.attachmentKind(row.seq)==='withdrawn'){
         link.send({kind:'friend-file',to:person,id:m.id,token:m.token,op:'revoked'});return;
       }
+      const count=window?m.count:1;
+      // Do not open or read a file for an impossible range, including the
+      // otherwise valid aligned offset at/after the end of a nonempty file.
+      if(window&&(row.attachment.size===0?m.pos!==0||count!==1:
+        m.pos>=row.attachment.size||count>Math.ceil((row.attachment.size-m.pos)/FILE_CHUNK)))return;
       if(!t){
-        t=this.task(person,'send',m.id,link);t.token=m.token;t.chunk=m.op==='get-chunk';t.busy=true;this.deadline(t);
+        t=this.task(person,'send',m.id,link);t.token=m.token;t.chunk=chunk;t.window=window;t.busy=true;this.deadline(t);
         this.remember(row);
         t.file=await this.mount(t,row);
-      }else{
-        if(t.busy || t.pos!==m.pos || t.chunk!==(m.op==='get-chunk'))return;
-        t.busy=true;
-      }
-      if(!this.fresh(t))return;
+      }else t.busy=true;
       const block=t.chunk?FILE_CHUNK:BLOCK;
-      const data=row.attachment.size?(await this.block(t,m.pos,block)).toString('base64'):'';
-      // Leave room in the shared socket for room signalling and other chats.
-      while(this.fresh(t)&&t.chunk&&link.socket.writableNeedDrain&&link.socket.writableLength>128*1024)
-        await once(link.socket,'drain',{signal:t.abort.signal});
-      if(!this.packet(t,t.chunk?'chunk':'block',{pos:m.pos,data}))return;
-      this.progress(t,Math.min(m.pos+block,row.attachment.size));
-      if(t.pos===row.attachment.size){t.terminal='sent';await this.end(t,true);}else this.deadline(t);
+      for(let n=0;n<count&&this.fresh(t);n++){
+        const pos=m.pos+n*block;
+        const data=row.attachment.size?(await this.block(t,pos,block)).toString('base64'):'';
+        if(!(t.chunk?await this.sendChunk(t,pos,data):this.packet(t,'block',{pos,data})))return;
+        this.progress(t,Math.min(pos+block,row.attachment.size));
+        if(t.pos===row.attachment.size){t.terminal='sent';await this.end(t,true);return;}
+        this.deadline(t);
+      }
     }catch{
-      if(this.ready(link))link.send({kind:'friend-file',to:person,id:m.id,token:m.token,op:'gone'});
+      if(this.ready(link)&&(!t||this.fresh(t)))link.send({kind:'friend-file',to:person,id:m.id,token:m.token,op:'gone'});
       if(t){t.terminal='failed';await this.end(t);}
     }finally{if(t)t.busy=false;}
+  }
+  async receiveWindow(t,m,base){
+    // Only the exact offsets requested by this receiver can occupy memory.
+    // Duplicate, stale or ungranted messages never renew the idle deadline.
+    if(m.op!=='chunk'||!exactKeys(m,[...base,'pos','data'])||!t.pending.has(m.pos)||typeof m.data!=='string')return;
+    let bytes;
+    try{bytes=this.decodeBlock(t,m,FILE_CHUNK);}catch(error){await this.failDownload(t,error);return;}
+    t.pending.delete(m.pos);t.blocks.set(m.pos,bytes);
+    // Once all granted data are here, local disk writing/verification owns
+    // the phase, not the network idle timeout.
+    if(t.pending.size)this.deadline(t);else clearTimeout(t.timer);
+    if(t.busy)return;
+    t.busy=true;
+    try{
+      while(this.fresh(t)&&t.blocks.has(t.pos)){
+        const pos=t.pos,part=t.blocks.get(pos);
+        const result=await this.putBlock(t,pos,part);
+        if(!this.fresh(t))return;
+        t.blocks.delete(pos);this.progress(t,result.pos);
+        if(result.done){t.terminal='saved';await this.end(t,true);return;}
+      }
+      if(this.fresh(t)&&!t.pending.size&&!t.blocks.size&&!this.requestWindow(t))throw offline();
+    }catch(error){await this.failDownload(t,error);}finally{t.busy=false;}
   }
   async receive(link,m){
     if(!this.ready(link)||m.to!==this.chats.owner.id||!v4(m.id)||!v4(m.token))return;
     const base=['kind','to','id','token','op'];
     if((m.op==='get'||m.op==='get-chunk'&&link.fileChunks) && exactKeys(m,[...base,'pos']) && Number.isSafeInteger(m.pos) && m.pos>=0 && m.pos<=MAX_FILE && m.pos%(m.op==='get'?BLOCK:FILE_CHUNK)===0)return this.serve(link,m);
+    if(m.op==='get-window'&&link.fileWindows&&link.fileChunks&&exactKeys(m,[...base,'pos','count'])&&
+      Number.isSafeInteger(m.pos)&&m.pos>=0&&m.pos<=MAX_FILE&&m.pos%FILE_CHUNK===0&&
+      Number.isInteger(m.count)&&m.count>=1&&m.count<=FILE_WINDOW)return this.serve(link,m);
     const person=link.card.id;
     if(m.op==='stop' && exactKeys(m,base)){
       const t=this.find('send',person,m.id,link);if(t?.token===m.token)await this.end(t);return;
@@ -279,17 +358,13 @@ class PersonalAttachments {
       t.checked=m.pos;this.deadline(t);return;
     }
     if(m.op==='gone' && exactKeys(m,base)){await this.failDownload(t);return;}
+    if(t.window)return this.receiveWindow(t,m,base);
     if(m.op!==(t.chunk?'chunk':'block')||!exactKeys(m,[...base,'pos','data'])||m.pos!==t.pos||t.busy||typeof m.data!=='string')return;
     t.busy=true;
     try{
-      const expected=Math.min(t.chunk?FILE_CHUNK:BLOCK,t.size-t.pos);
-      if(m.data.length!==4*Math.ceil(expected/3))throw invalid();
-      const bytes=Buffer.from(m.data,'base64');if(bytes.length!==expected||bytes.toString('base64')!==m.data)throw invalid();
+      const bytes=this.decodeBlock(t,m,t.chunk?FILE_CHUNK:BLOCK);
       if(t.pos+bytes.length===t.size)clearTimeout(t.timer); // Local disk verification owns this phase.
-      const result=await t.store.putBytes(t.file,t.pos,bytes,(filename,identity)=>{
-        if(!this.fresh(t))throw absent();
-        this.chats.storage.saveDownload(this.row(person,t.id),filename,identity);
-      });
+      const result=await this.putBlock(t,t.pos,bytes);
       if(!this.fresh(t))return;
       this.progress(t,result.pos);
       if(result.done){

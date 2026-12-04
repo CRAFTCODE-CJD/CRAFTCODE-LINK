@@ -15,7 +15,7 @@ func integrityFixture(t *testing.T) []string {
 	t.Helper()
 	oldCatalog, oldInventory := catalog, buildInventory
 	t.Cleanup(func() { catalog, buildInventory = oldCatalog, oldInventory })
-	names := []string{"BUILD-INFO.json", "CRAFTCODE-LINK.exe", "resources/app/package.json", "resources/app/bin/link-peer-turn.exe", "resources/app/bin/link-audio.exe", "resources/app/bin/link-game.exe", "resources/app/bin/wintun.dll"}
+	names := []string{"BUILD-INFO.json", "CRAFTCODE-LINK.exe", "resources/app/package.json", "resources/app/bin/link-peer-turn.exe", "resources/app/bin/link-audio.exe", "resources/app/bin/link-game.exe", "resources/app/bin/wintun.dll", "resources/app/bin/link-route-watch.exe"}
 	catalog = strings.Join(names, "\n")
 	data := []byte("sample")
 	hash := sha256.Sum256(data)

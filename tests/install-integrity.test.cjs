@@ -50,7 +50,8 @@ test('same-sized stale executable and damaged or missing native helpers are not 
   const before=await fs.readFile(exe);before[0]^=1;await fs.writeFile(exe,before);
   await fs.writeFile(path.join(bin,'link-peer-turn.exe'),'truncated');
   await fs.unlink(path.join(bin,'link-audio.exe'));
-  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['app-executable','media-helper','audio-helper']});
+  await fs.unlink(path.join(bin,'link-route-watch.exe'));
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['app-executable','media-helper','audio-helper','route-helper']});
 });
 
 test('untrusted inventory paths and unbounded expected lengths are never read',async t=>{
@@ -79,5 +80,5 @@ test('linked component directory cannot masquerade as an installed helper',async
   const bin=path.join(f.root,'resources/app/bin'),original=path.join(f.root,'detached-fixture');
   await fs.rename(bin,original);
   await fs.symlink(original,bin,process.platform==='win32'?'junction':'dir');
-  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['media-helper','audio-helper','lan-helper','lan-driver']});
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['media-helper','audio-helper','lan-helper','lan-driver','route-helper']});
 });

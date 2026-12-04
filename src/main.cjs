@@ -11,6 +11,7 @@ const { pathToFileURL } = require('node:url');
 const { joinRecoveringGuest }=require('./core/reconnect.cjs');
 const { startHost } = require('./core/session.cjs');
 const { InterfaceObserver } = require('./core/interface-observer.cjs');
+const { RouteWatch } = require('./core/route-watch.cjs');
 
 const { AccountProfile } = require('./friends/account-profile.cjs');
 const { providers, getProvider } = require('./renderer/providers.mjs');
@@ -132,8 +133,9 @@ function sendEvent(value) {
   }
 }
 
-// Capture the baseline at room entry, and report only aggregate changes.
-const interfaceObserver=new InterfaceObserver(()=>os.networkInterfaces());
+// Capture the baseline at room entry; combine anonymous interface changes
+// with optional read-only route-table hints, even when NIC addresses stay put.
+const interfaceObserver=new InterfaceObserver(()=>os.networkInterfaces(),new RouteWatch());
 const interfaceTimer=setInterval(()=>{
   if(!currentRoom){interfaceObserver.stop();return;}
   const change=interfaceObserver.poll();
