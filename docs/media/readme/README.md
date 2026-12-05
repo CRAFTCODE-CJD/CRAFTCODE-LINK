@@ -1,6 +1,6 @@
 # Public README media
 
-These are real CRAFTCODE LINK UI examples for the 0.7.30 documentation. All names, messages, file contents and illustrations shown belong to synthetic demonstration profiles. No personal installation, contact cards, keys, real conversations or network diagnostic details were captured. The files were exported without identifying metadata.
+These are real CRAFTCODE LINK UI examples recorded for the 0.7.30 documentation, intentionally labeled with their original version in the 0.7.32 README. The basic illustrated call, chat, group and Game LAN workflows remain the same; new transfer, mute, preview and connection-diagnostic controls are explained in the current text and built-in Help. All names, messages, file contents and illustrations shown belong to synthetic demonstration profiles. No personal installation, contact cards, keys, real conversations or network diagnostic details were captured. The files were exported without identifying metadata.
 
 | Asset | What it shows |
 | --- | --- |

@@ -257,6 +257,12 @@ async function run(){
       await client.page.waitForFunction(()=>document.querySelector('#profileLabel').textContent!== 'Войти' && !document.querySelector('#directDialog').open);
     }
     const a=await open('alice');
+    if(process.env.LINK_QA_HELP_SINGLE==='1'){
+      assert.equal(process.env.LINK_QA_HELP,'1','single-profile Help requires the ordinary Help instrumentation');
+      await create(a,'Анна');
+      await require('./help-desktop.cjs')({a,single:true});
+      assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_STORAGE==='1'){
       await create(a,'Анна');
       await a.page.click('#navFriends'); await a.page.click('#welcomeSkip');

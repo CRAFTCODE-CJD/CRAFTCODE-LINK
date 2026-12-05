@@ -4,7 +4,7 @@ const {spawnSync}=require('node:child_process');
 const checkStorageCleanup=require('./storage-controls-desktop.cjs');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-module.exports=async({a,b})=>{
+module.exports=async({a,b,single=false})=>{
   const output=path.resolve(process.env.LINK_VISUAL_DIR||'out/qa/help');
   await fs.mkdir(output,{recursive:true});
   const capture=async(client,file)=>{
@@ -28,10 +28,33 @@ module.exports=async({a,b})=>{
     assert.deepEqual(await select.locator('option').allTextContents(),english?
       ['Auto · only while focused','Always in the visible room','Off']:
       ['Авто · только в активном окне','Всегда в видимой комнате','Выключен']);
-    await select.focus();await page.keyboard.press('End');await page.keyboard.press('Enter');
+    // The native Windows select popup is not guaranteed to receive key
+    // events in a hidden Electron window. Prove real Tab focus separately;
+    // if arrow selection cannot be emulated, exercise the ordinary change
+    // event and persistence without claiming native keyboard selection.
+    await page.locator('#settingsDialog [data-pane=stream]').focus();
+    let tabbed=false;
+    for(let i=0;i<32;i++){
+      await page.keyboard.press('Tab');if(await select.evaluate(el=>document.activeElement===el)){tabbed=true;break;}
+    }
+    assert(tabbed,'local preview selector must be reachable through Tab navigation');
+    await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+    const keyboardSelected=await select.inputValue()==='off';
+    if(!keyboardSelected){
+      await page.keyboard.press('Escape');
+      if(!await page.locator('#settingsDialog').evaluate(el=>el.open)){
+        await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=stream]');
+      }
+      await select.selectOption('off');
+      console.log('LIMITED hidden native select option keyboard emulation; Tab focus and ordinary selection/persistence verified',english?'EN':'RU');
+    }
     assert.equal(await select.inputValue(),'off');
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('craftlink.settings.v1')).localScreenPreview),'off');
-    await select.selectOption('auto');await page.click('#closeSettingsDialog');
+    await page.click('#closeSettingsDialog');await page.reload();await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=stream]');
+    assert.equal(await select.inputValue(),'off');
+    await select.selectOption('auto');assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('craftlink.settings.v1')).localScreenPreview),'auto');
+    await page.click('#closeSettingsDialog');
+    console.log('PASS local preview choices, Tab focus, actual change and reload persistence',english?'EN':'RU','keyboard selection',keyboardSelected?'verified':'not emulated');
   }
   async function checkOutputLimits(client,english){
     const page=client.page;
@@ -72,6 +95,64 @@ module.exports=async({a,b})=>{
     assert(measured[1].peak<measured[0].peak&&measured[3].peak<measured[2].peak);
     console.log('PASS actual WebAudio digital ceilings, independent local settings, persistence and keyboard reset',JSON.stringify(measured));
   }
+  if(single){
+    // Low-memory release check: one isolated profile, ordinary language
+    // picker, real installed tutorial assets, no two-client demo recording.
+    // The full two-profile demonstration scenario remains the default.
+    const page=a.page;
+    await page.click('#navFriends');assert(await page.locator('#firstSteps').isVisible());
+    await page.click('#welcomeSkip');await page.click('#firstStepsOpen');
+    for(let i=1;i<=3;i++){
+      assert.equal(await page.locator('#guideStep').innerText(),i+' / 3');
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'guideTitle');
+      await page.locator('#guideNext').focus();await page.keyboard.press('Enter');
+    }
+    assert(await page.locator('#firstSteps').isHidden());
+    await page.waitForFunction(()=>document.activeElement.id==='bookQuery');
+    await page.reload();await page.click('#navFriends');assert(await page.locator('#firstSteps').isHidden());
+    for(const english of [false,true]){
+      if(english){
+        await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=profile]');
+        await page.selectOption('#displayLanguage','en');await page.waitForFunction(()=>document.documentElement.lang==='en');
+      }
+      const language=english?'en':'ru';
+      await page.locator('#networkHelpBtn').focus();await page.keyboard.press('Enter');
+      assert(await page.locator('#networkDialog').evaluate(el=>el.open));
+      if(english)assert(!/[А-Яа-я]/u.test(await page.locator('#helpArticles').innerText()));
+      await checkDiscoveryHelp(a,english?'Retry connection on both PCs':'«Обновить связь» на обоих ПК');
+      const searches=english?[
+        ['Waiting for media','discovery','does not repeatedly reconnect'],['Preview my screen','screen','Always in the visible room'],
+        ['publisher-signed','releases'],['Verifying saved portion','attachments'],['Delete unfinished downloads','storage'],['Search older messages','messages','Ctrl+F'],
+      ]:[
+        ['Ждём медиаданные','discovery','не начинает постоянные переподключения'],['Предпросмотр своего экрана','screen','Всегда в видимой комнате'],
+        ['подписанные сведения','releases'],['Проверка сохранённой части','attachments'],['Удалить незавершённые загрузки','storage'],['Искать дальше','messages','Ctrl+F'],
+      ];
+      for(const [query,topic,phrase] of searches){await page.fill('#helpSearch',query);const item=page.locator(`[data-help-topic=${topic}]`);assert(await item.isVisible());if(phrase)assert((await item.innerText()).includes(phrase));}
+      await page.fill('#helpSearch','no-such-topic-0732');assert(await page.locator('#helpNothing').isVisible());await page.fill('#helpSearch','');
+      await screenshot(a,'help-single-'+language);
+      for(const width of [900,1100,1440]){await page.setViewportSize({width,height:800});assert(await page.locator('#networkDialog').evaluate(dialog=>dialog.scrollWidth<=dialog.clientWidth+1));}
+      await page.emulateMedia({reducedMotion:'reduce'});await page.click('#helpExamplesTitle');
+      assert(await page.locator('#helpVideo').evaluate(video=>video.paused&&!video.autoplay));
+      for(const name of ['chat','call','lan','group']){
+        await page.click('[data-clip='+name+']');
+        const playback=await page.locator('#helpVideo').evaluate(async video=>{
+          await video.play();await new Promise(resolve=>setTimeout(resolve,900));
+          const result={width:video.videoWidth,time:video.currentTime,frames:video.getVideoPlaybackQuality().totalVideoFrames,duration:video.duration};video.pause();return result;
+        });
+        assert(playback.width>0&&playback.frames>0&&playback.time>0,'installed tutorial must decode');
+        await checkCaptions(page,name,language);console.log('PASS installed tutorial decoded',language,name,JSON.stringify(playback));
+      }
+      await page.locator('#helpVideo').evaluate(video=>video.play());await page.click('#helpExamplesTitle');await page.waitForFunction(()=>document.querySelector('#helpVideo').paused);
+      await page.locator('#helpTutorial').focus();await page.keyboard.press('Enter');await page.keyboard.press('Escape');
+      await page.waitForFunction(()=>document.activeElement.id==='helpTutorial');
+      await page.keyboard.press('Escape');assert(!await page.locator('#networkDialog').evaluate(el=>el.open));
+      await checkOutputLimits(a,english);await checkPreviewSettings(a,english);await checkStorageCleanup(a,english);
+      console.log('PASS Help searches, responsive layout, keyboard focus/dismissal, local settings and native cleanup consent',language);
+    }
+    assert(!['ready','starting'].includes((await page.evaluate(()=>window.craftlink.direct({op:'state'}))).game.network.phase));
+    console.log('PASS single isolated profile Help RU/EN, all eight video/caption playbacks, preview/output settings and persisted first-run; two-profile demonstrations were not run in this mode.');
+    return;
+  }
   for(const client of [a,b]){
     await client.page.click('#navFriends');
     assert(await client.page.locator('#firstSteps').isVisible());
@@ -106,6 +187,10 @@ module.exports=async({a,b})=>{
     assert(articleText.includes(expected.includes('ПК')?'не меняет настройки VPN и маршрутов':'does not change VPN or routing settings'));
     assert(articleText.includes(expected.includes('ПК')?'не переключает действующий медиамаршрут сам по себе':'does not switch the active media path on its own'));
     assert(articleText.includes(expected.includes('ПК')?'в обычном режиме отключён':'disabled in ordinary mode'));
+    assert(articleText.includes(expected.includes('ПК')?'Ждём медиаданные':'Waiting for media'));
+    assert(articleText.includes(expected.includes('ПК')?'Часть медиа восстановлена':'Some media restored'));
+    assert(articleText.includes(expected.includes('ПК')?'не начинает постоянные переподключения':'does not repeatedly reconnect'));
+    assert(articleText.includes(expected.includes('ПК')?'не включает камеру, микрофон':'does not activate a camera, microphone'));
     await client.page.click('#helpConnectivity');
     const diagnostics=client.page.locator('#connectionFriendHelp');
     await diagnostics.locator('summary').click();
@@ -402,8 +487,13 @@ module.exports=async({a,b})=>{
   assert(await b.page.locator('#helpVideo').evaluate(video=>video.paused && !video.autoplay));
   for(const name of ['chat','call','lan','group']){
     await b.page.click('[data-clip='+name+']');
-    await b.page.locator('#helpVideo').evaluate(async video=>{await video.play();video.pause();});
+    const playback=await b.page.locator('#helpVideo').evaluate(async video=>{
+      await video.play();await new Promise(resolve=>setTimeout(resolve,900));
+      const result={width:video.videoWidth,time:video.currentTime,frames:video.getVideoPlaybackQuality().totalVideoFrames,duration:video.duration};video.pause();return result;
+    });
+    assert(playback.width>0&&playback.frames>0&&playback.time>0,'English tutorial must decode');
     await checkCaptions(b.page,name,'en');
+    console.log('PASS English tutorial decoded',name,JSON.stringify(playback));
   }
   await b.page.click('#closeNetworkDialog');
   await checkOutputLimits(b,true);
