@@ -340,14 +340,22 @@ export function directUpgradePacket(packet){
     packet.kind===UPGRADE_KIND&&UPGRADE_OPS.has(packet.op)&&typeof packet.nonce==='string'&&noncePattern.test(packet.nonce);
 }
 
-export function directUpgradeSnapshot(report,allowed=()=>true){
+// Negotiated ICE generations are only opaque in-memory evidence: never
+// publish fragments, credentials or other SDP fields in telemetry.
+export function mediaIceGeneration(pc){
+  const fragment=desc=>typeof desc?.sdp==='string'?desc.sdp.match(/^a=ice-ufrag:([A-Za-z0-9+/]{4,256})\r?$/m)?.[1]:null;
+  const local=fragment(pc?.localDescription),remote=fragment(pc?.remoteDescription);
+  return local&&remote?local+'\0'+remote:null;
+}
+
+export function directUpgradeSnapshot(report,allowed=()=>true,generation=null,verifyDirect=true){
   if(!report?.get||!report?.values)return null;
   // Only a unique selected ICE transport can prove the route of the media
   // counters in this fully bundled connection. Do not mix multiple pairs.
   const transports=[...report.values()].filter(row=>row.type==='transport'&&row.selectedCandidatePairId);
   if(transports.length!==1)return null;
   const id=transports[0].selectedCandidatePairId,pair=report.get(id);
-  if(!pair||pair.state!=='succeeded'||pair.nominated!==true||!Number.isFinite(pair.bytesReceived)||pair.bytesReceived<0)return null;
+  if(typeof id!=='string'||id.length>200||!pair||pair.state!=='succeeded'||pair.nominated!==true||!Number.isFinite(pair.bytesReceived)||pair.bytesReceived<0)return null;
   const media=new Map();
   for(const row of report.values()){
     if(row.type!=='inbound-rtp'||typeof row.id!=='string'||row.id.length>200||!/^\d{1,3}$/.test(row.mid)||
@@ -358,17 +366,58 @@ export function directUpgradeSnapshot(report,allowed=()=>true){
     // lifetime total from masquerading as fresh media delivery.
     media.set(row.id,{mid:row.mid,kind:row.kind,bytes:row.bytesReceived,frames:row.kind==='video'?row.framesDecoded:0});
   }
-  return {id,direct:directPairVerified(report),received:pair.bytesReceived,media};
+  return {id,generation,direct:verifyDirect&&directPairVerified(report),received:pair.bytesReceived,media};
 }
 
-function receivedMids(before,after){
+export function receivedMids(before,after){
   const result=new Set();
-  if(!before||!after||before.id!==after.id||after.received<=before.received)return result;
+  if(!before||!after||before.id!==after.id||before.generation!==after.generation||after.received<=before.received)return result;
   for(const [id,row] of after.media){
     const old=before.media.get(id);
     if(old&&old.kind===row.kind&&old.mid===row.mid&&row.bytes>old.bytes&&(row.kind!=='video'||row.frames>old.frames))result.add(row.mid+':'+row.kind);
   }
   return result;
+}
+
+// A healthy data channel or consent response does not imply a healthy
+// decoder. Track only fresh per-lane RTP deltas on the same nominated ICE
+// pair/generation. New SSRCs need two samples; stale rows cannot lend their
+// lifetime totals to another row. The outage takes a bounded snapshot of
+// recent active lanes; idle calls can continue to rely on transport proof.
+export class RouteRecoveryEvidence {
+  constructor({maxAge=7000}={}){this.maxAge=maxAge;this.recent=new Map();this.progress=new Map();}
+  observe(snapshot,stable,relay,at){
+    const previous=this.last;
+    this.last=stable&&snapshot?.generation?{snapshot,at,relay:!!relay}:null;
+    const current=this.last;
+    if(!current||!previous||current.at<=previous.at||current.at-previous.at>this.maxAge||
+      current.snapshot.id!==previous.snapshot.id||current.snapshot.generation!==previous.snapshot.generation||current.relay!==previous.relay){
+      this.progress.clear();this.interval=null;this.prune(at);return null;
+    }
+    const mids=receivedMids(previous.snapshot,current.snapshot);
+    if(current.snapshot.received>previous.snapshot.received){
+      this.interval={since:previous.at,at,id:current.snapshot.id,generation:current.snapshot.generation,relay:current.relay};
+      for(const mid of mids){this.recent.set(mid,at);this.progress.set(mid,this.interval);}
+    }else this.interval=null;
+    this.prune(at);return mids.size?{mids,since:previous.at,at}:null;
+  }
+  prune(at){
+    for(const [mid,when] of this.recent)if(at-when>this.maxAge||when>at)this.recent.delete(mid);
+    for(const [mid,proof] of this.progress)if(at-proof.at>this.maxAge||proof.at>at)this.progress.delete(mid);
+  }
+  expected(at,allowed=()=>true){this.prune(at);return new Set([...this.recent.keys()].filter(allowed));}
+  valid(proof,cutoff,now,relay){
+    const last=this.last;
+    return !!last&&(!relay||last.relay)&&now-last.at<=this.maxAge&&last.at<=now&&!!proof&&proof.since>=cutoff&&proof.at<=now&&now-proof.at<=this.maxAge&&
+      proof.id===last.snapshot.id&&proof.generation===last.snapshot.generation&&(!relay||proof.relay);
+  }
+  confirms(expected,cutoff,now,relay=false){
+    if(!expected.size&&!relay)return true;
+    if(relay&&!this.valid(this.interval,cutoff,now,relay))return false;
+    return [...expected].every(mid=>this.valid(this.progress.get(mid),cutoff,now,relay));
+  }
+  progresses(expected,cutoff,now,relay=false){return [...expected].some(mid=>this.valid(this.progress.get(mid),cutoff,now,relay));}
+  reset(){this.last=this.interval=null;this.recent.clear();this.progress.clear();}
 }
 
 export class DirectRouteUpgrade {
@@ -396,8 +445,8 @@ export class DirectRouteUpgrade {
   start(nonce,phase){
     const path=this.path,recent=this.recent;
     if(this.closed||this.job||!this.current()||!this.canStart()||!path||path.nonce!==nonce||
-      this.now()-path.at>this.proofMs||path.policy!==this.policy()||!recent?.mids.size||this.now()-recent.at>this.maxSampleMs||recent.id!==this.last?.snapshot.id||!this.acquire())return null;
-    this.path=null;const job={nonce,phase,policy:path.policy,pathAt:path.at,initialPair:recent.id,expected:new Set(recent.mids),streak:0,tried:false};this.job=job;
+      this.now()-path.at>this.proofMs||path.policy!==this.policy()||!recent?.mids.size||this.now()-recent.at>this.maxSampleMs||recent.id!==this.last?.snapshot.id||recent.generation!==this.last?.snapshot.generation||!this.acquire())return null;
+    this.path=null;const job={nonce,phase,policy:path.policy,pathAt:path.at,initialPair:recent.id,initialGeneration:recent.generation,expected:new Set(recent.mids),streak:0,tried:false};this.job=job;
     job.deadline=setTimeout(()=>this.finish(job,'kept',true),this.deadlineMs);
     return job;
   }
@@ -428,7 +477,7 @@ export class DirectRouteUpgrade {
   }
   begin(job){
     if(!this.live(job)||!this.canStart()||job.phase!==(this.host?'queued':'await-offer')||this.now()-job.pathAt>this.proofMs||
-      this.recent?.id!==job.initialPair||this.now()-this.recent.at>this.maxSampleMs){this.finish(job,'kept',true);return false;}
+      this.recent?.id!==job.initialPair||this.recent.generation!==job.initialGeneration||this.now()-this.recent.at>this.maxSampleMs){this.finish(job,'kept',true);return false;}
     job.tried=true;job.startedAt=this.now();job.phase='trial';job.last=null;this.onResult('start',job);return true;
   }
   acceptOffer(nonce){const job=this.job;return !this.host&&job?.nonce===nonce&&this.begin(job)?job:null;}
@@ -444,12 +493,13 @@ export class DirectRouteUpgrade {
     // Record a fresh *actually received* media baseline on the working
     // fallback, not an idle or merely connected data channel.
     if(stable&&relay&&old&&at-old.at<=this.maxSampleMs&&snapshot){
-      const mids=receivedMids(old.snapshot,snapshot);if(mids.size)this.recent={mids,id:snapshot.id,at};
+      const mids=receivedMids(old.snapshot,snapshot);if(mids.size)this.recent={mids,id:snapshot.id,generation:snapshot.generation,at};
     }
     const job=this.job;if(!job||!this.live(job)||!['trial','committing'].includes(job.phase))return;
     if(stable&&relay&&old&&old.at>=job.startedAt&&at-old.at<=this.maxSampleMs&&snapshot&&receivedMids(old.snapshot,snapshot).size)job.lastRelayAt=at;
     else job.lastRelayAt=null;
-    const prior=job.last;job.last=stable&&snapshot?.direct&&snapshot.id!==job.initialPair?{...snapshot,at}:null;
+    const prior=job.last;job.last=stable&&snapshot?.direct&&snapshot.id!==job.initialPair&&
+      (!snapshot.generation||snapshot.generation!==job.initialGeneration)?{...snapshot,at}:null;
     const advanced=receivedMids(prior,job.last);
     if(!job.last||!prior||at-prior.at>this.maxSampleMs||![...job.expected].every(mid=>advanced.has(mid))){
       job.streak=0;return;

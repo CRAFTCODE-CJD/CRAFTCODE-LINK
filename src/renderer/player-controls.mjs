@@ -6,6 +6,16 @@ export function attachVideo(video, track) {
   if (track) video.play().catch(() => {});
 }
 
+export function localPreviewMode(value){return ['auto','always','off'].includes(value)?value:'auto';}
+// Only the sink of our own screen is optional. A viewer, microphone, system
+// sound, camera and the original capture track are outside this policy.
+export function visualSinkAllowed({visible,own,source,mode,focused}){
+  if(!visible)return false;
+  if(!own||source!=='screen')return true;
+  mode=localPreviewMode(mode);
+  return mode==='always'||mode==='auto'&&!!focused;
+}
+
 export function bindPlayerControls(stage,bar,enter,exit,onError,{pin,pinned,savePin}){
   let timer,overBar=false,dragging=false,keyboard=false;
   const fullscreen=()=>document.fullscreenElement===stage;

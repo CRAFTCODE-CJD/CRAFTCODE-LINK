@@ -60,14 +60,16 @@ class Networks {
         // handshakes until there is stronger evidence that their path changed.
         let bindings=routeBindings(this.nics);
         const changedRoute=reason=>{
-          if(this.dht!==node||!this.dhtListening||!this.canDiscover()||!this.profile()?.dht)return;
+          if(!this.routeChangeLive(node))return false;
           const next=routeBindings(this.nics);
           const replaced=bindings.size>0&&next.size>0&&![...next].some(key=>bindings.has(key));
           // An empty enumeration can be transient. Retain the last known
           // bindings so a following actual replacement is still recognized.
           if(next.size)bindings=next;
           this.queueRouteChange(node,{soft:reason!=='wakeup'&&!replaced,reason});
+          return true;
         };
+        this.observeRoute=changedRoute;
         node.on?.('network-change',()=>changedRoute('interface'));
         node.on?.('wakeup',()=>changedRoute('wakeup'));
         // A tunnel can change the observed public IP without adding an interface.
@@ -104,6 +106,7 @@ class Networks {
       const pending=this.lookups.size||this.dialing.size;
       if(!listening||(failures>=2&&!this.hasDhtLinks()&&(!pending||failures>=5))){
         this.clearRouteChanges();
+        this.observeRoute=null;
         this.cancelLookups();this.cancelDials();
         this.dht=null;this.server=null;this.dhtListening=false;
         if(node)await node.destroy({force:true}).catch(()=>{});
@@ -127,6 +130,12 @@ class Networks {
     if(!this.routeChangeLive(node))return false;
     this.queueRouteChange(node,{soft:false,reason:'wakeup'});
     return true;
+  }
+  notifyRouteHint(reason){
+    // The Windows route observer can see a VPN route change even if the
+    // library's interface list and public address are unchanged. Reuse its
+    // normal generation, binding and debounce checks, never change the OS.
+    return ['interface','route-table'].includes(reason)&&this.observeRoute?.(reason)===true;
   }
   routeChangeLive(node){return this.dht===node&&this.dhtListening&&this.canDiscover()&&this.profile()?.dht;}
   scheduleRouteChange(node){
@@ -250,6 +259,7 @@ class Networks {
   stopDht(retain=[]){
     const old=this.dht,server=this.server;
     this.clearRouteChanges();
+    this.observeRoute=null;
     this.dialIssues.clear();
     this.cancelLookups();this.cancelDials();
     this.dhtEpoch=(this.dhtEpoch||0)+1;this.dhtAttempt=null;this.dhtDue=0;this.dhtFailures=0;this.dhtListening=false;

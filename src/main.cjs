@@ -139,7 +139,12 @@ const interfaceObserver=new InterfaceObserver(()=>os.networkInterfaces(),new Rou
 const interfaceTimer=setInterval(()=>{
   if(!currentRoom){interfaceObserver.stop();return;}
   const change=interfaceObserver.poll();
-  if(change)sendEvent({type:'network-route-changed',...change});
+  if(change){
+    // The profile control connection must observe route-only changes too;
+    // the renderer still verifies media independently, with anonymous counts.
+    try{direct?.networkChanged(change.reason==='route-table'?'route-table':'interface');}catch{}
+    sendEvent({type:'network-route-changed',...change});
+  }
 },3000);
 interfaceTimer.unref();
 
@@ -651,6 +656,7 @@ async function createWindow() {
   mainWindow.on('hide',stopNote);
   mainWindow.on('show',resumePreview);
   mainWindow.on('restore',resumePreview);
+  mainWindow.on('blur',()=>sendEvent({type:'window-blurred'}));
   mainWindow.on('focus',()=>{sendEvent({type:'window-focused'});updates?.announceAvailable();});
   mainWindow.on('enter-full-screen',()=>trayController?.hideUpdate());
   mainWindow.on('leave-full-screen',()=>updates?.announceAvailable());

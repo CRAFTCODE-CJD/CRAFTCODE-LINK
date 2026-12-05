@@ -8,6 +8,8 @@ const PHASES=Object.freeze({
   'network-hint':'Проверяем медиамаршрут','probe-sent':'Проверка отклика отправлена',
   'probe-ok':'Рабочий медиамаршрут подтверждён','probe-missed':'Нет ответа на проверку',
   'probe-busy':'Проверка отложена: канал занят','media-progress':'Получение медиа продолжается',
+  'media-recovery-wait':'Канал связи отвечает, ждём голос и кадры',
+  'media-recovery-partial':'Связь есть, часть медиапотоков ещё не подтверждена',
   'ice-disconnected':'ICE: временная потеря связи','ice-failed':'ICE: соединение не удалось',
   'ice-connected':'ICE: соединение установлено','restart-start':'Восстановление медиа начато',
   'restart-offer':'Отправлено предложение восстановления','restart-request':'Запрошено восстановление у создателя',
@@ -25,7 +27,7 @@ const PHASES=Object.freeze({
 });
 const REASONS=Object.freeze({network:'смена сети',remote:'запрос участника',retry:'ручной повтор',
   'ice-failed':'сбой ICE',timeout:'истекло время ожидания',probe:'нет отклика',initial:'первичное соединение',outage:'обрыв медиа',
-  interface:'смена интерфейсов',nat:'смена внешнего маршрута',wakeup:'выход из сна'});
+  interface:'смена интерфейсов',nat:'смена внешнего маршрута',wakeup:'выход из сна','route-table':'смена таблицы маршрутов'});
 const safeCount=value=>Number.isSafeInteger(value)&&value>=0?Math.min(value,64):0;
 const validSlot=value=>Number.isInteger(value)&&value>=0&&value<8;
 

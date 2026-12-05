@@ -397,6 +397,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     },
     allowsPublicLookup:()=>policyReady && !strict,
     resumeNetwork:()=>service?.resumeNetwork(),
+    networkChanged:reason=>service?.networkChanged(reason),
     get camera(){return service?.chats.files.camera;},
     lanCamera,
     updateBlocker,

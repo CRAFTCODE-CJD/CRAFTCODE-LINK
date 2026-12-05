@@ -20,6 +20,19 @@ module.exports=async({a,b})=>{
     await client.page.screenshot({path:file,timeout:5000,animations:'disabled'});
   };
   async function screenshot(client,name){await capture(client,path.join(output,name+'.png'));await pause(350);await capture(client,path.join(output,name+'.png'));}
+  async function checkPreviewSettings(client,english){
+    const page=client.page;
+    await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=stream]');
+    const select=page.locator('#localScreenPreview');await select.scrollIntoViewIfNeeded();
+    assert.equal(await select.inputValue(),'auto');
+    assert.deepEqual(await select.locator('option').allTextContents(),english?
+      ['Auto · only while focused','Always in the visible room','Off']:
+      ['Авто · только в активном окне','Всегда в видимой комнате','Выключен']);
+    await select.focus();await page.keyboard.press('End');await page.keyboard.press('Enter');
+    assert.equal(await select.inputValue(),'off');
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('craftlink.settings.v1')).localScreenPreview),'off');
+    await select.selectOption('auto');await page.click('#closeSettingsDialog');
+  }
   async function checkOutputLimits(client,english){
     const page=client.page;
     await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=voice]');
@@ -126,6 +139,9 @@ module.exports=async({a,b})=>{
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
   await a.page.fill('#helpSearch','сворачиваете LINK');
   assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  await a.page.fill('#helpSearch','Предпросмотр своего экрана');
+  assert(await a.page.locator('[data-help-topic=screen]').isVisible());
+  assert.match(await a.page.locator('[data-help-topic=screen]').innerText(),/Всегда в видимой комнате/);
   await a.page.fill('#helpSearch','подписанные сведения');
   assert(await a.page.locator('[data-help-topic=releases]').isVisible());
   await a.page.fill('#helpSearch','несколько частей файла');
@@ -154,6 +170,7 @@ module.exports=async({a,b})=>{
   await a.page.click('#networkHelpBtn');assert.equal(await a.page.locator('#helpSearch').inputValue(),'');
   await screenshot(a,'help-ru');await a.page.click('#closeNetworkDialog');
   await checkOutputLimits(a,false);
+  await checkPreviewSettings(a,false);
   await checkStorageCleanup(a,false);
   for(const client of [a,b]){
     await client.page.evaluate(()=>{
@@ -352,6 +369,9 @@ module.exports=async({a,b})=>{
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
   await b.page.fill('#helpSearch','minimize LINK');
   assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  await b.page.fill('#helpSearch','Preview my screen');
+  assert(await b.page.locator('[data-help-topic=screen]').isVisible());
+  assert.match(await b.page.locator('[data-help-topic=screen]').innerText(),/Always in the visible room/);
   await b.page.fill('#helpSearch','publisher-signed');
   assert(await b.page.locator('[data-help-topic=releases]').isVisible());
   await b.page.fill('#helpSearch','several file parts');
@@ -387,6 +407,7 @@ module.exports=async({a,b})=>{
   }
   await b.page.click('#closeNetworkDialog');
   await checkOutputLimits(b,true);
+  await checkPreviewSettings(b,true);
   await checkStorageCleanup(b,true);
   console.log('PASS first-run guide is optional, per-profile and persistent; Help search, RU/EN, keyboard dismissal, responsive dialog, manual-only tutorials, no live network adapter.');
 };

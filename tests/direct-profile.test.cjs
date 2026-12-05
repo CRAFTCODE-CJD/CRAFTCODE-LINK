@@ -378,7 +378,7 @@ test('an admitted caller recovers over another authenticated route while the ori
   let room,call,observer;
   const events=[],observed=[];
   const host=service(profile('Host'),{roomInfo:()=>room?.getInfo(),hostRoom:async()=>room.getInfo()});
-  const guest=service(profile('Guest'));
+  const guest=service(profile('Guest'),{roomInfo:()=>call?.getInfo(),roomToken:()=>call});
   t.after(async()=>{await call?.close();await observer?.close();await room?.close();await Promise.all([guest.stop(),host.stop()]);});
   room=await startHost({name:'Host',address:'127.0.0.1',bindAddress:'127.0.0.1',port:0,
     onGuestJoined:(...args)=>host.joinedPeer(...args),onGuestGoodbye:(...args)=>host.leftByChoice(...args)});
@@ -390,6 +390,7 @@ test('an admitted caller recovers over another authenticated route while the ori
   host.call(guest.me.id);await wait(()=>guest.pending);const ticket=guest.pending.id;
   guest.take(ticket);await wait(()=>guest.pending?.joining);
   call=await joinRecoveringGuest({...guest.joinOptions(ticket),onEvent:e=>events.push(e)});
+  guest.guestAppearance={person:host.me.id,device:host.me.device,room:require('../src/direct/avatars.cjs').roomTag(invite)};
   const first=call.getInfo().selfId;
   assert.equal(room.getInfo().peers.find(p=>p.id===first).usePeerIce,false);
   // Both in-process routes carry the ordinary authenticated contact protocol.
@@ -399,14 +400,25 @@ test('an admitted caller recovers over another authenticated route while the ori
   await wait(()=>host.linksTo(guest.me.id).some(l=>l.route==='dht'&&l.appearance));
   const old=guest.linksTo(host.me.id).find(l=>l.route==='lan');
   const healthy=guest.linksTo(host.me.id).find(l=>l.route==='dht');
-  const occupied=host.linksTo(guest.me.id).find(l=>l.route==='lan').wire;
+  const hostOld=host.linksTo(guest.me.id).find(l=>l.route==='lan'),occupied=hostOld.wire;
   const firstWireId=occupied.wireId;
   // Knowing the ticket alone cannot replace a live tunnel on the other route.
   healthy.send({kind:'open',ticket,id:randomUUID(),replaces:randomUUID(),attempt:1});
   await new Promise(resolve=>setImmediate(resolve));assert(!occupied.destroyed);
-  // The outgoing half stops passing packets, including the guest's end frame.
+  // Both ordinary routes remain open/authorized. A healthy route hint cannot
+  // disrupt the active wire merely because a different route exists.
+  const oldWire=old.wire;guest.checkRoomRoutes(true);assert.equal(old.wire,oldWire);assert(!oldWire.destroyed);
+  // The old outer connection stops passing packets without reporting close.
+  // Model only its elapsed idle deadline; the alternate route's signed
+  // handshake and inbound progress are real. No system interface changes.
   old.socket._write=(_bytes,_enc,done)=>done();
-  old.wire.destroy();
+  hostOld.socket._write=(_bytes,_enc,done)=>done();
+  old.lastSeen=performance.now()-26000;
+  // The replacement itself needs authenticated traffic after the route hint,
+  // not a cached timestamp from before the simulated route changed.
+  healthy.send({kind:'ping'});await wait(()=>healthy.lastSeen>guest.roomRouteChecks.get(old).at);
+  guest.checkRoomRoutes(false);
+  assert(oldWire.destroyed);assert(!old.socket.destroyed,'retiring the stale room wire must not directly kill the friend socket');
   await wait(()=>events.some(e=>e.type==='network-reconnecting'));
   await wait(()=>events.some(e=>e.type==='network-rejoined'));
   assert(occupied.destroyed);assert(healthy.wire);

@@ -19,11 +19,13 @@ const {PeerMedia}=require('./peer-media.cjs');
 const {MediaKeys}=require('./media-keys.cjs');
 const uuid=v=>typeof v==='string' && /^[a-f0-9-]{36}$/.test(v);
 const roomDoor=v=>typeof v==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
+const ROOM_PROBE_GRACE=8000,ROOM_LINK_STALE=25000,ROOM_LINK_FRESH=12000;
 class DirectService {
   constructor({store,gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,roomToken=()=>null,busy=()=>false,dhtFactory,nics=interfaces,relayOptions={}}){
     Object.assign(this,{store,changed,incoming,notice,hostRoom,roomInfo,roomToken,busy,nics});
     this.profile=store.read();this.links=new Set();this.allSockets=new Set();this.near=new Map();this.requests=new Map((this.profile?.requests||[]).map(c=>[c.id,c]));
     this.grants=new Map();this.returning=new Map();this.tunnels=new Map();this.nextLookup=new Map();this.lastDial=new Map();this.lastRing=new Map();
+    this.roomRouteChecks=new WeakMap();
     this.audience={mode:'friends',ids:new Set()};
     this.pendingAvatars=new Map();this.pendingStyles=new Map();
     this.roomPeople=new (require('./room-people.cjs').RoomPeople)(this);
@@ -186,9 +188,9 @@ class DirectService {
   }
   // The renderer supplies only a room peer ID. Resolve it to the exact device
   // and currently authenticated room-control wire here, never by name or IP.
-  mediaRoute(peer){
+  roomControlRoute(peer){
     const room=this.roomInfo(),token=this.roomToken();
-    if(this.strict||this.paused||!this.profile?.dht||!this.me||!token||!room||room.groupVoice||
+    if(this.strict||this.paused||!this.profile||!this.me||!token||!room||room.groupVoice||
       typeof peer!=='string'||peer===room.selfId||!room.peers?.some(p=>p.id===peer))return null;
     let link,wire;
     if(room.role==='host'&&this.publishRoom&&room.invite){
@@ -203,10 +205,15 @@ class DirectService {
       link=wire&&this.linksTo(guest.person).find(l=>l.card.device===guest.device&&l.wire===wire);
     }else return null;
     if(!link||!wire||wire.destroyed||link.wire!==wire||!this.links.has(link)||link.socket.destroyed||
-      link.route!=='dht'||!link.mediaRelay||this.blocked(link.card.id)||
-      this.contact(link.card.id)?.state!=='friend'||!this.contact(link.card.id).devices.includes(link.card.device)||
-      !require('./media-lane.cjs').supportsMediaLane(link.socket))return null;
+      this.blocked(link.card.id)||this.contact(link.card.id)?.state!=='friend'||
+      !this.contact(link.card.id).devices.includes(link.card.device))return null;
     return {room:token,link,wire,role:room.role};
+  }
+  mediaRoute(peer){
+    if(!this.profile?.dht)return null;
+    const scope=this.roomControlRoute(peer);
+    return scope&&scope.link.route==='dht'&&scope.link.mediaRelay&&
+      require('./media-lane.cjs').supportsMediaLane(scope.link.socket)?scope:null;
   }
   mediaRouteForLink(link,wireId){
     if(!link?.wire||link.wire.wireId!==wireId)return null;
@@ -483,6 +490,79 @@ class DirectService {
       this.lastScan=0;this.tick();this.update();
     }
   }
+  networkChanged(reason){
+    if(!['interface','route-table'].includes(reason)||!this.timer||!this.network.canDiscover())return;
+    if(this.profile.dht){
+      if(this.network.notifyRouteHint(reason))return;
+      // Publication may still be binding or retrying. Do not defeat its
+      // independent backoff or repeatedly request work while there is no node.
+      const now=performance.now();
+      if(now-(this.lastUnboundRouteHint??-Infinity)<12000)return;
+      this.lastUnboundRouteHint=now;this.refreshContacts(true,{soft:true,reason});
+    }else if(this.profile.lan){
+      // LAN-only mode retains the selected interface and never enables DHT.
+      this.checkRoomRoutes(true);
+      const current=this.nics().find(n=>n.name===this.profile.lan),previous=this.network.nic;
+      if(current?.address!==previous?.address||current?.netmask!==previous?.netmask)this.lastScan=0;
+      this.tick();this.update();
+    }
+  }
+  checkRoomRoutes(hint=false,clock=performance.now()){
+    if(!this.links.size||!this.network.canDiscover())return;
+    const info=this.roomInfo();
+    if(!info||info.groupVoice||!Array.isArray(info.peers))return;
+    // Only the already-admitted room peer's exact authenticated device and
+    // control wire may be checked/recovered. No all-contact scans or extra
+    // discovery providers; independent game/voice channels are untouched.
+    for(const peer of info.role==='guest'?[info.hostId]:info.peers.map(p=>p.id)){
+      const scope=this.roomControlRoute(peer);
+      if(!scope)continue;
+      const {link,wire}=scope,seen=link.lastSeen;
+      if(!Number.isFinite(seen)||seen>clock)continue;
+      let check=this.roomRouteChecks.get(link);
+      if(check&&(check.room!==scope.room||check.wire!==wire||seen>check.at)){
+        this.roomRouteChecks.delete(link);check=null;
+      }
+      if(hint&&!check){
+        // Existing authenticated ping/pong is backward compatible. Do not
+        // send a gratuitous write into a backpressured stream.
+        let sent=false;
+        try{sent=!link.writeBlocked&&(link.socket.writableLength||0)<128*1024&&
+          clock-(link.lastPing??-Infinity)>=1000&&link.send({kind:'ping'});}catch{}
+        if(sent)link.lastPing=clock;
+        check={room:scope.room,wire,at:clock,sent:!!sent};this.roomRouteChecks.set(link,check);
+      }
+      const stale=clock-seen>=ROOM_LINK_STALE;
+      if(!stale&&!(check?.sent&&clock-check.at>=ROOM_PROBE_GRACE))continue;
+      const id=link.card.id,device=link.card.device;
+      const fresh=other=>other!==link&&other.card.device===device&&!other.socket.destroyed&&
+        (!other.wire||other.wire.destroyed)&&Number.isFinite(other.lastSeen)&&other.lastSeen>seen&&
+        (!check||other.lastSeen>check.at)&&clock>=other.lastSeen&&clock-other.lastSeen<ROOM_LINK_FRESH;
+      const alternatives=this.linksTo(id).filter(fresh);
+      // Leave healthy links and outstanding dials intact. Only once the old
+      // control stream has missed its expected heartbeat window AND another
+      // authenticated path to the exact device has actual inbound evidence
+      // can the guest close its old room wire and let the existing admission
+      // ticket/replaces protocol make a normal rejoin. The host never forces
+      // a replacement and no underlying friend/file socket is killed here.
+      if(stale&&alternatives.length&&scope.role==='guest'&&this.roomControlRoute(peer)?.wire===wire){
+        // The normal rejoin's authenticated replaces field retires the host's
+        // former wire. There is no need to enqueue an end frame on a stalled
+        // outer stream (which might otherwise hit its write-buffer limit).
+        this.roomRouteChecks.delete(link);link.wire=null;wire.destroy();continue;
+      }
+      if(alternatives.length)continue;
+      // Ordinary reach() refuses a new DHT dial while a stale stream to
+      // that device still exists. Keep it alive, but allow one alternative
+      // attempt using the existing per-device pending cap and retry interval.
+      try{
+        if(this.profile.dht&&this.network.dht&&!this.network.dialing.has(device)&&this.dialOK('dht'+device))this.network.dialDht(device,id);
+      }catch{ /* A retiring transport cannot interrupt all profile maintenance. */ }
+      const near=this.near.get(device);
+      if(this.profile.lan&&this.network.nic&&near?.card.id===id&&
+        Date.now()-near.time<80000&&this.dialOK('lan'+device))try{this.network.dialLan(near.route,id);}catch{}
+    }
+  }
   refreshContacts(routeChanged=false,{soft=false,reason='interface'}={}){
     if(this.hidden||this.strict||this.paused||!this.profile)return;
     const now=Date.now();
@@ -490,7 +570,7 @@ class DirectService {
       // Only a bounded, local notification, never raw address/interface data.
       if(!this.profile.dht)return;
       this.lastRouteChange=now;this.lastRouteChangeKind=soft?'soft':'hard';
-      this.lastRouteChangeReason=['interface','nat','wakeup'].includes(reason)?reason:'interface';
+      this.lastRouteChangeReason=['interface','route-table','nat','wakeup'].includes(reason)?reason:'interface';
       this.routeEventRevision=(this.routeEventRevision||0)+1;
     }
     else{
@@ -506,11 +586,13 @@ class DirectService {
         const current=this.nics().find(n=>n.name===this.profile.lan),previous=this.network.nic;
         if(current?.address!==previous?.address||current?.netmask!==previous?.netmask)this.lastScan=0;
       }
+      this.checkRoomRoutes(true);
       this.tick();this.update();return;
     }
     this.network.cancelLookups();this.network.cancelDials();this.network.dialIssues.clear();this.nextLookup.clear();this.lastDial.clear();this.lastScan=0;
     if(this.profile.dht)this.network.startDht(true);
     this.relay.refresh();
+    if(routeChanged)this.checkRoomRoutes(true);
     this.tick();this.update();
   }
   dialOK(key){if(Date.now()-(this.lastDial.get(key)||0)<12000)return false;this.lastDial.set(key,Date.now());return true;}
@@ -545,6 +627,7 @@ class DirectService {
       if(clock-l.lastSeen>55000)l.socket.destroy();
       else if(l.lastPing===undefined||clock-l.lastPing>18000){l.lastPing=clock;l.send({kind:'ping'});}
     }
+    this.checkRoomRoutes(false,clock);
     this.announceRooms();this.groups.tick();this.chats.tick();this.voiceChannels.reconcile();
     for(const l of this.links)if(l.remoteRoom && l.remoteRoom.until<=now){delete l.remoteRoom;this.update();}
     for(const f of this.profile.friends)this.reach(f);
@@ -839,6 +922,7 @@ class DirectService {
   }
   async stop(preserveDownloads=true){
     this.lastRefresh=0;this.lastRouteChange=0;this.lastRouteChangeKind=null;this.lastRouteChangeReason=null;this.routeEventRevision=0;
+    this.roomRouteChecks=new WeakMap();this.lastUnboundRouteHint=undefined;
     const mediaClosed=this.peerMedia.close();
     this.relay.stop();this.relayWait.clear();
     this.flushSeen();

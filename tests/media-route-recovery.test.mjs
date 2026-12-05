@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RoomMedia} from '../src/renderer/peer.mjs';
+import {RouteRecoveryEvidence,mediaIceGeneration,directUpgradeSnapshot} from '../src/renderer/media-relay-route.mjs';
 
 const stun={urls:'stun:demo.invalid:3478'};
 const relay={urls:'turn:127.0.0.1:45678?transport=tcp',username:'demo',credential:'fixture'};
@@ -191,4 +192,91 @@ test('room exit stops post-change observation and emits no delayed recovery even
   const f=fixture(t);f.connected();f.media.checkRoute(f.ep);assert.equal(f.pings().length,1);
   f.media.close();const count=f.events.length;f.tick(60000);await f.ep.queue;
   assert.equal(f.events.length,count);assert.equal(f.signals.length,0);assert.equal(f.pings().length,1);
+});
+
+const rtp=(generation,n,{id='pair',audioId='voice',videoId='screen',audio=n*100,video=n*100,frames=n*3,received=n*300}={})=>({id,generation,received,
+  media:new Map([[audioId,{mid:'3',kind:'audio',bytes:audio,frames:0}],[videoId,{mid:'4',kind:'video',bytes:video,frames}]])});
+
+test('media recovery binds fresh per-role counters to the selected pair and negotiated generation; new SSRC totals are not proof',()=>{
+  const evidence=new RouteRecoveryEvidence();
+  evidence.observe(rtp('old',1),true,false,1000);evidence.observe(rtp('old',2),true,false,3000);
+  const expected=evidence.expected(3000);assert.deepEqual([...expected],['3:audio','4:video']);
+  // Pair ID reused by a new ICE generation. New RTP IDs and lifetime totals
+  // must first establish a baseline, even if the old counters were large.
+  evidence.observe(rtp('new',800,{audioId:'voice-new',videoId:'video-new'}),true,true,5000);
+  assert(!evidence.confirms(expected,4000,5000,true));
+  evidence.observe(rtp('new',801,{audioId:'voice-new',videoId:'video-new',frames:2400}),true,true,7000);
+  assert(!evidence.confirms(expected,4000,7000,true),'voice and received video bytes do not prove a decoded frame');
+  evidence.observe(rtp('new',802,{audioId:'voice-new',videoId:'video-new'}),true,true,9000);
+  assert(evidence.confirms(expected,4000,9000,true));
+  // A changed pair or expired transport evidence cannot keep old proof alive.
+  evidence.observe(rtp('new',803,{id:'different',audioId:'voice-new',videoId:'video-new'}),true,true,10000);
+  assert(!evidence.confirms(expected,4000,10000,true));
+  assert(!evidence.confirms(expected,4000,20000,true));
+});
+
+test('negotiated generation is local and remote ICE fragments; SDP without valid fragments cannot prove media',()=>{
+  const pc={localDescription:{sdp:'v=0\r\na=ice-ufrag:fixture1\r\na=ice-pwd:unused\r\n'},remoteDescription:{sdp:'v=0\r\na=ice-ufrag:fixture2\r\n'}};
+  assert.equal(mediaIceGeneration(pc),'fixture1\0fixture2');
+  pc.remoteDescription.sdp='v=0\r\na=ice-ufrag:\r\n';assert.equal(mediaIceGeneration(pc),null);
+  assert.equal(directUpgradeSnapshot(new Map(),()=>true,'gen'),null);
+});
+
+test('idle or initial recovery retains transport-only compatibility when browser has no usable RTP snapshot',async t=>{
+  const f=fixture(t);f.connected();f.lost('disconnected');f.tick(2500);await f.ep.queue;f.connected();
+  assert.equal(f.ep.recoveryExpected.size,0);
+  const sample=n=>f.media.recordRouteProgress(f.ep,{pairId:'opaque-current',generation:null,mediaSnapshot:null,received:0,framesDecoded:0,pair:{bytesReceived:n,responsesReceived:n}});
+  f.tick(1000);sample(10);f.tick(1000);sample(20);
+  assert(!f.ep.recovery,'actual same-pair transport proof is sufficient for a call without prior active RTP');
+});
+
+test('active media cannot be declared restored by a pong or relay nomination until fresh expected lanes actually progress',async t=>{
+  const f=fixture(t);f.connected();f.media.peers[1].sharing=true;
+  const generation=value=>{
+    f.pc.localDescription={sdp:`v=0\r\na=ice-ufrag:${value}Left\r\n`};f.pc.remoteDescription={sdp:`v=0\r\na=ice-ufrag:${value}Right\r\n`};
+    return mediaIceGeneration(f.pc);
+  };
+  const sample=(gen,n,extra={},relay=false)=>{
+    const snapshot=rtp(gen,n,extra);
+    f.media.recordRouteProgress(f.ep,{pairId:snapshot.id,generation:gen,mediaSnapshot:snapshot,received:n*200,framesDecoded:n*3,
+      pair:{bytesReceived:snapshot.received,responsesReceived:n},linkRelaySelected:relay,bilateralRelay:relay});
+  };
+  const old=generation('before');sample(old,1);f.tick(2000);sample(old,2);
+  f.ep.returningFromDirect=true;f.lost('disconnected');assert.deepEqual([...f.ep.recoveryExpected],['3:audio','4:video']);
+  f.tick(2500);await f.ep.queue;f.connected();f.pong();assert(f.ep.recovery);
+  const next=generation('after');f.tick(1000);sample(next,100,{},true);
+  f.tick(1200);sample(next,101,{frames:300},true);
+  assert(f.ep.recovery,'relay with advancing RTP but frozen video is not all media restored');
+  const deadline=f.ep.mediaWaitUntil;assert(Number.isFinite(deadline));
+  f.media.routeProof(f.ep,Date.now());assert.equal(f.ep.mediaWaitUntil,deadline,'transport proof cannot renew settling deadline');
+  f.tick(1200);sample(next,102,{},true);
+  assert(!f.ep.recovery);assert.equal(f.ep.returningFromDirect,false);assert.equal(f.ep.recoveryExpected,null);
+});
+
+test('muting or stopping an explicitly expected lane during recovery revokes just that expectation',async t=>{
+  const f=fixture(t);f.connected();f.media.peers[1].sharing=true;
+  f.pc.localDescription={sdp:'v=0\r\na=ice-ufrag:fixtureLeft\r\n'};
+  f.pc.remoteDescription={sdp:'v=0\r\na=ice-ufrag:fixtureRight\r\n'};const gen=mediaIceGeneration(f.pc);
+  const sample=(n,extra)=>f.media.recordRouteProgress(f.ep,{pairId:'pair',generation:gen,mediaSnapshot:rtp(gen,n,extra),received:n*200,framesDecoded:n*3,pair:{bytesReceived:n*300}});
+  sample(1);f.tick(2000);sample(2);f.lost('disconnected');assert.equal(f.ep.recoveryExpected.size,2);
+  f.tick(200);f.connected();f.pong();assert(f.ep.outageAt!==undefined);
+  f.media.peers[1].sharing=false;f.tick(1000);sample(3,{video:200,frames:6});f.tick(1000);sample(4,{video:200,frames:6});
+  assert.equal(f.ep.outageAt,undefined,'continuing voice suffices after the screen source explicitly stops');
+});
+
+test('a partially recovered route keeps live voice instead of restarting repeatedly for a static screen; later frames really restore it',async t=>{
+  const f=fixture(t);f.connected();f.media.peers[1].sharing=true;
+  const generation=value=>{
+    f.pc.localDescription={sdp:`v=0\r\na=ice-ufrag:${value}Left\r\n`};f.pc.remoteDescription={sdp:`v=0\r\na=ice-ufrag:${value}Right\r\n`};return mediaIceGeneration(f.pc);
+  };
+  const sample=(gen,n,extra)=>f.media.recordRouteProgress(f.ep,{pairId:'pair',generation:gen,mediaSnapshot:rtp(gen,n,extra),received:n*200,framesDecoded:n*3,pair:{bytesReceived:n*300,responsesReceived:n}});
+  const prior=generation('before');sample(prior,1);f.tick(2000);sample(prior,2);
+  f.lost('disconnected');f.tick(2500);await f.ep.queue;f.connected();f.pong();
+  const current=generation('after');f.tick(1000);sample(current,100,{video:200,frames:6});
+  for(let n=101;n<=108;n++){f.tick(2000);sample(current,n,{video:200,frames:6});await f.ep.queue;}
+  assert(f.ep.mediaPartial&&f.ep.recovery);assert.equal(f.signals.length,1,'no ICE offer storm while voice is continuously delivered');
+  assert(!f.events.some(event=>event.phase==='restored'));assert.equal(f.events.filter(event=>event.phase==='media-recovery-partial').length,1);
+  assert.equal(f.ep.disconnectedTimer,null);
+  f.tick(2000);sample(current,109,{video:300,frames:8});
+  assert(!f.ep.recovery&&!f.ep.mediaPartial);assert(f.events.some(event=>event.phase==='restored'));
 });

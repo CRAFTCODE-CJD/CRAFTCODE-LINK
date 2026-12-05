@@ -27,6 +27,88 @@ function networkChanged(client,change={added:1,removed:0,changed:0}) {
   return client.app.evaluate(({BrowserWindow},details) => BrowserWindow.getAllWindows()[0].webContents
     .send('craftlink:event', {type:'network-route-changed',...details}),change);
 }
+async function until(read,timeout,message){
+  const end=Date.now()+timeout;
+  while(Date.now()<end){const result=await read();if(result)return result;await wait(250);}
+  throw Error(message);
+}
+async function nativeRouteHint(client){
+  return client.app.evaluate(()=>{
+    const s=globalThis.qaControlService,room=s.roomInfo(),peer=room.role==='host'?room.peers.find(p=>p.id!==room.selfId)?.id:room.hostId;
+    const scope=s.roomControlRoute(peer);
+    if(!scope)throw Error('Missing fixture control route');
+    globalThis.qaOriginalControl={room:scope.room,wire:scope.wire,link:scope.link,seen:scope.link.lastSeen};
+    globalThis.qaNativeRouteHints++;
+    return {revision:s.routeEventRevision||0,consumed:globalThis.qaNativeRouteConsumed};
+  });
+}
+async function healthyControlAfter(client,before){
+  return until(()=>client.app.evaluate((_,expected)=>{
+    const s=globalThis.qaControlService,room=s.roomInfo(),peer=room?.role==='host'?room.peers.find(p=>p.id!==room.selfId)?.id:room?.hostId;
+    const scope=s.roomControlRoute(peer),original=globalThis.qaOriginalControl;
+    if(globalThis.qaNativeRouteConsumed<=expected.consumed||s.routeEventRevision<=expected.revision||s.lastRouteChangeReason!=='route-table')return false;
+    if(!scope||scope.room!==original.room||scope.wire!==original.wire||scope.link!==original.link)throw Error('Healthy room control route was replaced');
+    return scope.link.lastSeen>original.seen;
+  },before),20000,'Native route-only hint was not followed by authenticated contact progress');
+}
+
+async function controlRejoin(host,guest){
+  // Both ends continue to use actual signed Noise links over the fixture's
+  // private DHT and the product's nested TLS room. Only writes to the former
+  // connection are suppressed. Model its elapsed idle deadline without
+  // closing any socket or changing the OS; the alternate route must be a
+  // fresh independently authenticated connection to the exact same device.
+  await guest.page.bringToFront();
+  await guest.page.evaluate(()=>{window.qaOldControlPC=window.qaPC;});
+  try{
+    for(const client of [host,guest])await client.app.evaluate(()=>{
+    const s=globalThis.qaControlService,room=s.roomInfo(),peer=room.role==='host'?room.peers.find(p=>p.id!==room.selfId)?.id:room.hostId;
+    const scope=s.roomControlRoute(peer);if(!scope||scope.link.route!=='dht')throw Error('Expected fixture DHT control route');
+    globalThis.qaStalledControl={...scope,write:scope.link.socket.write};
+    // Remove only idle duplicate connections inside these synthetic profiles
+    // so the normal recovery must authenticate a new path, not just reuse a
+    // second connection that happened to have existed before the fault.
+    for(const same of s.linksTo(scope.link.card.id))if(same!==scope.link&&same.card.device===scope.link.card.device&&!same.wire)same.socket.destroy();
+    scope.link.socket.write=()=>true;
+    });
+    for(const client of [host,guest])await until(()=>client.app.evaluate(()=>{
+    const s=globalThis.qaControlService,old=globalThis.qaStalledControl;
+    const same=s.linksTo(old.link.card.id).filter(link=>link.card.device===old.link.card.device);
+    return same.length===1&&same[0]===old.link&&!s.network.dialing.has(old.link.card.device);
+    }),5000,'Could not isolate one stale fixture control path');
+    const started=Date.now();
+    for(const client of [host,guest])await client.app.evaluate(()=>{
+    const previous=globalThis.qaStalledControl;
+    previous.link.lastSeen=performance.now()-26000;
+    globalThis.qaNativeRouteHints++;
+    });
+    await until(()=>guest.app.evaluate(()=>{
+      const s=globalThis.qaControlService,room=s.roomInfo(),old=globalThis.qaStalledControl,scope=s.roomControlRoute(room?.hostId);
+      if(!scope||scope.wire===old.wire)return false;
+      if(scope.room!==old.room||scope.link===old.link||scope.link.card.device!==old.link.card.device||scope.link.card.id!==old.link.card.id||
+         !old.wire.destroyed||old.link.socket.destroyed)throw Error('Invalid authenticated room-control migration');
+      return true;
+    }),40000,'No alternate same-device room control route after deadline');
+    await count(host.page,2);await count(guest.page,2);
+    await guest.page.waitForFunction(()=>window.qaPC&&window.qaPC!==window.qaOldControlPC&&window.qaPC.connectionState==='connected',null,{timeout:40000});
+    await guest.page.waitForFunction(()=>{
+      const video=document.querySelector('#remoteVideo');return video&&!video.hidden&&video.videoWidth>0&&video.srcObject?.getVideoTracks().length;
+    },null,{timeout:30000});
+    const first=await guest.page.evaluate(sample);
+    const progress=await until(async()=>{const current=await guest.page.evaluate(sample);return current.frames>first.frames&&current.audio>first.audio?current:false;},20000,
+      'Room returned but resumed decoded media not confirmed');
+    await guest.page.evaluate(()=>{window.qaConnections=[window.qaPC];});await receivedVoice(guest.page,'0');
+    console.log('PASS stale control wire retired only after actual same-device alternate authentication, nested TLS room rejoined in',Date.now()-started,
+      'ms including media verification; resumed audio bytes',progress.audio-first.audio,'decoded frames',progress.frames-first.frames,
+      'previous screen restored automatically',true);
+  }finally{
+    for(const client of [host,guest])await client.app.evaluate(()=>{
+      const old=globalThis.qaStalledControl;
+      if(old&&!old.link.socket.destroyed)old.link.socket.write=old.write;
+      delete globalThis.qaStalledControl;
+    });
+  }
+}
 module.exports = async (host, guest) => {
   const initial = await localNat();
   let changed;
@@ -69,14 +151,16 @@ module.exports = async (host, guest) => {
     // A native NotifyRouteChange2 event can occur with unchanged interface
     // bindings (for example a VPN changes only its split-tunnel routes).
     // Exercise the new anonymous event shape without changing real routes.
-    const routeOnly={added:0,removed:0,changed:0,reason:'route-table'};
-    for(let i=0;i<3;i++){await Promise.all([networkChanged(host,routeOnly),networkChanged(guest,routeOnly)]);await wait(400);}
-    await wait(4500);
+    const [hostControl,guestControl]=await Promise.all([nativeRouteHint(host),nativeRouteHint(guest)]);
+    await Promise.all([healthyControlAfter(host,hostControl),healthyControlAfter(guest,guestControl)]);
     const routed=await guest.page.evaluate(sample);
     assert.equal(routed.generation,healthy.generation,'healthy media was restarted solely because the route table changed');
     assert.equal(routed.track,healthy.track);
     assert(routed.audio>healthy.audio&&routed.frames>healthy.frames);
-    console.log('PASS anonymous route-table-only hints preserve the healthy ICE generation, audio, track and decoded input');
+    console.log('PASS anonymous native route-table-only hints preserve authenticated control wire, healthy ICE generation, audio, track and decoded input');
+    if(process.env.LINK_QA_CONTROL_ROUTE_ONLY==='1'){
+      await controlRejoin(host,guest);return;
+    }
 
     // Exercise Electron's OS power notification while bindings remain
     // unchanged. This emits the real application's resume event handler only,
@@ -168,5 +252,9 @@ module.exports = async (host, guest) => {
     assert.match(report,/Восстановление медиа начато/);
     assert.doesNotMatch(report,/127\.0\.0\.1|192\.0\.2\.|credential|password|turn:/i);
     console.log('PASS technical report contains bounded anonymized network timeline');
+    if(process.env.LINK_QA_CONTROL_ROUTE_REJOIN==='1'){
+      await guest.page.click('#closeNetworkDialog');
+      await controlRejoin(host,guest);
+    }
   } finally { changed?.close();initial.close(); }
 };

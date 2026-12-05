@@ -6,6 +6,7 @@ import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {createGraphics} from '../src/graphics.cjs';
 import {localCaptureFormat,outgoingScreens,videoFormat,senderPipelineLabel} from '../src/renderer/stream-inspector.mjs';
+import {localPreviewMode,visualSinkAllowed} from '../src/renderer/player-controls.mjs';
 import {bitrateChoice,streamProfile} from '../src/renderer/stream-profile.mjs';
 
 test('automatic screen limits follow the requested format and saved manual limits survive upgrades',()=>{
@@ -74,4 +75,16 @@ test('broadcast panel reports independent measured stages and never invents miss
     'захват 0 FPS → кодирование кадров — → отправка кадров 0 FPS');
   assert.equal(senderPipelineLabel({seconds:15,captureFps:60,encodedFps:58,sentFps:58}),'');
   assert.equal(senderPipelineLabel({seconds:2,captureFps:null,encodedFps:60,sentFps:null}),'');
+});
+test('economy preview policy is local-only, respects visibility and keeps remote and camera sinks',()=>{
+  const screen={visible:true,own:true,source:'screen',mode:'auto',focused:true};
+  assert(visualSinkAllowed(screen));
+  assert(!visualSinkAllowed({...screen,focused:false}));
+  assert(visualSinkAllowed({...screen,focused:false,mode:'always'}));
+  assert(!visualSinkAllowed({...screen,mode:'off'}));
+  assert(!visualSinkAllowed({...screen,mode:'always',visible:false}));
+  assert(visualSinkAllowed({...screen,own:false,mode:'off',focused:false}));
+  assert(visualSinkAllowed({...screen,source:'camera',mode:'off',focused:false}));
+  assert(!visualSinkAllowed({...screen,own:false,mode:'always',visible:false}));
+  assert.equal(localPreviewMode('other'),'auto');assert.equal(localPreviewMode('off'),'off');
 });

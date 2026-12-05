@@ -48,6 +48,7 @@ async function configureCapture(app,host){
 
   await host.click('#settingsBtn');await host.click('[data-pane=stream]');
   await host.selectOption('#qualitySelect','1440p60');await host.selectOption('#bitrateSelect','32');await host.selectOption('#shareContent','detail');
+  if(await host.locator('#localScreenPreview').count())await host.selectOption('#localScreenPreview','always'); // explicit visible own preview across windows
   await host.click('#closeSettingsDialog');
 }
 async function share(page){

@@ -37,6 +37,15 @@ test('low frame-rate profile, malformed options and no negotiated alternatives k
   assert.equal(await a.advise([vp8,fec,{...h264,sdpFmtpLine:'a\r\nb=1'},{mimeType:'video/unknown',clockRate:90000}],q),null);
   assert.equal(queries,0);
 });
+test('high actual pixel throughput qualifies near-FHD window capture without changing low-rate behavior',async()=>{
+  let queries=0;const a=new ScreenCodecAdvisor({encodingInfo:config=>{queries++;return capability(true,true,config.video.contentType.startsWith('video/H264'));}});
+  assert.deepEqual(await a.advise([vp8,h264],{...q,width:1920,height:1040}),encodingCodec(h264));
+  assert.equal(queries,2);
+  assert.equal(await a.advise([vp8,h264],{...q,width:1280,height:720}),null);
+  assert.equal(await a.advise([vp8,h264],{...q,width:1600,height:900}),null);
+  assert.equal(await a.advise([vp8,h264],{...q,width:1920,height:1040,fps:30}),null);
+  assert.equal(queries,2);a.close();
+});
 test('bounded asynchronous query, room close, cache and codec profile matching',async()=>{
   const a=new ScreenCodecAdvisor({encodingInfo:()=>new Promise(()=>{}),timeoutMs:15});
   assert.equal(await a.advise([vp8,h264],q),null);

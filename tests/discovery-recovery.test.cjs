@@ -277,6 +277,137 @@ test('system resume coalesces with DHT wakeup even when NICs are unchanged and o
   assert.equal(published(),2,'resume never enables search in strict mode');
 });
 
+test('native route-table hints with identical interfaces coalesce with discovery notifications and preserve a slow dial',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const nic=qaNic('Primary QA','192.0.2.2');let nics=[nic];
+  const {service:s,nodes,sockets,published}=routeFixture(()=>nics);
+  t.after(()=>s.stop());s.start();await s.network.dhtAttempt;
+  const id=seed(),device=seed();s.setFriend({id,name:'Peer',state:'friend',devices:[device]});s.tick();
+  const original=sockets[0],node=nodes[0];
+  node.emit('network-change');s.networkChanged('route-table');s.networkChanged('route-table');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),2);assert.equal(s.snapshot().routeEventRevision,1);
+  assert.equal(s.snapshot().lastRouteChangeReason,'route-table');assert.equal(s.snapshot().lastRouteChangeKind,'soft');
+  assert(!original.destroyed);assert.equal(s.network.dialing.get(device),original);
+  // Only concrete replacement of the actual bindings qualifies as hard, not
+  // a generic route-table hint. Even this does not destroy established streams.
+  nics=[qaNic('Replacement QA','203.0.113.2')];s.networkChanged('route-table');
+  t.mock.timers.tick(1200);await s.network.dhtAttempt;
+  assert.equal(published(),3);assert.equal(s.snapshot().lastRouteChangeKind,'hard');assert(original.destroyed);
+  const pending=sockets[1];s.networkChanged('route-table');s.strict=true;
+  t.mock.timers.tick(15000);await s.network.dhtAttempt;
+  assert.equal(published(),3);assert(!pending.destroyed);
+  s.strict=false;await s.settings({dht:false});s.networkChanged('route-table');
+  t.mock.timers.tick(15000);assert.equal(published(),3);assert(!s.network.dht);
+});
+
+test('route-only hint during publication startup respects failure backoff and cannot start disabled discovery',async t=>{
+  let release;
+  const waiting=new Promise(resolve=>{release=resolve;});let publications=0;
+  const s=fixture(()=>dht(()=>waiting,()=>{publications++;return {...replies(),closestNodes:[]};}));
+  t.after(()=>s.stop());s.start();const pending=s.network.dhtAttempt;
+  s.networkChanged('route-table');s.networkChanged('route-table');
+  assert.equal(s.snapshot().routeEventRevision,1);assert.equal(s.network.dhtAttempt,pending);
+  release();await pending;assert.equal(s.network.discovery,'retry');const due=s.network.dhtDue;
+  // A soft hint cannot force publication through backoff.
+  s.lastUnboundRouteHint=-Infinity;s.networkChanged('route-table');assert.equal(s.network.dhtDue,due);assert.equal(publications,1);
+  await s.settings({dht:false});s.networkChanged('route-table');assert.equal(s.network.discovery,'off');assert(!s.network.dht);
+});
+
+function roomRouteFixture(s,role='guest'){
+  const id=seed(),device=seed(),otherDevice=seed(),other=seed(),peer=role==='guest'?'host':'guest';
+  s.setFriend({id,name:'Peer',state:'friend',devices:[device,otherDevice]});
+  s.setFriend({id:other,name:'Other',state:'friend',devices:[seed()]});
+  const sent=[],dials=[];
+  const wire={destroyed:false,destroy(){this.destroyed=true;}};
+  const socket={destroyed:false,writableLength:0};
+  const link={card:{id,device},route:'dht',wire,socket,lastSeen:9999,send(message){sent.push(message);return true;}};
+  s.links.add(link);s.network.dialDht=(key,person)=>{dials.push([key,person]);s.network.dialing.set(key,{destroy(){s.network.dialing.delete(key);}});};
+  const room={role,selfId:'self',hostId:role==='guest'?peer:'self',peers:[{id:'self'},{id:peer}],invite:'test-room'};
+  const token={getLinkWire:()=>wire};s.roomInfo=()=>room;s.roomToken=()=>token;
+  if(role==='guest')s.guestAppearance={person:id,device};
+  else{s.publishRoom=true;s.grants.set(device,{joined:true,id:'grant',person:id,invite:room.invite});
+    s.tunnels.set(13,{peer,person:id,device,id:'grant',invite:room.invite,link,wire,raw:{destroyed:false}});}
+  function alternate(key=device,seen=0,active=false){
+    const item={card:{id,device:key},route:'dht',lastSeen:seen,socket:{destroyed:false},...(active?{wire:{destroyed:false}}:{}),send:()=>true};
+    s.links.add(item);return item;
+  }
+  return {id,device,otherDevice,link,wire,room,token,sent,dials,alternate};
+}
+
+test('room route hint requires real inbound evidence and seeks only the admitted device after bounded grace',async t=>{
+  const s=fixture(()=>dht(async()=>{},replies));s.start();await s.network.dhtAttempt;
+  t.after(async()=>{s.links.clear();await s.stop();});
+  const f=roomRouteFixture(s);
+  s.checkRoomRoutes(true,10000);s.checkRoomRoutes(true,15000);
+  assert.deepEqual(f.sent,[{kind:'ping'}]);assert.equal(f.dials.length,0);
+  s.checkRoomRoutes(false,17999);assert.equal(f.dials.length,0);
+  // A subsequent hint must not extend the first probe's deadline or cancel
+  // a slow pending handshake. The exact already admitted device is dialled.
+  s.checkRoomRoutes(true,18001);assert.deepEqual(f.dials,[[f.device,f.id]]);
+  s.checkRoomRoutes(true,22000);assert.equal(f.dials.length,1);assert(!f.wire.destroyed);
+  f.link.lastSeen=22001;s.checkRoomRoutes(false,22002);
+  assert.equal(s.roomRouteChecks.has(f.link),false,'inbound proof retires the check without replacing the wire');
+  s.checkRoomRoutes(false,25000);assert.equal(f.dials.length,1);assert(!f.wire.destroyed);
+});
+
+test('guest releases only a stale control wire after a fresh same-device alternative, never a healthy or foreign route',async t=>{
+  const s=fixture(()=>dht(async()=>{},replies));s.start();await s.network.dhtAttempt;
+  t.after(async()=>{s.links.clear();await s.stop();});
+  const f=roomRouteFixture(s);
+  s.checkRoomRoutes(true,10000);
+  const foreign=f.alternate(f.otherDevice,34000),busy=f.alternate(f.device,34000,true);
+  s.checkRoomRoutes(false,35001);assert(!f.wire.destroyed,'other device or occupied alternate is not rejoin proof');
+  const actual=f.alternate(f.device,35000);
+  f.link.lastSeen=34000;
+  s.checkRoomRoutes(false,35001);assert(!f.wire.destroyed,'fresh original is never interrupted by an alternate');
+  f.link.lastSeen=35001;
+  actual.lastSeen=51000;s.checkRoomRoutes(false,55000);assert(!f.wire.destroyed,'one delayed heartbeat is not a stale control wire');
+  actual.lastSeen=60002;s.checkRoomRoutes(false,60003);
+  assert(f.wire.destroyed);assert.equal(f.link.wire,null);assert(!f.link.socket.destroyed);
+  assert(!foreign.socket.destroyed&&!busy.socket.destroyed&&!actual.socket.destroyed);
+});
+
+test('a fresh alternate timestamp from before a route hint cannot authorize switching the stale control wire',async t=>{
+  const s=fixture(()=>dht(async()=>{},replies));s.start();await s.network.dhtAttempt;
+  t.after(async()=>{s.links.clear();await s.stop();});
+  const f=roomRouteFixture(s),alternate=f.alternate(f.device,34900);
+  s.checkRoomRoutes(true,35000);
+  assert(!f.wire.destroyed,'the alternate needs inbound proof after this route hint');
+  alternate.lastSeen=35001;s.checkRoomRoutes(false,35002);assert(f.wire.destroyed);
+});
+
+test('host does not release room control; route-checking cannot act on revoked scope, privacy or a busy write',async t=>{
+  const s=fixture(()=>dht(async()=>{},replies));s.start();await s.network.dhtAttempt;
+  t.after(async()=>{s.links.clear();await s.stop();});
+  const f=roomRouteFixture(s,'host');f.link.writeBlocked=true;
+  s.checkRoomRoutes(true,10000);s.checkRoomRoutes(false,18001);
+  assert.equal(f.sent.length,0);assert.equal(f.dials.length,0,'no early redial on an unsent probe');
+  const alt=f.alternate(f.device,35000);s.checkRoomRoutes(false,35001);
+  assert(!f.wire.destroyed&&!alt.socket.destroyed);
+  s.grants.clear();f.link.writeBlocked=false;s.checkRoomRoutes(true,40000);
+  assert.equal(f.sent.length,0,'revoked room admission cannot authorize another probe');
+  s.grants.set(f.device,{joined:true,id:'grant',person:f.id,invite:f.room.invite});
+  for(const key of ['strict','paused']){
+    s[key]=true;s.checkRoomRoutes(true,50000);s[key]=false;
+  }
+  s.profile.privacy={status:'invisible'};s.checkRoomRoutes(true,50000);assert.equal(f.sent.length,0);assert.equal(f.dials.length,0);
+});
+
+test('LAN-only stale room control retries only the explicitly selected known LAN device, never starts DHT',async t=>{
+  const s=fixture(()=>dht(async()=>{},replies));s.start();await s.network.dhtAttempt;
+  t.after(async()=>{s.links.clear();await s.stop();});
+  await s.network.stopDht();s.profile.dht=false;s.profile.lan='Selected QA network';
+  const f=roomRouteFixture(s);f.link.route='lan';s.network.nic={name:s.profile.lan,address:'192.0.2.2',netmask:'255.255.255.0'};
+  const route={host:'192.0.2.3',port:12345,pin:'a'.repeat(64)},lanDials=[];
+  s.near.set(f.device,{card:{id:f.id,device:f.device},route,time:Date.now()});
+  s.near.set(f.otherDevice,{card:{id:f.id,device:f.otherDevice},route,time:Date.now()});
+  s.network.dialLan=(target,person)=>lanDials.push([target,person]);
+  s.checkRoomRoutes(true,10000);s.checkRoomRoutes(false,18001);s.checkRoomRoutes(false,19000);
+  assert.deepEqual(lanDials,[[route,f.id]]);assert.deepEqual(f.dials,[]);assert(!s.network.dht);
+  assert(!f.wire.destroyed);assert.equal(s.profile.lan,'Selected QA network');
+});
+
 test('LAN-only resume schedules discovery on the selected interface without enabling internet search',()=>{
   let ticks=0,updates=0;const local={profile:{dht:false,lan:'Selected QA interface'},lastScan:123,network:{notifyResume(){throw Error('internet discovery was enabled unexpectedly');}},tick(){ticks++;},update(){updates++;}};
   DirectService.prototype.resumeNetwork.call(local);

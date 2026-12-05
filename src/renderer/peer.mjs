@@ -3,7 +3,7 @@ import {tr} from './locale.mjs';
 import { WatchBuffer } from './watch-buffer.mjs';
 import { LinkQuality, audioContinuity, mediaAudioReserve, voicePlayoutPressure, systemPlayoutPressure } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
-import { MediaRelayRoute, DirectPathCheck, DirectRouteUpgrade, directCheckServers, directUpgradeSnapshot, directMediaCandidate, directMediaDescription, bridgeOnlyDescription, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
+import { MediaRelayRoute, DirectPathCheck, DirectRouteUpgrade, RouteRecoveryEvidence, mediaIceGeneration, directCheckServers, directUpgradeSnapshot, directMediaCandidate, directMediaDescription, bridgeOnlyDescription, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
 import { videoSamples, activeOutboundVideo, activeVideoRows } from './video-stats.mjs';
 import { outboundAudioSamples } from './audio-stats.mjs';
 import { ScreenSubscriptions } from './screen-subscriptions.mjs';
@@ -292,7 +292,7 @@ export class RoomMedia {
       this.receiveVideoSource(ep, {kind:'video-source',...row});
     }
     this.refreshScreenSubscriptions();
-    this.videoSourceChanged();
+    this.videoSourceChanged({confirmedSources:packet.sources});
   }
 
   receiveVideoSource(ep, packet) {
@@ -517,7 +517,7 @@ export class RoomMedia {
   createEndpoint(id, remoteSlot, usePeerIce = this.session.usePeerIce) {
     const useIceServers = this.session.internet || (this.session.direct || this.session.groupVoice) && usePeerIce;
     const pc = this.peerFactory(useIceServers ? this.session.iceServers || [] : []);
-    const ep = { id, remoteSlot, pc, useIceServers, quality:new LinkQuality(), audioHistory:new Map(), createdAt:Date.now(), iceErrors:new Set(), queue: Promise.resolve(), encodingQueue: Promise.resolve(), candidates: [], candidateSet: new Set(), restartCount: 0, lastRestart: 0, recovery: false, videoHistory: new Map(), disconnectedTimer: null, connectionTimer: null };
+    const ep = { id, remoteSlot, pc, useIceServers, quality:new LinkQuality(), routeEvidence:new RouteRecoveryEvidence(), audioHistory:new Map(), createdAt:Date.now(), iceErrors:new Set(), queue: Promise.resolve(), encodingQueue: Promise.resolve(), candidates: [], candidateSet: new Set(), restartCount: 0, lastRestart: 0, recovery: false, videoHistory: new Map(), disconnectedTimer: null, connectionTimer: null };
     this.endpoints.set(id, ep);
     if(this.requestLinkRelay && this.session.direct && !this.session.groupVoice && !this.session.internet && !this.session.relayOnly && useIceServers){
       ep.linkRelay=new MediaRelayRoute({request:reason=>this.requestLinkRelay({peerId:id,reason}),
@@ -853,6 +853,7 @@ export class RoomMedia {
       return;
     }
     ep.directPreferred=false;
+    if(!job.keepRelay)ep.returningFromDirect=true;
     // Failed trial while a nominated reserve still carries media: retain it
     // without forcing a second transition. If actual connectivity is not
     // established, ordinary bounded relay recovery supplies a fresh offer.
@@ -866,7 +867,7 @@ export class RoomMedia {
   cancelDirectForRecovery(ep){
     if(ep.directUpgrade?.job?.tried)this.routeEvent(ep,'direct-upgrade-kept');
     ep.directUpgrade?.cancel({result:null});
-    if(ep.directPreferred){ep.directPreferred=false;void this.applyEncoding(ep);}
+    if(ep.directPreferred){ep.returningFromDirect=true;ep.directPreferred=false;void this.applyEncoding(ep);}
   }
 
   closeRevokedDirect(ep,trial=false){
@@ -874,6 +875,7 @@ export class RoomMedia {
     if(this.directCheckPolicy()!==null)return;
     ep.directRouteRevoked=true;ep.directPreferred=false;
     ep.directUpgrade?.close();ep.directCheck?.close();ep.linkRelay?.close();
+    ep.routeEvidence?.reset();ep.recoveryExpected=null;
     ep.trackEvents?.abort();this.files?.detach?.(ep.id);
     clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);clearTimeout(ep.probeTimer);clearTimeout(ep.connectionTimer);clearTimeout(ep.videoSourceRetry);clearTimeout(ep.screenControlRetry);
     ep.disconnectedTimer=ep.routeWatchTimer=ep.probeTimer=ep.connectionTimer=null;
@@ -900,8 +902,30 @@ export class RoomMedia {
   }
 
   noteRouteOutage(ep){
-    if(ep.outageAt===undefined){ep.outageAt=Date.now();ep.recoveryProof=null;}
+    if(ep.outageAt===undefined){
+      ep.outageAt=Date.now();ep.recoveryProof=null;
+      ep.recoveryExpected=ep.routeEvidence?.expected(ep.outageAt,mid=>this.stillReceivesLane(ep,mid));
+    }
     ep.routeMediaPending=true;
+  }
+
+  stillReceivesLane(ep,key,knownLanes=null){
+    const [mid,kind]=key.split(':'),lane=knownLanes?knownLanes.get(mid):this.endpointMidIdentity(ep,mid);
+    if(!lane||kind!==(videoRole(lane.role)?'video':'audio')||
+      (this.isHost?(lane.slot!==ep.remoteSlot||!this.allowed(lane.slot,lane.role)):lane.slot===this.selfSlot))return false;
+    const peer=this.peers.find(p=>p.slot===lane.slot);
+    if(!peer)return false;
+    if(lane.role==='voice')return peer.micMuted!==true;
+    if(peer.sharing===false)return false;
+    const source=this.videoSource(lane.slot);
+    if(lane.role==='camera')return source==='camera';
+    if(lane.role==='system'&&source==='camera')return false;
+    if(this.screenSubscriptions.enabled&&ep.screenSubscriptions){
+      if(lane.role==='screen'&&source==='camera'&&!this.visualNeedsSelection(lane.slot))return false;
+      if(this.isHost)return this.screenSubscriptions.sourceWanted(ep);
+      return this.screenSubscriptions.local?.slot===lane.slot;
+    }
+    return true;
   }
 
   routeProof(ep,since){
@@ -920,6 +944,31 @@ export class RoomMedia {
     const cutoff=Math.max(ep.outageAt??0,ep.recovery?(ep.lastRestart||0):0),proof=ep.recoveryProof;
     if(ep.pc.signalingState!=='stable'||this.routeHealth(ep)!=='connected'||!proof||
         proof.since<cutoff||Date.now()-proof.at>2*ROUTE_WATCH_INTERVAL)return false;
+    // Transport may recover before media packets or a decoder keyframe. A
+    // previously active, still authorized lane requires fresh actual receive
+    // evidence from the current selected pair and negotiated ICE generation.
+    const expected=new Set([...(ep.recoveryExpected||[])].filter(mid=>this.stillReceivesLane(ep,mid)));
+    if((expected.size||ep.returningFromDirect)&&ep.routeEvidence?.last?.snapshot.generation!==mediaIceGeneration(ep.pc))return false;
+    if(ep.routeEvidence&&!ep.routeEvidence.confirms(expected,cutoff,Date.now(),!!ep.returningFromDirect)){
+      // Allow one bounded decode/packet settling window after transport is
+      // usable. A succeeding pong cannot renew this grace indefinitely.
+      if(!ep.returningFromDirect||ep.routeEvidence.last?.relay){
+        if(ep.mediaWaitCutoff!==cutoff){ep.mediaWaitCutoff=cutoff;ep.mediaWaitUntil=Date.now()+8000;this.routeEvent(ep,'media-recovery-wait');}
+        const partial=Date.now()>=ep.mediaWaitUntil&&ep.routeEvidence.progresses(expected,cutoff,Date.now(),!!ep.returningFromDirect);
+        if(partial){
+          // A static screen or quiet lane is not an ICE failure when another
+          // authorized lane is demonstrably alive. Keep the route rather
+          // than disturb that media repeatedly; full restoration is still
+          // unconfirmed until the missing lanes progress or are stopped.
+          if(!ep.mediaPartial)this.routeEvent(ep,'media-recovery-partial');
+          ep.mediaPartial=true;clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;ep.restartDueAt=null;
+        }else{
+          const wasPartial=ep.mediaPartial;ep.mediaPartial=false;
+          if((!ep.recovery||wasPartial)&&!ep.disconnectedTimer)this.scheduleRestart(ep,Math.max(0,ep.mediaWaitUntil-Date.now()));
+        }
+      }
+      return false;
+    }
     this.recovered(ep);return true;
   }
 
@@ -934,6 +983,9 @@ export class RoomMedia {
       ep.connectedOnce=true;this.routeEvent(ep,'ice-connected');
       if((ep.recovery||ep.outageAt!==undefined)&&!this.confirmRouteRecovered(ep))this.verifyRoute(ep);
     }else if(state==='failed'||state==='disconnected'){
+      // Another actual outage after a partially working route must take a
+      // fresh snapshot of lanes currently received, not the former episode.
+      if(ep.mediaPartial){ep.outageAt=undefined;ep.mediaPartial=false;ep.mediaWaitCutoff=ep.mediaWaitUntil=undefined;}
       this.cancelDirectForRecovery(ep);
       this.noteRouteOutage(ep);
       ep.recoveryProof=null;
@@ -961,6 +1013,7 @@ export class RoomMedia {
     ep.freshOffer=false;ep.linkRelayRequested=false;
     ep.routeReason=null;ep.outageAt=undefined;ep.urgentRecovery=false;ep.lastUrgentAt=undefined;
     ep.recoveryProof=null;
+    ep.recoveryExpected=null;ep.returningFromDirect=false;ep.mediaWaitCutoff=ep.mediaWaitUntil=undefined;ep.mediaPartial=false;
   }
 
   scheduleRestart(ep,delay) {
@@ -972,7 +1025,11 @@ export class RoomMedia {
       ep.disconnectedTimer=null;ep.restartDueAt=null;
       if(this.closed||this.endpoints.get(ep.id)!==ep)return;
       if(!ep.recovery && this.routeHealth(ep)==='connected'){
-        if(ep.outageAt!==undefined&&!this.confirmRouteRecovered(ep))this.verifyRoute(ep);
+        if(ep.outageAt!==undefined&&!this.confirmRouteRecovered(ep)){
+          if(ep.mediaPartial)return;
+          if(Number.isFinite(ep.mediaWaitUntil)&&Date.now()>=ep.mediaWaitUntil){this.maybeRestart(ep);return;}
+          this.verifyRoute(ep);
+        }
         return;
       }
       this.maybeRestart(ep);
@@ -1085,7 +1142,9 @@ export class RoomMedia {
     if(!ep.recovery || reason==='retry'){
       ep.freshOffer=true;ep.nextAttempt=0;ep.iceErrors.clear();this.iceQuery=null;
       ep.routeReason=reason;ep.recoveryReason=reason==='retry'?'retry':null;
+      if(reason==='retry'){ep.mediaWaitCutoff=ep.mediaWaitUntil=undefined;ep.mediaPartial=false;}
     }
+    if(reason==='remote'&&ep.mediaPartial){ep.mediaWaitCutoff=ep.mediaWaitUntil=undefined;ep.mediaPartial=false;ep.freshOffer=true;ep.routeReason='remote';}
     this.noteRouteOutage(ep);
     if(reason==='retry' && ep.linkRelay)ep.linkRelay.nextAttempt=0;
     this.maybeRestart(ep);
@@ -1103,6 +1162,7 @@ export class RoomMedia {
       if(ep.linkRelayActive){
         ep.linkRelayActive=false;ep.freshOffer=true;
       }
+      ep.returningFromDirect=false; // Reserve genuinely unavailable: ordinary authorized ICE may recover instead.
       return false;
     }
     if(!ep.linkRelayActive && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return false;
@@ -1122,6 +1182,19 @@ export class RoomMedia {
       ep.recoveryStarted=Date.now();this.noteRouteOutage(ep);ep.recovery=true;
       ep.routeReason??=ep.connectedOnce?'outage':'initial';
     }
+    // At a timer boundary the decoder grace may have just elapsed. Decide
+    // with the latest exact media proof before creating another offer, while
+    // keeping explicit user/peer-directed fresh retries available.
+    const explicit=ep.freshOffer&&['retry','remote'].includes(ep.routeReason);
+    if(!explicit&&this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'&&this.confirmRouteRecovered(ep))return;
+    if(ep.mediaPartial&&this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'){
+      const cutoff=Math.max(ep.outageAt??0,ep.lastRestart||0),expected=new Set([...(ep.recoveryExpected||[])].filter(mid=>this.stillReceivesLane(ep,mid)));
+      if(ep.routeEvidence?.last?.snapshot.generation===mediaIceGeneration(ep.pc)&&ep.routeEvidence.progresses(expected,cutoff,Date.now(),!!ep.returningFromDirect))return;
+      ep.mediaPartial=false;
+    }
+    if(this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'&&Number.isFinite(ep.mediaWaitUntil)&&Date.now()<ep.mediaWaitUntil){
+      this.scheduleRestart(ep,ep.mediaWaitUntil-Date.now());return;
+    }
     // At most one restart operation (queued or running) per endpoint. Network
     // hints do not append duplicate offers behind a slow ICE provider request.
     if(ep.restartWork)return;
@@ -1132,12 +1205,13 @@ export class RoomMedia {
     if(wait>0){this.scheduleRestart(ep,wait);return;}
     if(!this.signalingReady()){this.scheduleRestart(ep,2000);return;}
     const work={epoch:ep.recoveryEpoch};ep.restartWork=work;
-    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&!ep.directRouteRevoked&&ep.recovery&&ep.recoveryEpoch===work.epoch;
+    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&!ep.directRouteRevoked&&ep.recovery&&!ep.mediaPartial&&ep.recoveryEpoch===work.epoch;
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;ep.restartDueAt=null;
     ep.queue=ep.queue.then(async()=>{
       if(!current())return;
       if(!this.signalingReady()){ep.nextAttempt=Date.now()+2000;return;}
       ep.lastRestart=Date.now();ep.restartCount++;
+      ep.mediaWaitCutoff=ep.mediaWaitUntil=undefined;ep.mediaPartial=false;
       if(ep.urgentRecovery){ep.urgentRecovery=false;ep.lastUrgentAt=ep.lastRestart;}
       this.routeEvent(ep,'restart-start',ep.routeReason);
       // Initial ICE gathering needs time; an established call can check a
@@ -1179,7 +1253,7 @@ export class RoomMedia {
     }).catch(e=>{if(!this.closed)this.onError(e.message);}).finally(()=>{
       if(ep.restartWork!==work)return;
       ep.restartWork=null;
-      if(!this.closed&&this.endpoints.get(ep.id)===ep&&ep.recovery){
+      if(!this.closed&&this.endpoints.get(ep.id)===ep&&ep.recovery&&!ep.mediaPartial){
         // The provider/offer may have taken longer than its ordinary interval.
         // Throttle actual negotiation completion too, not only queued starts.
         // Retrying while signaling is offline must retain its separate delay.
@@ -1505,7 +1579,9 @@ export class RoomMedia {
       if(ep.directRouteRevoked)continue;
       if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);continue;}
       this.restoreFileChannel(ep);
+      const beforeGeneration=mediaIceGeneration(ep.pc);
       const report = await ep.pc.getStats();
+      const afterGeneration=mediaIceGeneration(ep.pc),generation=beforeGeneration===afterGeneration?afterGeneration:null;
       if (this.closed || this.endpoints.get(ep.id) !== ep) continue;
       let sent = 0, received = 0, framesDecoded=0, routePair=null, rtt = null, candidateType = '', timestamp = 0;
       const {samples:rawVideo,next}=videoSamples(report,ep.videoHistory);
@@ -1546,7 +1622,7 @@ export class RoomMedia {
           }
         }
       }
-      let protocol=null,relayProtocol=null,pairId=null,linkRelaySelected=false;
+      let protocol=null,relayProtocol=null,pairId=null,linkRelaySelected=false,bilateralRelay=false;
       let localCandidates = 0, available = 0;
       const localTypes=new Set(),remoteTypes=new Set();
       report.forEach(s => {
@@ -1566,17 +1642,20 @@ export class RoomMedia {
           candidateType=types.includes('relay')?'relay':types[0] || '';
           const local=report.get(pair?.localCandidateId);
           linkRelaySelected=!!ep.linkRelayActive && !!ep.linkRelay?.selected(local);
+          const remote=report.get(pair?.remoteCandidateId);
+          bilateralRelay=linkRelaySelected&&remote?.candidateType==='relay'&&
+            (!remote.address||/^198\.18\.0\.[12]$/.test(remote.address))&&
+            (!Number.isInteger(remote.port)||remote.port>=40000&&remote.port<=40003);
           protocol=['udp','tcp'].includes(local?.protocol)?local.protocol:null;
           relayProtocol=['udp','tcp','tls'].includes(local?.relayProtocol)?local.relayProtocol:null;
           available=pair?.availableOutgoingBitrate || 0;
         }
       });
-      this.recordRouteProgress(ep,{pairId,received,framesDecoded,pair:routePair,linkRelaySelected});
-      if(ep.directUpgrade&&(linkRelaySelected||ep.directUpgrade.job))ep.directUpgrade.observe(directUpgradeSnapshot(report,(mid,kind)=>{
-        const lane=this.endpointMidIdentity(ep,mid);
-        return !!lane&&kind===(videoRole(lane.role)?'video':'audio')&&
-          (this.isHost?lane.slot===ep.remoteSlot&&this.allowed(lane.slot,lane.role):lane.slot!==this.selfSlot);
-      }),this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable',linkRelaySelected);
+      const routeLanes=new Map(senders.flatMap((t,index)=>t.mid==null?[]:[[String(t.mid),this.endpointTrackIdentity(ep,index)]]));
+      const mediaSnapshot=generation?directUpgradeSnapshot(report,(mid,kind)=>this.stillReceivesLane(ep,mid+':'+kind,routeLanes),generation,!!ep.directUpgrade):null;
+      const stable=this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable';
+      this.recordRouteProgress(ep,{pairId,received,framesDecoded,pair:routePair,linkRelaySelected,bilateralRelay,generation,mediaSnapshot});
+      if(ep.directUpgrade&&(linkRelaySelected||ep.directUpgrade.job))ep.directUpgrade.observe(mediaSnapshot,stable,linkRelaySelected);
       else if(ep.directUpgrade){ep.directUpgrade.last=ep.directUpgrade.recent=null;}
       if(ep.directRouteRevoked)continue;
       if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);continue;}
@@ -1659,19 +1738,30 @@ export class RoomMedia {
     }
   }
 
-  recordRouteProgress(ep,{pairId,received,framesDecoded,pair,linkRelaySelected}){
+  recordRouteProgress(ep,{pairId,received,framesDecoded,pair,linkRelaySelected,bilateralRelay,generation,mediaSnapshot}){
     // Keep only counters and an opaque selected-pair key in memory; no address
     // or RTCStatsReport escapes this method. Outbound bytes alone do not prove
     // a working path because they may be queued locally.
     const now=Date.now(),old=ep.routeSample;
     const bytes=Number.isFinite(pair?.bytesReceived)?pair.bytesReceived:0;
     const responses=Number.isFinite(pair?.responsesReceived)?pair.responsesReceived:0;
-    const mediaProgress=!!old&&(received>old.received||framesDecoded>old.framesDecoded);
-    const samePair=!!old&&!!pairId&&old.pairId===pairId;
+    const observed=mediaSnapshot!==undefined;
+    const exactProgress=observed?ep.routeEvidence?.observe(mediaSnapshot,this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable',bilateralRelay,now):null;
+    if(observed&&ep.mediaPartial){
+      const cutoff=Math.max(ep.outageAt??0,ep.recovery?(ep.lastRestart||0):0),expected=new Set([...(ep.recoveryExpected||[])].filter(mid=>this.stillReceivesLane(ep,mid)));
+      if(expected.size&&!ep.routeEvidence?.progresses(expected,cutoff,now,!!ep.returningFromDirect)){
+        ep.mediaPartial=false;this.scheduleRestart(ep,0);
+      }
+    }
+    const mediaProgress=observed?!!exactProgress:!!old&&(received>old.received||framesDecoded>old.framesDecoded);
+    // Transport proof remains compatible with idle/legacy statistics where
+    // a selected RTP snapshot is unavailable. It never satisfies an active
+    // expected lane: that requires the strict RouteRecoveryEvidence above.
+    const samePair=!!old&&!!pairId&&old.pairId===pairId&&old.generation===generation;
     const transportProgress=samePair&&
       (bytes>old.bytes||responses>old.responses);
-    ep.routeSample={pairId,received,framesDecoded,bytes,responses,sampledAt:now};
-    if(mediaProgress||transportProgress)this.routeProof(ep,samePair?old.sampledAt:undefined);
+    ep.routeSample={pairId,generation,received,framesDecoded,bytes,responses,sampledAt:now};
+    if(mediaProgress||transportProgress)this.routeProof(ep,exactProgress?.since??(samePair?old.sampledAt:undefined));
     if(mediaProgress&&ep.routeMediaPending){ep.routeMediaPending=false;this.routeEvent(ep,'media-progress');}
     if(linkRelaySelected&&!ep.bridgeSelected)this.routeEvent(ep,'bridge-selected');
     if(!linkRelaySelected&&ep.bridgeSelected)ep.directCheck?.cancel();
@@ -1686,6 +1776,7 @@ export class RoomMedia {
       ep.directCheck?.close();
       ep.directUpgrade?.close();
       ep.linkRelay?.close();
+      ep.routeEvidence?.reset();ep.recoveryExpected=null;
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
@@ -1720,6 +1811,7 @@ export class RoomMedia {
       ep.directCheck?.close();
       ep.directUpgrade?.close();
       ep.linkRelay?.close();
+      ep.routeEvidence?.reset();ep.recoveryExpected=null;
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);

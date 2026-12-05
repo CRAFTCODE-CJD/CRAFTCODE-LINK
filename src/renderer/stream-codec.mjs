@@ -40,9 +40,11 @@ function profileOf(value){
   const {width,height,fps,bitrate}=value||{};
   if(!Number.isInteger(width)||!Number.isInteger(height)||width<640||width>3840||height<480||height>2160||
     !Number.isFinite(fps)||fps<45||fps>60||!Number.isSafeInteger(bitrate)||bitrate<1e6||bitrate>32e6)return null;
-  // This optimization is aimed at the expensive high-frame-rate profiles,
-  // not cameras, low-rate text sharing or small resolution streams.
-  if(width*height<1920*1080)return null;
+  // Query for expensive high-frame-rate source pixel throughput, not an
+  // exact preset rectangle. A normal FHD window (e.g. 1920x1040@60) can be
+  // as demanding as undocked 1080p60. Retain the FHD45 work floor so lower
+  // rates and 720p60 do not pay for this optional optimization.
+  if(width*height*fps<1920*1080*45)return null;
   return {width,height,framerate:fps,bitrate};
 }
 

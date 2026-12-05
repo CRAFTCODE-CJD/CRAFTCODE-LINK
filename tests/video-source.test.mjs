@@ -53,6 +53,20 @@ test('guests accept source metadata only from the host for a known remote identi
   assert.equal(room.videoSource(2), 'screen', 'a reused slot must not inherit camera metadata');
 });
 
+test('only a validated current host source snapshot can authorize restoring an explicit screen choice', t=>{
+  const {room,endpoint}=fixture(t,false),confirmed=[];
+  room.videoSourceChanged=event=>{if(event?.confirmedSources)confirmed.push(event.confirmedSources);};
+  const sources=[{peerId:'host',slot:0,source:'screen'}];
+  room.receiveVideoSources({id:'other'},{kind:'video-sources',sources});
+  room.receiveVideoSources(endpoint,{kind:'video-sources',sources:[{...sources[0],slot:2}]});
+  room.receiveVideoSources(endpoint,{kind:'video-sources',sources:[...sources,...sources]});
+  assert.deepEqual(confirmed,[]);
+  // Explicit screen metadata is meaningful even if the lane's old default
+  // or cached kind already reads screen; no guessing from that default.
+  room.receiveVideoSources(endpoint,{kind:'video-sources',sources});
+  assert.deepEqual(confirmed,[sources]);
+});
+
 test('camera shares the voice stream identity while screen shares system sound, with queued renegotiation', async t => {
   globalThis.MediaStream ??= class {};
   const {room, endpoint, transceivers} = fixture(t);

@@ -64,12 +64,20 @@ async function run(){
         const lanes=ownRequire('./src/direct/media-lane.cjs'),openLane=lanes.createMediaLane;
         const turn=ownRequire('./src/media/peer-turn.cjs'),openTurn=turn.createPeerTurn;
         globalThis.qaMediaBridges=[];globalThis.qaMediaLost=0;
+        // Test-only coarse RFC 7983 datagram family counters. No payload,
+        // address, port, key, credential or packet/flow identity is retained.
+        globalThis.qaMediaDatagrams={sent:{},received:{}};
+        const tally=(direction,packet)=>{
+          if(!Buffer.isBuffer(packet)||packet.length<4||packet[0]!==1)return;
+          const first=packet[3],type=first<=3?'stun':first>=20&&first<=63?'dtls':first>=128&&first<=191?'rtpFamily':'other';
+          const row=globalThis.qaMediaDatagrams[direction][type]??={packets:0,bytes:0};row.packets++;row.bytes+=packet.length-3;
+        };
         turn.createPeerTurn=async function(opts){const bridge=await openTurn(opts);globalThis.qaMediaBridges.push(bridge);return bridge;};
         lanes.createMediaLane=function(opts){
-          const lane=openLane(opts),send=lane.send;let n=0;
+          const lane=openLane({...opts,onMessage:packet=>{tally('received',packet);return opts.onMessage(packet);}}),send=lane.send;let n=0;
           lane.send=packet=>{
             if(globalThis.qaMediaLossEvery && ++n%globalThis.qaMediaLossEvery===0){globalThis.qaMediaLost++;return false;}
-            return send(packet);
+            const accepted=send(packet);if(accepted!==false)tally('sent',packet);return accepted;
           };
           return lane;
         };
@@ -194,6 +202,19 @@ async function run(){
       udx.prototype.networkInterfaces=()=>interfaces;
       udx.prototype.watchNetworkInterfaces=()=>Object.assign(new (require('node:events').EventEmitter)(),{interfaces,destroy(){}});
       const DHT=ownRequire('hyperdht'),{Networks}=ownRequire('./src/direct/networks.cjs');
+      if(process.env.LINK_QA_MEDIA_ROUTE==='1'){
+        // Inject only an anonymous route-table hint at the existing observer
+        // boundary. The production 3s poll still calls the real main-process
+        // and renderer paths; never modify a route, interface or VPN setting.
+        const {InterfaceObserver}=ownRequire('./src/core/interface-observer.cjs'),poll=InterfaceObserver.prototype.poll;
+        globalThis.qaNativeRouteHints=0;globalThis.qaNativeRouteConsumed=0;
+        InterfaceObserver.prototype.poll=function(){
+          if(this.session&&globalThis.qaNativeRouteHints>0){this.routeHint=true;globalThis.qaNativeRouteHints--;globalThis.qaNativeRouteConsumed++;}
+          return poll.call(this);
+        };
+        const {DirectService}=ownRequire('./src/direct/service.cjs'),start=DirectService.prototype.start;
+        DirectService.prototype.start=function(){globalThis.qaControlService=this;return start.apply(this,arguments);};
+      }
       const publish=Networks.prototype.publishDht;
       Networks.prototype.publishDht=function(epoch){
         if(process.env.LINK_QA_MEDIA_ROUTE==='1')globalThis.qaNetworks=this;

@@ -595,6 +595,10 @@ async function run(nat){
     assert.equal(startup.video.codec?.toLowerCase(),wanted,'Actual receiver negotiated a different video codec');
   }
   if(verifyPreview){
+    const previewMode=async mode=>{
+      await host.click('#studioBtn');await host.selectOption('#localScreenPreview',mode);await host.click('#closeSettingsDialog');
+    };
+    await previewMode('always');
     await host.waitForFunction(()=>document.querySelector('#remoteVideo').videoWidth>0);
     await host.evaluate(()=>{
       window.qaPreviewTrack=qaPC.getTransceivers().find(t=>t.mid==='1').sender.track;
@@ -606,6 +610,7 @@ async function run(nat){
     const continued=async()=>{
       const before=await g.evaluate(inbound);await wait(2500);const after=await g.evaluate(inbound);
       assert(after.video.framesDecoded>before.video.framesDecoded&&after.video.bytesReceived>before.video.bytesReceived,'Hidden preview stopped sending real data');
+      assert(after.system.bytesReceived>before.system.bytesReceived&&after.voice.bytesReceived>before.voice.bytesReceived,'Preview policy stopped an audio lane');
       assert(await host.evaluate(sameTrack),'Sender track replaced or stopped');
     };
     await host.click('#navFriends');await host.waitForFunction(hidden);await continued();
@@ -614,7 +619,22 @@ async function run(nat){
     await host.waitForFunction(hidden);await continued();
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].restore());
     await host.waitForFunction(visible);
+    await previewMode('auto');
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].emit('focus'));
+    await host.waitForFunction(visible);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].emit('blur'));
+    await host.waitForFunction(()=>document.querySelector('#remoteVideo').srcObject===null&&!document.querySelector('#localPreviewPaused').hidden);
+    await continued();
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].emit('focus'));
+    await host.waitForFunction(visible);
+    await previewMode('off');
+    await host.waitForFunction(hidden);await continued();
+    await host.click('#resumeLocalPreview');await host.waitForFunction(visible);
+    assert.equal(await host.evaluate(()=>JSON.parse(localStorage.getItem('craftlink.settings.v1')).localScreenPreview),'always');
+    // User preference is local; guest continues to display the original stream.
+    assert(await g.locator('#remoteVideo').isVisible());
     console.log('PASS hidden local preview detached on navigation and native minimize; original track and decoded receiver frames continued, restored without recapture');
+    console.log('PASS unfocused/off local preview paused and restored by policy; same sending track, advancing decoded video and both audio lanes, persistent user choice');
   }
   console.log('PCM START '+JSON.stringify({version:require(path.join(path.dirname(entry),'../package.json')).version,route:startup.route,
     phaseSeconds:seconds,phases:selected.map(p=>p.name),continuousSource:true,clockStressPpm:2000,videoCapMbps:videoCap??null,networkMbps,

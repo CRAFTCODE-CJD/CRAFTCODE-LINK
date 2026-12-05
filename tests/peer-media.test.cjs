@@ -61,7 +61,8 @@ test('main resolves media only for the admitted device and current room-control 
   const grant={id:tunnel.id,invite:room.invite,person,joined:true};
   const service={strict:false,paused:false,profile:{dht:true},me:{id:'local'},publishRoom:true,
     roomInfo:()=>room,roomToken:()=>scopeToken,tunnels:new Map([[1,tunnel]]),grants:new Map([[device,grant]]),
-    links:new Set([link]),linksTo:()=>[link],blocked:()=>false,contact:()=>({state:'friend',devices:[device]})};
+    links:new Set([link]),linksTo:()=>[link],blocked:()=>false,contact:()=>({state:'friend',devices:[device]}),
+    roomControlRoute:DirectService.prototype.roomControlRoute};
   const route=peer=>DirectService.prototype.mediaRoute.call(service,peer);
   assert.equal(route('guest')?.wire,wire);assert.equal(route('host'),null);assert.equal(route('stranger'),null);
   link.mediaRelay=false;assert.equal(route('guest'),null);link.mediaRelay=true;
