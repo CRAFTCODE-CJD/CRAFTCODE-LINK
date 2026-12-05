@@ -51,13 +51,88 @@ test('bounded asynchronous query, room close, cache and codec profile matching',
   assert.equal(count,16);
 });
 
+test('slow unrelated format does not suppress affirmative exact alternate or delay efficient default',async()=>{
+  const never=new Promise(()=>{});
+  const a=new ScreenCodecAdvisor({timeoutMs:12,encodingInfo:config=>{
+    if(config.video.contentType.startsWith('video/VP9'))return never;
+    return capability(true,true,config.video.contentType.startsWith('video/H264'));
+  }});
+  // Even a preferred earlier format that never replies cannot discard the
+  // completed H.264 observation when the shared deadline expires.
+  assert.deepEqual(await a.advise([vp8,vp9,h264],q),encodingCodec(h264));
+  assert.deepEqual(await a.advise([vp8,h264,vp9],q),encodingCodec(h264));
+  const b=new ScreenCodecAdvisor({timeoutMs:500,encodingInfo:config=>
+    config.video.contentType.startsWith('video/H264')?never:capability(true,true,true)});
+  assert.deepEqual(await b.decision([vp8,h264],q),{codec:null,reason:'efficient-default'});
+  a.close();b.close();
+});
+
+test('a late default answer permits only one bounded probe retry; no affirmative default leaves existing codec unchanged',async()=>{
+  let now=0,queries=0;const slow=new Promise(()=>{});
+  const a=new ScreenCodecAdvisor({timeoutMs:12,clock:()=>now,encodingInfo:config=>{
+    queries++;
+    if(config.video.contentType.startsWith('video/VP8'))return now<1500?slow:capability(true,true,false);
+    return capability(true,true,true);
+  }});
+  assert.deepEqual(await a.decision([vp8,h264],q),{codec:null,reason:'probe-timeout',retryAt:1500});
+  assert.equal(queries,2);now=1499;
+  assert.equal(await a.advise([vp8,h264],q),null);assert.equal(queries,2);
+  now=1500;assert.deepEqual(await a.advise([vp8,h264],q),encodingCodec(h264));
+  now=3000;assert.deepEqual(await a.advise([vp8,h264],q),encodingCodec(h264));assert.equal(queries,4);
+  const b=new ScreenCodecAdvisor({timeoutMs:12,clock:()=>now,encodingInfo:()=>slow});
+  assert.equal((await b.decision([vp8,h264],q)).retryAt,4500);
+  now=4500;assert.deepEqual(await b.decision([vp8,h264],q),{codec:null,reason:'probe-timeout'});
+  now=6000;assert.deepEqual(await b.decision([vp8,h264],q),{codec:null,reason:'probe-timeout'});
+  const c=new ScreenCodecAdvisor({encodingInfo:config=>config.video.contentType.startsWith('video/VP8')?undefined:capability(true,true,true)});
+  assert.equal(await c.advise([vp8,h264],q),null); // never infer that absent evidence means inefficient default
+  a.close();b.close();c.close();
+});
+
 function senderFixture({mode='supported'}={}){
-  const track={kind:'video'},calls=[];let params={encodings:[{active:true,maxFramerate:60,maxBitrate:32000000}],codecs:[vp8,h264,fec]};
+  const track={kind:'video',readyState:'live'},calls=[];let params={encodings:[{active:true,maxFramerate:60,maxBitrate:32000000}],codecs:[vp8,h264,fec]};
   return {track,calls,getParameters:()=>structuredClone(params),async setParameters(next){
     calls.push(structuredClone(next));if(mode==='reject')throw Error('unsupported codec');
     params=structuredClone(next);if(mode==='ignore')delete params.encodings[0].codec;
   }};
 }
+test('explicit efficient current encoding is not displaced according to codec-list order',async()=>{
+  const sender=senderFixture(),get=sender.getParameters;
+  sender.getParameters=()=>{const p=get();p.encodings[0].codec=encodingCodec(h264);return p;};
+  const a=new ScreenCodecAdvisor({encodingInfo:()=>capability(true,true,true)}),manager=new ScreenSenderCodec(a);
+  await manager.update(sender,sender.track,q);assert.equal(sender.calls.length,0);
+  assert(!manager.needsAdvice(sender,5000));manager.close();
+});
+test('explicit software current encoding can use an efficient earlier native option',async()=>{
+  const sender=senderFixture(),get=sender.getParameters,set=sender.setParameters;
+  await set({...get(),encodings:[{...get().encodings[0],codec:encodingCodec(h264)}]});sender.calls.length=0;
+  const a=new ScreenCodecAdvisor({encodingInfo:config=>capability(true,true,config.video.contentType.startsWith('video/VP8'))}),manager=new ScreenSenderCodec(a);
+  await manager.update(sender,sender.track,q);assert.equal(sender.calls.length,1);
+  assert(sameCodec(get().encodings[0].codec,vp8));assert(!manager.needsAdvice(sender,5000));manager.close();
+});
+
+test('retry pending after transient timeout is scoped to the same live owned track and applies exactly once',async()=>{
+  let now=0,queries=0;const sender=senderFixture(),a=new ScreenCodecAdvisor({clock:()=>now,timeoutMs:12,encodingInfo:config=>{
+    queries++;
+    if(now<1500)return new Promise(()=>{});
+    return capability(true,true,config.video.contentType.startsWith('video/H264'));
+  }}),manager=new ScreenSenderCodec(a,{clock:()=>now});
+  await manager.update(sender,sender.track,q);assert.equal(sender.calls.length,0);
+  now=1499;assert(!manager.needsAdvice(sender));await manager.update(sender,sender.track,q);assert.equal(queries,2);
+  now=1500;assert(manager.needsAdvice(sender));
+  sender.track.readyState='ended';assert(!manager.needsAdvice(sender));sender.track.readyState='live';
+  const track=sender.track;sender.track={kind:'video',readyState:'live'};assert(!manager.needsAdvice(sender));sender.track=track;
+  await manager.update(sender,sender.track,q);assert.equal(queries,4);assert.equal(sender.calls.length,1);
+  now=6000;assert(!manager.needsAdvice(sender));await manager.update(sender,sender.track,q);assert.equal(sender.calls.length,1);manager.close();
+});
+
+test('a nonempty early codec list containing only one primary can become ready on a stable retry',async()=>{
+  let now=0,ready=false;const sender=senderFixture(),get=sender.getParameters;
+  sender.getParameters=()=>{const p=get();if(!ready)p.codecs=[vp8,fec];return p;};
+  const manager=new ScreenSenderCodec(new ScreenCodecAdvisor({clock:()=>now,encodingInfo:config=>capability(true,true,config.video.contentType.startsWith('video/H264'))}),{clock:()=>now});
+  await manager.update(sender,sender.track,q);assert.equal(sender.calls.length,0);assert(!manager.needsAdvice(sender));
+  now=1500;assert(manager.needsAdvice(sender));ready=true;await manager.update(sender,sender.track,q);
+  assert(sameCodec(get().encodings[0].codec,h264));assert.equal(sender.calls.length,1);assert(!manager.needsAdvice(sender));manager.close();
+});
 test('one negotiated sender codec choice, actual RTP validation and fallback preserve quality parameters',async()=>{
   const sender=senderFixture(),manager=new ScreenSenderCodec(new ScreenCodecAdvisor({encodingInfo:async config=>
     capability(true,true,config.video.contentType.startsWith('video/H264'))}));

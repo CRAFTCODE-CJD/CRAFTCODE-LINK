@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {createGraphics} from '../src/graphics.cjs';
-import {localCaptureFormat,outgoingScreens,videoFormat} from '../src/renderer/stream-inspector.mjs';
+import {localCaptureFormat,outgoingScreens,videoFormat,senderPipelineLabel} from '../src/renderer/stream-inspector.mjs';
 import {bitrateChoice,streamProfile} from '../src/renderer/stream-profile.mjs';
 
 test('automatic screen limits follow the requested format and saved manual limits survive upgrades',()=>{
@@ -63,4 +63,15 @@ test('local capture shows measured source FPS, including zero, and labels the ce
   assert.equal(display(),'1920 × 1080 · 29 FPS');
   stats.set('latest',sample(50,'connected',[source('4',0)]));
   assert.equal(display(),'1920 × 1080 · 0 FPS');
+  stats.set('latest',sample(40,'connected',[{...source('4',60),mbps:0,pipeline:{seconds:2,captureFps:0,encodedFps:0}},
+    {...source('4',60),mbps:2,pipeline:{seconds:2,captureFps:37,encodedFps:36}}]));
+  assert.equal(display(),'1920 × 1080 · 37 FPS','visible capture uses fresh actual source interval after codec change');
+});
+test('broadcast panel reports independent measured stages and never invents missing frames',()=>{
+  assert.equal(senderPipelineLabel({seconds:2,captureFps:59.7,encodedFps:42,sentFps:40}),
+    'захват 59,7 FPS → кодирование кадров 42 FPS → отправка кадров 40 FPS');
+  assert.equal(senderPipelineLabel({seconds:2,captureFps:0,encodedFps:null,sentFps:0}),
+    'захват 0 FPS → кодирование кадров — → отправка кадров 0 FPS');
+  assert.equal(senderPipelineLabel({seconds:15,captureFps:60,encodedFps:58,sentFps:58}),'');
+  assert.equal(senderPipelineLabel({seconds:2,captureFps:null,encodedFps:60,sentFps:null}),'');
 });

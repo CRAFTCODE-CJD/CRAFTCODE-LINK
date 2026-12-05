@@ -17,6 +17,10 @@ const PHASES=Object.freeze({
   'direct-check-start':'Проверяем прямое соединение отдельно от звонка',
   'direct-check-verified':'Прямой маршрут подтверждён проверкой данных',
   'direct-check-unconfirmed':'Прямой маршрут не подтверждён проверкой',
+  'direct-upgrade-start':'Пробуем прямой медиамаршрут, сохраняя резерв',
+  'direct-upgrade-restored':'Прямой медиамаршрут подтверждён обеими сторонами',
+  'direct-upgrade-kept':'Сохраняем резервный медиамаршрут',
+  'direct-upgrade-revoked':'Прямое медиасоединение закрыто: изменились настройки приватности',
   'observe-end':'Наблюдение за маршрутом завершено',
 });
 const REASONS=Object.freeze({network:'смена сети',remote:'запрос участника',retry:'ручной повтор',

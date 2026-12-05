@@ -4,6 +4,7 @@ const families=new Set(['video/vp8','video/vp9','video/h264','video/av1']);
 const validFmtp=/^[a-zA-Z0-9;=.,_+ /-]*$/;
 const maxCandidates=16, maxCache=8;
 const maxRestoreAttempts=3;
+const maxAdviceAttempts=3, maxProbeAttempts=2, retryDelayMs=1500;
 
 export function primaryCodec(codec){
   return typeof codec?.mimeType==='string' && families.has(codec.mimeType.toLowerCase()) && codec.clockRate===90000 &&
@@ -19,6 +20,22 @@ export function encodingCodec(codec){
 }
 export function sameCodec(a,b){return primaryCodec(a)&&primaryCodec(b)&&codecKey(a)===codecKey(b);}
 
+function negotiatedCandidates(negotiated,preferred){
+  if(!Array.isArray(negotiated))return [];
+  const entries=negotiated.slice(0,128);
+  // An existing exact explicit encoding preference is the current default
+  // for this sender, even when it is not first in the codec list.
+  const current=entries.find(entry=>sameCodec(entry,preferred));
+  const candidates=[],seen=new Set();
+  for(const entry of current?[current,...entries]:entries){
+    if(!primaryCodec(entry))continue;
+    const key=codecKey(entry);if(seen.has(key))continue;
+    seen.add(key);candidates.push(encodingCodec(entry));
+    if(candidates.length>=maxCandidates)break;
+  }
+  return candidates;
+}
+
 function profileOf(value){
   const {width,height,fps,bitrate}=value||{};
   if(!Number.isInteger(width)||!Number.isInteger(height)||width<640||width>3840||height<480||height>2160||
@@ -30,47 +47,72 @@ function profileOf(value){
 }
 
 export class ScreenCodecAdvisor{
-  constructor({encodingInfo=config=>globalThis.navigator?.mediaCapabilities?.encodingInfo(config),timeoutMs=850}={}){
-    this.encodingInfo=encodingInfo;this.timeoutMs=timeoutMs;this.cache=new Map();this.closed=false;this.abort=new AbortController();
+  constructor({encodingInfo=config=>globalThis.navigator?.mediaCapabilities?.encodingInfo(config),timeoutMs=850,clock=()=>performance.now()}={}){
+    this.encodingInfo=encodingInfo;this.timeoutMs=timeoutMs;this.clock=clock;this.cache=new Map();this.closed=false;this.abort=new AbortController();
   }
   close(){this.closed=true;this.abort.abort();this.cache.clear();}
 
-  advise(negotiated,profile){
+  async advise(negotiated,profile,preferred){return (await this.decision(negotiated,profile,preferred)).codec;}
+
+  decision(negotiated,profile,preferred){
     const video=profileOf(profile);
-    if(this.closed||!video||!Array.isArray(negotiated))return Promise.resolve(null);
+    const kept=reason=>Promise.resolve({codec:null,reason});
+    if(this.closed||!video)return kept('not-applicable');
     // Keep UA order, exact profile variants, and a bounded number of queries.
-    const candidates=[];const seen=new Set();
-    for(const entry of negotiated.slice(0,128)){
-      if(!primaryCodec(entry))continue;
-      const key=codecKey(entry);if(seen.has(key))continue;
-      seen.add(key);candidates.push(encodingCodec(entry));
-      if(candidates.length>=maxCandidates)break;
-    }
-    if(candidates.length<2)return Promise.resolve(null);
+    const candidates=negotiatedCandidates(negotiated,preferred);
+    if(candidates.length<2)return kept('no-alternative');
     const key=JSON.stringify([video,candidates.map(codecKey)]);
-    if(this.cache.has(key))return this.cache.get(key);
-    // No repeated probing of the same negotiated profile during periodic
-    // quality changes. The room keeps a few results and drops them on leave.
-    if(this.cache.size>=maxCache)return Promise.resolve(null);
-    const task=this.probe(candidates,video);this.cache.set(key,task);return task;
+    let entry=this.cache.get(key);
+    if(entry){
+      if(entry.task)return entry.task;
+      if(!entry.result.retryAt||this.clock()<entry.result.retryAt)return Promise.resolve(entry.result);
+    }else{
+      // The room keeps a few results and drops them on leave. Only an
+      // incomplete probe can consume its one retry, never a definitive no.
+      if(this.cache.size>=maxCache)return kept('cache-limit');
+      entry={attempts:0};this.cache.set(key,entry);
+    }
+    entry.attempts++;
+    entry.task=this.probe(candidates,video).then(result=>{
+      entry.result={...result,...(result.reason==='probe-timeout'&&entry.attempts<maxProbeAttempts?{retryAt:this.clock()+retryDelayMs}:{})};
+      entry.task=null;return entry.result;
+    });
+    return entry.task;
   }
   async probe(candidates,video){
-    let timer,aborted;
+    let timer,aborted,finish;
+    const results=candidates.map(()=> 'pending');
+    const decide=(deadline=false)=>{
+      if(this.closed)return {codec:null,reason:'closed'};
+      // A timeout or rejected default prediction is not evidence that the
+      // original is inefficient. Require a definite default answer before
+      // selecting another already negotiated option.
+      if(results[0]==='efficient')return {codec:null,reason:'efficient-default'};
+      if(results[0]==='other'){
+        const index=results.indexOf('efficient');
+        if(index>0&&(deadline||!results.slice(1,index).includes('pending')))
+          return {codec:candidates[index],reason:'efficient-alternative'};
+      }
+      if(!deadline&&results.includes('pending'))return null;
+      return {codec:null,reason:results.includes('pending')?'probe-timeout':'no-affirmative-alternative'};
+    };
     try{
-      const probes=Promise.all(candidates.map(async codec=>{
+      const progress=new Promise(resolve=>{finish=resolve;});
+      for(const [index,codec] of candidates.entries())(async()=>{
         const contentType=codec.mimeType+(codec.sdpFmtpLine?';'+codec.sdpFmtpLine:'');
         try{
           const result=await this.encodingInfo({type:'webrtc',video:{...video,contentType}});
-          return result?.supported===true&&result.smooth===true&&result.powerEfficient===true;
-        }catch{return false;}
-      }));
-      const results=await Promise.race([probes,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),this.timeoutMs);}),
-        new Promise(resolve=>{aborted=()=>resolve(null);this.abort.signal.addEventListener('abort',aborted,{once:true});if(this.closed)aborted();})]);
-      if(this.closed||!results)return null;
-      // If the default is already predicted efficient, do not switch it. A
-      // different codec is suggested only by an affirmative, exact probe.
-      if(results[0])return null;
-      const index=results.indexOf(true);return index>0?candidates[index]:null;
+          results[index]=['supported','smooth','powerEfficient'].every(field=>typeof result?.[field]==='boolean')?
+            result.supported&&result.smooth&&result.powerEfficient?'efficient':'other':'unknown';
+        }catch{results[index]='unknown';}
+        const ready=decide();if(ready)finish(ready);
+      })();
+      // An unrelated hanging format cannot discard a known efficient
+      // alternative. On deadline, retain only the affirmative observations
+      // obtained within this bounded probe; late results do not affect it.
+      const decision=await Promise.race([progress,new Promise(resolve=>{timer=setTimeout(()=>resolve(decide(true)),this.timeoutMs);}),
+        new Promise(resolve=>{aborted=()=>resolve({codec:null,reason:'closed'});this.abort.signal.addEventListener('abort',aborted,{once:true});if(this.closed)aborted();})]);
+      return this.closed?{codec:null,reason:'closed'}:decision;
     }finally{clearTimeout(timer);if(aborted)this.abort.signal.removeEventListener('abort',aborted);}
   }
 }
@@ -79,8 +121,8 @@ export class ScreenCodecAdvisor{
 // have been applied. No SDP rewriting or new negotiation is required. Older
 // engines may reject/ignore encoding.codec; ordinary negotiation stays intact.
 export class ScreenSenderCodec{
-  constructor(advisor=new ScreenCodecAdvisor()){
-    this.advisor=advisor;this.states=new WeakMap();this.closed=false;
+  constructor(advisor=new ScreenCodecAdvisor(),{clock=()=>performance.now()}={}){
+    this.advisor=advisor;this.clock=clock;this.states=new WeakMap();this.closed=false;
   }
   close(){this.closed=true;this.advisor.close();this.states=new WeakMap();}
 
@@ -128,21 +170,40 @@ export class ScreenSenderCodec{
       this.states.delete(sender);
     }
     if(!requested||!current()||this.closed)return;
-    if(this.states.has(sender))return; // one advice and one application per screen track
+    let state=this.states.get(sender);
+    if(!state){state={track,applied:false,override:false,failed:false,restorePending:false,restoreAttempts:0,adviceAttempts:0,retryAt:0};this.states.set(sender,state);}
+    // At most one parameter write. A prior incomplete capability observation
+    // is not a parameter write and can be retried a small bounded number of
+    // times, including the case where negotiation exposes alternatives late.
+    if(state.retryAt===null||state.adviceAttempts>=maxAdviceAttempts||state.processing)return;
     let before;
-    try{before=sender.getParameters();}catch{return;}
-    if(before.encodings?.length!==1||!before.codecs?.length)return;
-    const state={track,applied:false,override:false,failed:false,restorePending:false,restoreAttempts:0};this.states.set(sender,state);
-    const chosen=await this.advisor.advise(before.codecs,profile);
-    if(!chosen||this.closed||!current()||this.states.get(sender)!==state||sender.track!==track)return;
+    try{before=sender.getParameters();}catch{}
+    const preferred=before?.encodings?.[0]?.codec;
+    const candidates=negotiatedCandidates(before?.codecs,preferred);
+    const signature=JSON.stringify([before?.encodings?.length??0,candidates.map(codecKey)]);
+    if(state.signature===signature&&this.clock()<state.retryAt)return;
+    state.signature=signature;state.adviceAttempts++;state.retryAt=null;
+    const retry=at=>{if(state.adviceAttempts<maxAdviceAttempts)state.retryAt=at??this.clock()+retryDelayMs;};
+    if(before?.encodings?.length!==1||candidates.length<2){
+      if(!(before?.encodings?.length>1))retry();return;
+    }
+    state.processing=true;
+    const decision=await this.advisor.decision(before.codecs,profile,preferred);
+    state.processing=false;
+    if(this.closed||this.states.get(sender)!==state||sender.track!==track)return;
+    if(!current()){retry();return;}
+    const chosen=decision.codec;
+    if(!chosen){if(decision.retryAt)retry(decision.retryAt);return;}
     try{
       const params=sender.getParameters(),exact=params.codecs?.find(codec=>sameCodec(codec,chosen));
-      if(!exact||params.encodings?.length!==1||!current()||sender.track!==track)return;
+      if(!exact||params.encodings?.length!==1){retry();return;}
+      if(!current()||sender.track!==track)return;
       // Remember the original explicit choice (if present) and otherwise the
       // browser's first negotiated primary. Restore it if actual RTP stalls.
       state.explicitOriginal=encodingCodec(params.encodings[0].codec);
       state.original=state.explicitOriginal||encodingCodec(params.codecs.find(primaryCodec));
       if(sameCodec(state.original,exact))return;
+      if(!sameCodec(state.original,candidates[0])){retry();return;}
       params.encodings[0].codec=encodingCodec(exact);
       await sender.setParameters(params);
       // The write may have succeeded even if a concurrent native state change
@@ -158,6 +219,12 @@ export class ScreenSenderCodec{
       }else if(!reported||sameCodec(reported,state.original))state.override=false;
       else {state.failed=true;state.restorePending=true;}
     }catch{state.failed=true;state.restorePending=state.override;}
+  }
+
+  needsAdvice(sender,now=this.clock()){
+    const state=this.states.get(sender);
+    return !this.closed&&!!state&&state.track===sender.track&&sender.track?.kind==='video'&&sender.track.readyState==='live'&&
+      !state.processing&&state.retryAt!==null&&state.adviceAttempts<maxAdviceAttempts&&now>=state.retryAt;
   }
 
   // Only an actual outbound interval can establish that a requested codec is

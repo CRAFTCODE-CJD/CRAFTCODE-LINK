@@ -10,6 +10,8 @@
 // Test-only strict codec comparison: LINK_QA_AUDIO_CODEC=VP8/H264/VP9/AV1.
 // LINK_QA_AUDIO_CODEC_CAPABILITIES=1 measures local WebRTC capability hints.
 // LINK_QA_AUDIO_CODEC_SWITCH_PROBE=1 is a separate, unforced session probe.
+// LINK_QA_AUDIO_CODEC_RETRY=1 delays the first default and an unrelated
+// capability query, without replacing native predictions or forcing a codec.
 // LINK_QA_AUDIO_VERIFY_PREVIEW=1 checks actual native window hide/restore and
 // navigation while the receiver keeps decoding the same screen track.
 // LINK_QA_AUDIO_RECOVERY_SECONDS=45 extends only the restored-path phase.
@@ -48,10 +50,12 @@ const forceCodec=process.env.LINK_QA_AUDIO_CODEC;
 assert(forceCodec===undefined||['VP8','H264','VP9','AV1'].includes(forceCodec),'Invalid isolated video codec');
 const codecCapabilities=process.env.LINK_QA_AUDIO_CODEC_CAPABILITIES==='1';
 const codecSwitch=process.env.LINK_QA_AUDIO_CODEC_SWITCH_PROBE==='1';
+const codecRetry=process.env.LINK_QA_AUDIO_CODEC_RETRY==='1';
 const verifyPreview=process.env.LINK_QA_AUDIO_VERIFY_PREVIEW==='1';
 const nvidiaEvidence=process.env.LINK_QA_AUDIO_NVIDIA==='1';
 assert(!codecSwitch||!forceCodec,'The live codec switch probe needs ordinary negotiation, not a forced-codec trial');
-const compareCodec=!!forceCodec||codecSwitch||codecCapabilities;
+assert(!codecRetry||!forceCodec&&!codecSwitch&&canvasFps>=45&&canvasHeight>=1080,'The capability retry probe needs ordinary high-rate negotiation');
+const compareCodec=!!forceCodec||codecSwitch||codecCapabilities||codecRetry;
 const phases=[
   {name:'clear'},
   {name:'ipc',pcm:{readDelayMs:18,readDelayPeriodMs:200}},
@@ -124,6 +128,78 @@ async function localVideoCapabilities({width,height,fps,bitrate,details}){
     encoding:encoder.some(c=>exact(c,entry))?await inspect('encoding',entry):{status:'not-advertised'},
     decoding:decoder.some(c=>exact(c,entry))?await inspect('decoding',entry):{status:'not-advertised'}})));
   return result;
+}
+
+// Opt-in fault injection after ordinary negotiation. Only delivery timing of
+// local native capability promises changes. The test never invents supported,
+// smooth or efficient codec predictions, touches SDP, or chooses a codec.
+async function installCodecProbeFault(){
+  const sender=window.qaPC?.getTransceivers().find(t=>t.mid==='1')?.sender;
+  const params=sender?.getParameters(),api=navigator.mediaCapabilities;
+  const known=c=>/^video\/(vp8|h264|vp9|av1)$/i.test(c?.mimeType)&&c.clockRate===90000;
+  const content=c=>(c.mimeType+(c.sdpFmtpLine?';'+c.sdpFmtpLine:'')).toLowerCase();
+  const list=params?.codecs?.filter(known)||[],explicit=params?.encodings?.[0]?.codec;
+  const initial=list.find(c=>known(explicit)&&content(c)===content(explicit))||list[0];
+  if(!initial||!list.some(c=>content(c)!==content(initial))||typeof api?.encodingInfo!=='function')return {status:'not-applicable'};
+  const unrelated=list.find(c=>c.mimeType!==initial.mimeType&&/^video\/(vp9|av1)$/i.test(c.mimeType));
+  const native=api.encodingInfo.bind(api),status={defaultCodec:initial.mimeType,unrelatedCodec:unrelated?.mimeType??null,
+    defaultCalls:0,lateDefaultCalls:0,lateOtherCalls:0,defaultRetryResult:null,efficientAlternatives:[]};
+  let firstTrack=null;
+  Object.defineProperty(api,'encodingInfo',{configurable:true,value:async config=>{
+    const type=config?.video?.contentType?.toLowerCase();
+    if(config?.type!=='webrtc'||!list.some(c=>content(c)===type))return native(config);
+    firstTrack??=sender.track;
+    const def=type===content(initial),other=unrelated&&type.startsWith(unrelated.mimeType.toLowerCase());
+    const delayed=def?++status.defaultCalls===1:!!other;
+    if(delayed){if(def)status.lateDefaultCalls++;else status.lateOtherCalls++;}
+    // Measure real results, then delay their delivery (including rejection).
+    let result,error;
+    const settled=Promise.resolve().then(()=>native(config)).then(value=>{result=value;},e=>{error=e;});
+    await Promise.all([settled,delayed?new Promise(resolve=>setTimeout(resolve,3000)):Promise.resolve()]);
+    if(!delayed){
+      const prediction=['supported','smooth','powerEfficient'].every(key=>typeof result?.[key]==='boolean')?
+        result.supported&&result.smooth&&result.powerEfficient?'efficient':'other':'unknown';
+      if(def)status.defaultRetryResult=prediction;
+      else if(prediction==='efficient'){
+        const family=type.split(';')[0];if(!status.efficientAlternatives.includes(family))status.efficientAlternatives.push(family);
+      }
+    }
+    if(error)throw error;return result;
+  }});
+  window.qaCodecFaultStatus=()=>({...status,sameTrack:!!firstTrack&&sender.track===firstTrack&&firstTrack.readyState==='live'});
+  return {status:'installed',defaultCodec:initial.mimeType,unrelatedCodec:unrelated?.mimeType??null};
+}
+
+async function confirmCodecProbeRetry(host,viewer,setup){
+  if(setup.status!=='installed'){console.log('CODEC RETRY '+JSON.stringify(setup));return;}
+  await host.evaluate(()=>{window.qaMovingVideo=true;});
+  const start=Date.now();let observed=null,last;
+  while(Date.now()-start<18000){
+    await wait(400);
+    const [status,tx,rx]=await Promise.all([host.evaluate(()=>qaCodecFaultStatus()),host.evaluate(outbound),viewer.evaluate(inbound)]);
+    const sender=tx.screen.codec?.toLowerCase(),receiver=rx.video?.codec?.toLowerCase(),selected=tx.screen.getParametersEncodingCodec?.toLowerCase();
+    const wantsAlternate=status.defaultRetryResult==='other'&&status.efficientAlternatives.length>0;
+    const choiceVerified=wantsAlternate?selected&&status.efficientAlternatives.includes(selected)&&sender===selected&&receiver===selected:
+      status.defaultRetryResult==='efficient'&&sender===status.defaultCodec.toLowerCase()&&receiver===sender;
+    last={...status,sender,receiver,selected,elapsedMs:Date.now()-start};
+    if(status.defaultCalls<2||!choiceVerified||!status.sameTrack||!rx.video){observed=null;continue;}
+    if(observed&&observed.sender===sender&&rx.video.framesDecoded>observed.frames&&rx.video.bytesReceived>observed.bytes&&
+      tx.screen.frames>observed.encoded&&rx.system?.bytesReceived>observed.system&&rx.voice?.bytesReceived>observed.voice){
+      assert.equal(status.lateDefaultCalls,1);if(status.unrelatedCodec)assert(status.lateOtherCalls>0,'Unrelated delayed query was not exercised');
+      console.log('CODEC RETRY '+JSON.stringify({...last,status:wantsAlternate?'actual-alternate-retry':'efficient-default-retained',
+        decodedFrames:rx.video.framesDecoded-observed.frames,encodedFrames:tx.screen.frames-observed.encoded,
+        videoBytes:rx.video.bytesReceived-observed.bytes,systemBytes:rx.system.bytesReceived-observed.system,
+        voiceBytes:rx.voice.bytesReceived-observed.voice}));
+      return;
+    }
+    observed={sender,frames:rx.video.framesDecoded,bytes:rx.video.bytesReceived,encoded:tx.screen.frames,system:rx.system?.bytesReceived,voice:rx.voice?.bytesReceived};
+  }
+  console.log('CODEC RETRY '+JSON.stringify({...last,status:'not-confirmed'}));
+  assert(last?.lateDefaultCalls===1&&last.defaultCalls>=2,'The bounded transient retry did not execute');
+  if(last.defaultRetryResult==='other'&&!last.efficientAlternatives.length||last.defaultRetryResult==='unknown'){
+    console.log('CODEC RETRY SKIP no affirmative native alternative for this profile');return;
+  }
+  assert.fail('Actual codec after transient native prediction did not advance decoded video and both audio streams');
 }
 
 // Aggregate actual sample data, never save raw audio. A silent branch on the
@@ -501,6 +577,7 @@ async function run(nat){
     await host.selectOption('#qualitySelect',videoProfile||'720p30');await host.selectOption('#bitrateSelect',videoCap??'0');
     await host.click('#closeSettingsDialog');
   }
+  const retrySetup=codecRetry?await host.evaluate(installCodecProbeFault):null;
   await host.click('#shareBtn');await host.click('#screenTabBtn');await host.check('#withSystemAudio');
   await host.locator('#sourcesGrid .source-card').first().click();await host.click('#startShare');
   await host.waitForFunction(()=>document.querySelector('#broadcastStatus').dataset.audio==='on');
@@ -511,6 +588,7 @@ async function run(nat){
   await host.waitForFunction(()=>qaPCMReady('worklet')&&qaPCMReady('sender'));
   await wait(2500);
   const startup=await g.evaluate(inbound);assert.equal(startup.state,'connected');assert(nat.stats().forwarded>0,'Media bypassed local network');
+  if(codecRetry)await confirmCodecProbeRetry(host,g,retrySetup);
   if(forceCodec){
     const tx=await host.evaluate(outbound),wanted='video/'+forceCodec.toLowerCase();
     assert.equal(tx.screen.codec?.toLowerCase(),wanted,'Actual sender negotiated a different video codec');
@@ -665,6 +743,14 @@ async function run(nat){
     if(phase.name==='clear')assert(marker.outputPictureMinusAudio.n>=2,'Missing independent timing markers');
   }
   if(codecSwitch){nat.shape(null);await probeLiveCodecSwitch(host,g);}
+  if(codecRetry){
+    // Verify the ordinary studio readout after—not during—the measured
+    // phases. No additional panels or preview surface bias phase metrics.
+    await host.click('#studioBtn');
+    const line=await host.waitForFunction(()=>[...document.querySelectorAll('#studioSend .send-row small')]
+      .map(row=>row.textContent).find(value=>value.split('→').length===3&&(value.match(/[\d,.]+ FPS/g)||[]).length>=2));
+    console.log('STUDIO PIPELINE '+JSON.stringify({status:'visible-measured-rates',stages:await line.jsonValue()}));
+  }
   console.log('PASS isolated continuous PCM, real audio samples, media counters and injected disturbances (compare phase metrics to judge quality)');
 }
 

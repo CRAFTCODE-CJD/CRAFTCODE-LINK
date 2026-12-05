@@ -41,29 +41,33 @@ export function videoImplementation(value){
   return 'other';
 }
 
-// Old RTP rows can remain in getStats after a codec change. Choose one row
-// per actually enabled sender, preferring fresh encoded/byte progress. A
-// stale SSRC must not consume another sender's recovery or loss evidence.
-export function activeOutboundVideo(samples,screenSenders){
+// Old RTP rows can remain in getStats after a codec change. LINK currently
+// sends one encoding per media MID (no simulcast). Choose the progressing row
+// rather than displaying old resolution/loss or scaling a forwarded track
+// using the dimensions of its previous encoding.
+export function activeVideoRows(samples,direction,allowed){
   const selected=new Map();
   const counts=new Map();
   const rank=row=>{
     const fresh=row.pipeline?.seconds>0;
-    const fps=row.pipeline?.encodedFps;
+    const fps=row.pipeline?.[direction==='out'?'encodedFps':'decodedFps'];
     return fresh&&Number.isFinite(fps)&&fps>0?3:row.mbps>0?2:0;
   };
   for(const row of samples){
-    if(row.direction!=='out'||!screenSenders.has(row.mid))continue;
+    if(row.direction!==direction||allowed&&!allowed.has(row.mid))continue;
     counts.set(row.mid,(counts.get(row.mid)||0)+1);
     const previous=selected.get(row.mid);
     if(!previous||rank(row)>rank(previous)||rank(row)===rank(previous)&&
-      (row.pipeline?.encodedFps??row.fps??0)>(previous.pipeline?.encodedFps??previous.fps??0))selected.set(row.mid,row);
+      (row.pipeline?.[direction==='out'?'encodedFps':'decodedFps']??row.fps??0)>
+      (previous.pipeline?.[direction==='out'?'encodedFps':'decodedFps']??previous.fps??0))selected.set(row.mid,row);
   }
   // During a codec switch, when neither old nor new SSRC has measurable
   // progress, there is no trustworthy active row yet. Keep the existing
   // adaptation state rather than treating an old row as current feedback.
-  return [...selected.values()].filter(row=>counts.get(row.mid)===1||rank(row)>0)
-    .map(row=>({...row,fpsLimit:screenSenders.get(row.mid)}));
+  return [...selected.values()].filter(row=>counts.get(row.mid)===1||rank(row)>0);
+}
+export function activeOutboundVideo(samples,screenSenders){
+  return activeVideoRows(samples,'out',screenSenders).map(row=>({...row,fpsLimit:screenSenders.get(row.mid)}));
 }
 
 // Independent diagnostics. Do not feed interval measurements, codec family,

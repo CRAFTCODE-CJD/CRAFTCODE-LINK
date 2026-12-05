@@ -3,8 +3,8 @@ import {tr} from './locale.mjs';
 import { WatchBuffer } from './watch-buffer.mjs';
 import { LinkQuality, audioContinuity, mediaAudioReserve, voicePlayoutPressure, systemPlayoutPressure } from './link-quality.mjs';
 import { streamRelays } from './relay-settings.mjs';
-import { MediaRelayRoute, DirectPathCheck, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
-import { videoSamples, activeOutboundVideo } from './video-stats.mjs';
+import { MediaRelayRoute, DirectPathCheck, DirectRouteUpgrade, directCheckServers, directUpgradeSnapshot, directMediaCandidate, directMediaDescription, bridgeOnlyDescription, isMediaRelayCandidate, mediaRelayDescription } from './media-relay-route.mjs';
+import { videoSamples, activeOutboundVideo, activeVideoRows } from './video-stats.mjs';
 import { outboundAudioSamples } from './audio-stats.mjs';
 import { ScreenSubscriptions } from './screen-subscriptions.mjs';
 import { ScreenSenderCodec } from './stream-codec.mjs';
@@ -113,7 +113,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
+  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], directUpgradeEnabled=false, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -140,6 +140,9 @@ export class RoomMedia {
     this.onStats = onStats;
     this.peerFactory = peerFactory || (iceServers => new RTCPeerConnection({ iceServers, iceTransportPolicy:session.internet && session.relayOnly ? 'relay' : 'all', bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' }));
     this.directCheckFactory=directCheckFactory;this.directCheckPolicy=directCheckPolicy;
+    // Test-only until the full relay→direct→relay cycle is verified with
+    // real fresh RTP after the last nomination. No settings/IPC toggle.
+    this.directUpgradeEnabled=directUpgradeEnabled===true;
     this.endpoints = new Map();
     this.peers = [];
     this.tracks = new Map();
@@ -312,7 +315,7 @@ export class RoomMedia {
   scheduleVideoNegotiation(ep) {
     ep.videoNegotiationPending = true;
     ep.queue = ep.queue.then(async () => {
-      if (this.closed || this.endpoints.get(ep.id) !== ep || ep.pc.signalingState !== 'stable' || !ep.videoNegotiationPending) return;
+      if (this.closed || this.endpoints.get(ep.id) !== ep || ep.pc.signalingState !== 'stable' || !ep.videoNegotiationPending || ep.directUpgrade?.job?.tried) return;
       ep.videoNegotiationPending = false;
       await this.offer(ep);
     }).catch(error => { if (!this.closed) this.onError(error.message); });
@@ -519,28 +522,49 @@ export class RoomMedia {
     if(this.requestLinkRelay && this.session.direct && !this.session.groupVoice && !this.session.internet && !this.session.relayOnly && useIceServers){
       ep.linkRelay=new MediaRelayRoute({request:reason=>this.requestLinkRelay({peerId:id,reason}),
         current:()=>!this.closed && this.endpoints.get(id)===ep});
-      // Only a genuinely selected, live, already-authorized LINK fallback
-      // can host one independent data-only check on a network hint. Never
-      // restart or reconfigure ep.pc on the basis of its result.
+      // Start with an independent, data-only proof. Only two compatible
+      // endpoints with actually received media and live permission may then
+      // negotiate a mixed direct/relay ICE trial on their existing PC.
+      const current=()=>!this.closed&&this.endpoints.get(id)===ep&&ep.linkRelayActive&&this.directCheckPolicy()!==null;
+      const canStart=()=>current()&&ep.bridgeSelected&&ep.linkRelay.servers.length>0&&
+        !ep.recovery&&ep.outageAt===undefined&&!ep.restartWork&&!ep.videoNegotiationPending&&
+        this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'&&ep.channel?.readyState==='open';
+      if(this.directUpgradeEnabled)ep.directUpgrade=new DirectRouteUpgrade({host:this.isHost,current,canStart,
+        servers:()=>this.directCheckPolicy()||[],send:packet=>this.sendControl(ep.id,packet),
+        acquire:()=>{if(this.activeDirectCheck||this.activeDirectUpgrade)return false;this.activeDirectUpgrade=ep;return true;},
+        release:()=>{if(this.activeDirectUpgrade===ep)this.activeDirectUpgrade=null;},
+        negotiate:job=>this.beginDirectUpgrade(ep,job),onResult:(result,job)=>this.directUpgradeResult(ep,result,job)});
       ep.directCheck=new DirectPathCheck({host:this.isHost,factory:this.directCheckFactory,
         current:()=>!this.closed&&this.endpoints.get(id)===ep&&ep.linkRelayActive&&ep.bridgeSelected&&this.directCheckPolicy()!==null&&
-          !ep.recovery&&ep.outageAt===undefined&&this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'&&ep.channel?.readyState==='open',
+          !ep.recovery&&!ep.directUpgrade?.job&&ep.outageAt===undefined&&this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable'&&ep.channel?.readyState==='open',
         servers:()=>this.directCheckPolicy()||[],send:packet=>this.sendControl(ep.id,packet),
-        acquire:()=>{if(this.activeDirectCheck)return false;this.activeDirectCheck=ep;return true;},
+        acquire:()=>{if(this.activeDirectCheck||this.activeDirectUpgrade)return false;this.activeDirectCheck=ep;return true;},
         release:()=>{if(this.activeDirectCheck===ep)this.activeDirectCheck=null;},
-        onResult:result=>this.routeEvent(ep,'direct-check-'+result)});
+        onResult:(result,nonce)=>{
+          this.routeEvent(ep,'direct-check-'+result);
+          if(result==='verified')ep.directUpgrade?.verifyPath(nonce);
+        }});
     }
     if(this.isHost && (this.session.internet||this.files||this.screenSubscriptions.enabled))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
     if(!this.isHost)pc.ondatachannel=({channel})=>{
-      if(this.closed||this.endpoints.get(id)!==ep){channel.close();return;}
+      if(this.closed||ep.directRouteRevoked||this.endpoints.get(id)!==ep){channel.close();return;}
       if(channel.label==='link-files-v1'&&this.files)this.files.attach(id,channel);else this.installChat(ep,channel);
     };
     pc.onicecandidate = e => {
       if (!e.candidate || this.closed) return;
-      const candidate = e.candidate.toJSON();
+      if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
+      let candidate = e.candidate.toJSON();
       const mediaRelay=isMediaRelayCandidate(candidate.candidate);
       if(mediaRelay && !ep.linkRelayActive)return;
+      if(ep.directUpgrade&&ep.linkRelayActive&&!mediaRelay){
+        if(!ep.directPreferred&&!ep.directUpgrade?.job?.tried)return;
+        // A revocation after native gathering began must not publish the
+        // newly gathered direct candidates.
+        if(this.directCheckPolicy()===null){this.closeRevokedDirect(ep);return;}
+        if(ep.directUpgrade?.job&&!ep.directUpgrade.live(ep.directUpgrade.job))return;
+        candidate=directMediaCandidate(candidate);if(!candidate)return;
+      }
       this.emitSignal(id, { type: 'ice', candidate,...(mediaRelay?{mediaRelay:true}:{}) });
       const advertised = this.session.internet || (this.session.direct && !this.session.forwardPublic) ? null : this.isHost ? this.session.publicAddress : null;
       if (advertised) {
@@ -550,6 +574,7 @@ export class RoomMedia {
     };
     pc.onicecandidateerror=e=>{if(Number.isInteger(e.errorCode) && ep.iceErrors.size<8)ep.iceErrors.add(e.errorCode);};
     pc.ontrack = event => {
+      if(this.closed||ep.directRouteRevoked||this.endpoints.get(id)!==ep)return;
       const index = pc.getTransceivers().indexOf(event.transceiver);
       const identity = this.endpointTrackIdentity(ep,index);
       if (!identity || (this.isHost && identity.slot !== ep.remoteSlot) || (!this.isHost && identity.slot === this.selfSlot)) return;
@@ -607,6 +632,7 @@ export class RoomMedia {
     ep.channel = channel;
     channel.onclose=()=>{
       ep.directCheck?.cancel();
+      ep.directUpgrade?.cancel();
       this.chatChanged?.();clearTimeout(ep.screenControlRetry);ep.screenControlRetry=null;ep.screenControlKey=null;
       ep.remotePressureUntil=ep.remoteVoicePressureUntil=ep.remoteSystemPressureUntil=0;
       ep.voicePressureSamples=ep.systemPressureSamples=0;
@@ -620,6 +646,7 @@ export class RoomMedia {
     };
     channel.onmessage = ({data}) => {
       if (this.closed || this.endpoints.get(ep.id)!==ep || typeof data !== 'string' || data.length>25000) return;
+      if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
       let message; try { message=JSON.parse(data); } catch { return; }
       if (message?.control) {
         const now=performance.now();
@@ -634,6 +661,8 @@ export class RoomMedia {
           this.sendControl(ep.id,{kind:'route-pong',nonce});
         }else if(kind==='direct-route-check-v1'){
           ep.directCheck?.receive(message.control);
+        }else if(kind==='direct-route-upgrade-v1'){
+          ep.directUpgrade?.receive(message.control);
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
           // Older peers use the aggregate rough flag. Newer peers separate
           // diagnostic audio signals from the general video feedback.
@@ -673,7 +702,9 @@ export class RoomMedia {
     };
   }
   sendControl(peerId,packet) {
-    const channel=this.endpoints.get(peerId)?.channel;
+    const ep=this.endpoints.get(peerId),channel=ep?.channel;
+    if(ep?.directRouteRevoked)return false;
+    if(ep&&this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return false;}
     if(this.closed || channel?.readyState!=='open' || channel.bufferedAmount>65536)return false;
     try { channel.send(JSON.stringify({control:packet})); return true; } catch { return false; }
   }
@@ -761,7 +792,7 @@ export class RoomMedia {
     Promise.resolve(this.sendSignal({ peerId, data })).catch(e => { if (!this.closed) this.onError(`${tr("Сигнализация: ")}${e.message}`); });
   }
 
-  async offer(ep, restart = false, current=()=>!this.closed&&this.endpoints.get(ep.id)===ep) {
+  async offer(ep, restart = false, current=()=>!this.closed&&this.endpoints.get(ep.id)===ep, upgrade=null) {
     await ep.encodingQueue;
     if (!current() || ep.pc.signalingState === 'closed') return;
     this.restoreCameraStreams(ep);
@@ -771,10 +802,84 @@ export class RoomMedia {
     // stranding the peer in have-local-offer if recovery resolves during it.
     await ep.pc.setLocalDescription(description);
     if(this.closed||this.endpoints.get(ep.id)!==ep||ep.pc.signalingState==='closed')return;
+    // Revocation while native ICE gathering was in progress cannot publish
+    // a newly authorized direct route. A fresh ordinary relay offer follows.
+    if(upgrade&&!ep.directUpgrade.live(upgrade))return;
     ep.round=(ep.round || 0)+1;
     ep.offerRelay=!!ep.linkRelayActive;
-    this.emitSignal(ep.id, { type: 'offer', sdp: mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay), round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{}) });
+    const sdp=this.routeDescription(ep,ep.pc.localDescription.sdp,ep.offerRelay,!!upgrade);
+    this.emitSignal(ep.id, { type: 'offer', sdp, round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{}),...(upgrade?{directUpgrade:upgrade.nonce}:{}) });
     if(restart)this.routeEvent(ep,'restart-offer',ep.routeReason);
+  }
+
+  configureDirectUpgrade(ep){
+    const policy=this.directCheckPolicy();
+    if(policy===null||!ep.linkRelayActive||!ep.linkRelay?.servers.length)throw Error('Direct route policy changed');
+    // Preserve the live bridge's exact temporary TURN credentials; no
+    // provider query or credentials copied from an unrelated connection.
+    ep.pc.setConfiguration({...ep.pc.getConfiguration(),iceServers:[...directCheckServers(policy),...ep.linkRelay.servers],iceTransportPolicy:'all'});
+    ep.tcpFallback=false;
+  }
+
+  routeDescription(ep,sdp,bridge,mixed=false){
+    const allowed=mediaRelayDescription(sdp,bridge);
+    if(!bridge||!ep.directUpgrade)return allowed;
+    return (mixed||ep.directPreferred)&&this.directCheckPolicy()!==null?directMediaDescription(allowed):bridgeOnlyDescription(allowed);
+  }
+
+  beginDirectUpgrade(ep,job){
+    ep.queue=ep.queue.then(async()=>{
+      if(!ep.directUpgrade.begin(job))return;
+      this.configureDirectUpgrade(ep);
+      await this.offer(ep,true,()=>ep.directUpgrade.live(job),job);
+    }).catch(()=>ep.directUpgrade.cancel());
+    return ep.queue;
+  }
+
+  directUpgradeResult(ep,result,job){
+    if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+    this.routeEvent(ep,'direct-upgrade-'+result);
+    // A withdrawn direct policy represents profile/room scope loss or strict
+    // mode (which also revokes the native LINK bridge). Never fall back to
+    // unrestricted ICE because this callback happened during negotiation.
+    if(this.directCheckPolicy()===null&&job.tried){this.closeRevokedDirect(ep,true);return;}
+    if(result==='start'||!job.tried)return;
+    if(result==='restored'){
+      // The relay is still admitted as a standby. Keep the existing PC,
+      // SCTP lanes, senders and receivers. Do not trigger another ICE restart.
+      ep.directPreferred=true;
+      this.applyEncoding(ep);
+      if(ep.videoNegotiationPending)this.scheduleVideoNegotiation(ep);
+      return;
+    }
+    ep.directPreferred=false;
+    // Failed trial while a nominated reserve still carries media: retain it
+    // without forcing a second transition. If actual connectivity is not
+    // established, ordinary bounded relay recovery supplies a fresh offer.
+    try{
+      if(ep.linkRelayActive&&ep.linkRelay?.servers.length)ep.pc.setConfiguration({...ep.pc.getConfiguration(),iceServers:ep.linkRelay.servers,iceTransportPolicy:'relay'});
+    }catch{ /* Ordinary recovery below retries configuration. */ }
+    if(ep.pc.signalingState!=='stable'||this.routeHealth(ep)!=='connected'||!ep.bridgeSelected||!job.keepRelay)this.routeChanged(ep,'probe');
+    else if(ep.videoNegotiationPending)this.scheduleVideoNegotiation(ep);
+  }
+
+  cancelDirectForRecovery(ep){
+    if(ep.directUpgrade?.job?.tried)this.routeEvent(ep,'direct-upgrade-kept');
+    ep.directUpgrade?.cancel({result:null});
+    if(ep.directPreferred){ep.directPreferred=false;void this.applyEncoding(ep);}
+  }
+
+  closeRevokedDirect(ep,trial=false){
+    if(this.closed||this.endpoints.get(ep.id)!==ep||ep.directRouteRevoked||!trial&&!ep.directPreferred&&!ep.directUpgrade?.job?.tried)return;
+    if(this.directCheckPolicy()!==null)return;
+    ep.directRouteRevoked=true;ep.directPreferred=false;
+    ep.directUpgrade?.close();ep.directCheck?.close();ep.linkRelay?.close();
+    ep.trackEvents?.abort();this.files?.detach?.(ep.id);
+    clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);clearTimeout(ep.probeTimer);clearTimeout(ep.connectionTimer);clearTimeout(ep.videoSourceRetry);clearTimeout(ep.screenControlRetry);
+    ep.disconnectedTimer=ep.routeWatchTimer=ep.probeTimer=ep.connectionTimer=null;
+    ep.pc.ontrack=ep.pc.ondatachannel=ep.pc.onicecandidate=ep.pc.onicecandidateerror=ep.pc.onconnectionstatechange=ep.pc.oniceconnectionstatechange=null;
+    ep.pc.close();this.routeEvent(ep,'direct-upgrade-revoked');this.onState({peerId:ep.id,state:'unreachable'});
+    this.onError(tr('Прямое медиасоединение закрыто: изменились настройки приватности'));
   }
 
   routeEvent(ep,phase,reason){
@@ -820,6 +925,7 @@ export class RoomMedia {
 
   iceStateChanged(ep){
     if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+    if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
     const state=this.routeHealth(ep),before=ep.lastRouteState;
     if(before===state)return; // Chromium emits both connection-state and ICE-state events.
     ep.lastRouteState=state;
@@ -828,6 +934,7 @@ export class RoomMedia {
       ep.connectedOnce=true;this.routeEvent(ep,'ice-connected');
       if((ep.recovery||ep.outageAt!==undefined)&&!this.confirmRouteRecovered(ep))this.verifyRoute(ep);
     }else if(state==='failed'||state==='disconnected'){
+      this.cancelDirectForRecovery(ep);
       this.noteRouteOutage(ep);
       ep.recoveryProof=null;
       this.routeEvent(ep,state==='failed'?'ice-failed':'ice-disconnected');
@@ -872,9 +979,11 @@ export class RoomMedia {
     },Math.max(0,delay));
   }
 
-  async updateIce(ep,current=()=>!this.closed && this.endpoints.get(ep.id)===ep) {
+  async updateIce(ep,current=()=>!this.closed && this.endpoints.get(ep.id)===ep&&!ep.directRouteRevoked) {
     if(!current())return;
     if(ep.linkRelayActive && ep.linkRelay?.servers.length){
+      if(ep.directPreferred&&this.directCheckPolicy()!==null){this.configureDirectUpgrade(ep);return;}
+      ep.directPreferred=false;
       ep.pc.setConfiguration({...ep.pc.getConfiguration(),iceServers:ep.linkRelay.servers,iceTransportPolicy:'relay'});
       ep.tcpFallback=false;
       return;
@@ -898,7 +1007,8 @@ export class RoomMedia {
   }
 
   checkRoute(ep){
-    if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+    if(this.closed || this.endpoints.get(ep.id)!==ep||ep.directRouteRevoked)return;
+    if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
     const now=Date.now();
     if(ep.routeWatchTimer){
       if(now<ep.routeWatchLimit&&now<ep.routeWatchUntil){
@@ -931,6 +1041,7 @@ export class RoomMedia {
     // checks another candidate. Verify that path without declaring recovery or
     // immediately creating another offer solely for the checking state.
     const checkingLive=health==='checking'&&ep.pc.connectionState==='connected';
+    if(health==='checking'&&ep.directUpgrade?.job?.tried)return;
     if(health!=='connected'&&!checkingLive){
       // Repeated observation ticks never reset a recovery cycle's retry budget.
       if(!ep.recovery && !ep.restartWork)this.routeChanged(ep,'network');
@@ -961,8 +1072,10 @@ export class RoomMedia {
   }
 
   routeChanged(ep,reason='network'){
-    if(this.closed||this.endpoints.get(ep.id)!==ep)return;
+    if(this.closed||this.endpoints.get(ep.id)!==ep||ep.directRouteRevoked)return;
+    if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
     ep.directCheck?.cancel();
+    this.cancelDirectForRecovery(ep);
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;
     ep.restartDueAt=null;
     clearTimeout(ep.probeTimer);ep.probeTimer=null;
@@ -978,7 +1091,7 @@ export class RoomMedia {
     this.maybeRestart(ep);
   }
 
-  async prepareLinkRelay(ep,reason,current=()=>!this.closed&&this.endpoints.get(ep.id)===ep){
+  async prepareLinkRelay(ep,reason,current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&!ep.directRouteRevoked){
     if(!ep.linkRelay || !current())return false;
     // A STUN error alone is not evidence that the nominated media path failed.
     if(!ep.linkRelayActive && ep.pc.connectionState==='connected' && !['failed','disconnected'].includes(ep.pc.iceConnectionState))return false;
@@ -1001,7 +1114,9 @@ export class RoomMedia {
 
   maybeRestart(ep) {
     if(this.closed || this.endpoints.get(ep.id)!==ep || ep.pc.signalingState==='closed')return;
+    if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
     ep.directCheck?.cancel();
+    this.cancelDirectForRecovery(ep);
     if(!ep.recovery){
       ep.recoveryEpoch=(ep.recoveryEpoch||0)+1;
       ep.recoveryStarted=Date.now();this.noteRouteOutage(ep);ep.recovery=true;
@@ -1017,7 +1132,7 @@ export class RoomMedia {
     if(wait>0){this.scheduleRestart(ep,wait);return;}
     if(!this.signalingReady()){this.scheduleRestart(ep,2000);return;}
     const work={epoch:ep.recoveryEpoch};ep.restartWork=work;
-    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.recovery&&ep.recoveryEpoch===work.epoch;
+    const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&!ep.directRouteRevoked&&ep.recovery&&ep.recoveryEpoch===work.epoch;
     clearTimeout(ep.disconnectedTimer);ep.disconnectedTimer=null;ep.restartDueAt=null;
     ep.queue=ep.queue.then(async()=>{
       if(!current())return;
@@ -1053,7 +1168,7 @@ export class RoomMedia {
             ep.freshOffer=false;
             await this.offer(ep,true,current);
           }else{
-            this.emitSignal(ep.id,{type:'offer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.offerRelay),round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{})});
+            this.emitSignal(ep.id,{type:'offer',sdp:this.routeDescription(ep,ep.pc.localDescription.sdp,ep.offerRelay),round:ep.round,...(ep.offerRelay?{mediaRelay:true}:{})});
             this.routeEvent(ep,'restart-offer',ep.routeReason);
           }
         } else if(ep.pc.signalingState==='stable'){ep.freshOffer=false;await this.offer(ep,true,current);}
@@ -1081,34 +1196,52 @@ export class RoomMedia {
     if (!ep) return;
     ep.queue = ep.queue.then(async () => {
       if (this.closed || ep.pc.signalingState === 'closed') return;
+      if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);return;}
       if(data.type==='share-profile'){this.receiveShareProfile(ep,data);return;}
       if (data.type === 'view-height') { this.receiveViewHeight(ep,data.height); return; }
       if (data.type === 'offer' || data.type === 'answer') this.receiveViewHeight(ep,data.viewHeight);
       if (data.type === 'ice' && data.candidate && typeof data.candidate.candidate === 'string') {
-        if(isMediaRelayCandidate(data.candidate.candidate) &&
+        let candidate=data.candidate;const bridge=isMediaRelayCandidate(candidate.candidate);
+        if(bridge &&
           !(data.mediaRelay===true && ep.linkRelayActive && (ep.offerRelay || ep.remoteRelayAccepted)))return;
-        const key = JSON.stringify(data.candidate);
+        if(ep.directUpgrade&&!bridge&&ep.linkRelayActive){
+          if(this.directCheckPolicy()===null||!ep.directPreferred&&!ep.directUpgrade?.job)return;
+          if(ep.directUpgrade?.job&&!ep.directUpgrade.live(ep.directUpgrade.job))return;
+          candidate=directMediaCandidate(candidate);if(!candidate)return;
+        }
+        const key = JSON.stringify(candidate);
         if (ep.candidateSet.has(key)) return;
         if(ep.candidateSet.size>=512)ep.candidateSet.delete(ep.candidateSet.values().next().value);
         ep.candidateSet.add(key);
-        if(!this.candidateMatches(ep,data.candidate) || (isMediaRelayCandidate(data.candidate.candidate) && !ep.remoteRelayAccepted)){
+        if(!this.candidateMatches(ep,candidate) || (bridge && !ep.remoteRelayAccepted)){
           if(ep.candidates.length>=128)ep.candidates.shift();
-          ep.candidates.push(data.candidate);
-        }else await ep.pc.addIceCandidate(data.candidate);
+          ep.candidates.push(candidate);
+        }else await ep.pc.addIceCandidate(candidate);
       } else if (data.type === 'offer' && !this.isHost && typeof data.sdp === 'string') {
+        const tagged=Object.hasOwn(data,'directUpgrade');
         if(Number.isSafeInteger(data.round) && data.round < (ep.remoteRound || 0))return;
         if(Number.isSafeInteger(data.round) && data.round===ep.remoteRound && ep.pc.localDescription?.type==='answer'){
-          this.emitSignal(from,{type:'answer',sdp:mediaRelayDescription(ep.pc.localDescription.sdp,ep.remoteRelayAccepted),round:data.round,...(ep.remoteRelayAccepted?{mediaRelay:true}:{})});
+          if(tagged&&(!ep.directUpgrade?.job||data.directUpgrade!==ep.directUpgrade.job.nonce||!ep.directUpgrade.live(ep.directUpgrade.job)))return;
+          this.emitSignal(from,{type:'answer',sdp:this.routeDescription(ep,ep.pc.localDescription.sdp,ep.remoteRelayAccepted,tagged),round:data.round,...(ep.remoteRelayAccepted?{mediaRelay:true}:{}),...(tagged?{directUpgrade:data.directUpgrade}:{})});
           return;
         }
         const oldUfrag=ep.pc.remoteDescription?.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1]?.trim();
         const nextUfrag=data.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1]?.trim();
         const restarting=ep.recovery||!!(ep.connectedOnce&&oldUfrag&&nextUfrag&&oldUfrag!==nextUfrag);
-        if(data.mediaRelay===true)await this.prepareLinkRelay(ep,'remote');
+        const trial=tagged&&data.mediaRelay===true?ep.directUpgrade?.acceptOffer(data.directUpgrade):null;
+        if(tagged&&!trial)return;
+        if(!tagged){
+          ep.directUpgrade?.cancel({result:null});
+          if(restarting||data.mediaRelay!==true)this.cancelDirectForRecovery(ep);
+        }
+        if(trial)this.configureDirectUpgrade(ep);
+        else if(data.mediaRelay===true){
+          if(!ep.directPreferred)await this.prepareLinkRelay(ep,'remote');
+        }
         else if(ep.linkRelayActive){ep.linkRelayActive=false;ep.linkRelay?.reject();}
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.linkRelayActive;
-        if(ep.pc.remoteDescription || ep.linkRelayActive)await this.updateIce(ep);
-        if(this.closed || this.endpoints.get(ep.id)!==ep)return;
+        if(!trial&&(ep.pc.remoteDescription || ep.linkRelayActive))await this.updateIce(ep);
+        if(this.closed || this.endpoints.get(ep.id)!==ep||ep.directRouteRevoked)return;
         this.screenSubscriptions.receiveNegotiation(ep,data);
         // ontrack can fire during setRemoteDescription. Set the endpoint's
         // layout first so incoming camera m-lines cannot become screen/audio.
@@ -1117,7 +1250,8 @@ export class RoomMedia {
         const extended=ep.screenSubscriptions&&base&&mediaLines===base*VISUAL_ROLES.length;
         if(!base||(!extended&&mediaLines!==base*ROLES.length)||ep.cameraLanes&&!extended)throw new Error(tr('Несовместимая версия структуры медиа'));
         ep.baseSlots=base;ep.cameraLanes=!!extended;
-        await ep.pc.setRemoteDescription({ type: 'offer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
+        await ep.pc.setRemoteDescription({ type: 'offer', sdp: this.routeDescription(ep,data.sdp,ep.remoteRelayAccepted,!!trial) });
+        if(trial&&!ep.directUpgrade.live(trial))return;
         const transceivers = ep.pc.getTransceivers();
         if(transceivers.length!==mediaLines)throw new Error(tr('Несовместимая версия структуры медиа'));
         for (let index = 0; index < transceivers.length; index++) {
@@ -1131,22 +1265,26 @@ export class RoomMedia {
           }
         }
         this.restoreCameraStreams(ep);
+        if(trial&&!ep.directUpgrade.live(trial))return;
         await ep.pc.setLocalDescription(stereoDescription(await ep.pc.createAnswer()));
+        if(trial&&!ep.directUpgrade.live(trial))return;
         ep.answeredAt=Date.now();
         ep.remoteRound=Number.isSafeInteger(data.round)?data.round:undefined;
-        this.emitSignal(from, { type: 'answer', sdp: mediaRelayDescription(ep.pc.localDescription.sdp,ep.remoteRelayAccepted),round:ep.remoteRound,...(ep.remoteRelayAccepted?{mediaRelay:true}:{}) });
+        this.emitSignal(from, { type: 'answer', sdp: this.routeDescription(ep,ep.pc.localDescription.sdp,ep.remoteRelayAccepted,!!trial),round:ep.remoteRound,...(ep.remoteRelayAccepted?{mediaRelay:true}:{}),...(trial?{directUpgrade:trial.nonce}:{}) });
         if(restarting)this.routeEvent(ep,'restart-answer',ep.routeReason||'remote');
         await this.flushCandidates(ep);
         await this.applyEncoding(ep);
         await this.refreshScreenSubscriptions();
       } else if (data.type === 'answer' && this.isHost && typeof data.sdp === 'string') {
         if (ep.pc.signalingState !== 'have-local-offer' || (data.round!==undefined && data.round!==ep.round)) return;
+        const tagged=Object.hasOwn(data,'directUpgrade');
+        if(tagged&&(!ep.directUpgrade?.acceptsAnswer(data.directUpgrade)||data.mediaRelay!==true)||!tagged&&ep.directUpgrade?.job?.tried)return;
         ep.remoteRelayAccepted=data.mediaRelay===true && !!ep.offerRelay && !!ep.linkRelayActive;
         // Resolve capability before the answer can activate the preallocated
         // outgoing screen senders. A legacy answer leaves them untouched.
         const upgraded=this.screenSubscriptions.receiveNegotiation(ep,data);
         if(upgraded)await this.reconcileEndpointScreens(ep);
-        await ep.pc.setRemoteDescription({ type: 'answer', sdp: mediaRelayDescription(data.sdp,ep.remoteRelayAccepted) });
+        await ep.pc.setRemoteDescription({ type: 'answer', sdp: this.routeDescription(ep,data.sdp,ep.remoteRelayAccepted,tagged) });
         if(upgraded){
           ep.cameraLanes=true;
           for(let slot=0;slot<ep.baseSlots;slot++)ep.pc.addTransceiver('video',{
@@ -1167,7 +1305,7 @@ export class RoomMedia {
           await this.updateIce(ep);await this.offer(ep,true);
           return;
         }
-        if (ep.videoNegotiationPending) {
+        if (ep.videoNegotiationPending&&!ep.directUpgrade?.job?.tried) {
           ep.videoNegotiationPending = false;
           await this.offer(ep);
         }
@@ -1179,7 +1317,7 @@ export class RoomMedia {
           this.maybeRestart(ep);
         }
       }
-    }).catch(e => { if (!this.closed) this.onError(`${tr("Медиа: ")}${e.message}`); });
+    }).catch(e => { if (ep.directUpgrade?.job?.tried)ep.directUpgrade.cancel();else if (!this.closed) this.onError(`${tr("Медиа: ")}${e.message}`); });
     return ep.queue;
   }
 
@@ -1192,7 +1330,9 @@ export class RoomMedia {
 
   async flushCandidates(ep) {
     for (const candidate of ep.candidates.splice(0)) {
-      if(isMediaRelayCandidate(candidate.candidate) && !(ep.linkRelayActive && ep.remoteRelayAccepted))continue;
+      const bridge=isMediaRelayCandidate(candidate.candidate);
+      if(bridge && !(ep.linkRelayActive && ep.remoteRelayAccepted))continue;
+      if(ep.directUpgrade&&!bridge&&ep.linkRelayActive&&(this.directCheckPolicy()===null||!ep.directPreferred&&!ep.directUpgrade?.job?.tried))continue;
       if(this.candidateMatches(ep,candidate))await ep.pc.addIceCandidate(candidate);
     }
   }
@@ -1281,11 +1421,12 @@ export class RoomMedia {
     // The LINK media lane has a bounded 4 MiB/s datagram budget. Leave headroom
     // for audio, RTCP and framing, shared by every screen sent to this endpoint.
     // Keep the ordinary route's quality and the existing congestion controller.
-    const screens=ep.linkRelayActive?transceivers.filter(({sender},index)=>{
+    const relayLimited=ep.linkRelayActive&&!ep.directPreferred;
+    const screens=relayLimited?transceivers.filter(({sender},index)=>{
       const {role,slot}=this.endpointTrackIdentity(ep,index);
       return videoRole(role) && this.screenSubscriptions.permits(ep,slot,role) && activeTrack(sender.track,slot!==this.selfSlot,role,this.peers.find(p=>p.slot===slot));
     }).length:0;
-    const relayVideoCeiling=ep.linkRelayActive?28000000/Math.max(1,screens):Infinity;
+    const relayVideoCeiling=relayLimited?28000000/Math.max(1,screens):Infinity;
     for (let i = 0; i < transceivers.length; i++) {
       const { sender, currentDirection, direction, mid } = transceivers[i];
       if(!sender.track && !['sendonly','sendrecv'].includes(currentDirection ?? direction))continue;
@@ -1300,7 +1441,7 @@ export class RoomMedia {
       // Apply ordinary bitrate, FPS, audio and permissions first; this optional
       // one-time encoder choice cannot prevent their normal configuration.
       if(this.screenCodec&&!forwarded&&role==='screen'){
-        const screen=active&&this.actualTrack(slot,'screen')===track?track:null;
+        const screen=active&&this.videoSource(slot)==='screen'&&this.actualTrack(slot,'screen')===track?track:null;
         const settings=screen?.getSettings?.()||{};
         codecWork.push({sender,track:screen,profile:{width:settings.width,height:settings.height,fps:this.fps,bitrate:this.bitrate}});
       }
@@ -1361,14 +1502,28 @@ export class RoomMedia {
   async collectStats() {
     if (this.closed) return;
     for (const ep of this.endpoints.values()) {
+      if(ep.directRouteRevoked)continue;
+      if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);continue;}
       this.restoreFileChannel(ep);
       const report = await ep.pc.getStats();
       if (this.closed || this.endpoints.get(ep.id) !== ep) continue;
       let sent = 0, received = 0, framesDecoded=0, routePair=null, rtt = null, candidateType = '', timestamp = 0;
       const {samples:rawVideo,next}=videoSamples(report,ep.videoHistory);
       ep.videoHistory=next;
-      const rawVideos=rawVideo.filter(v=>v.direction==='in');
-      const video=rawVideo.flatMap(v=>{
+      const senders=ep.pc.getTransceivers();
+      // Reuse encoding information for the controller and the presentation.
+      // Old rows for stopped/disabled senders may still exist in getStats.
+      const liveSenders=new Map(),unreadableSenders=new Set();
+      for(const {mid,sender} of senders){
+        if(sender.track?.readyState==='live'){
+          try{liveSenders.set(mid,sender.getParameters().encodings?.[0]);}
+          catch{liveSenders.set(mid,undefined);unreadableSenders.add(mid);}
+        }
+      }
+      const visibleSenders=new Set([...liveSenders].filter(([mid,encoding])=>!unreadableSenders.has(mid)&&encoding?.active!==false).map(([mid])=>mid));
+      const rawVideos=activeVideoRows(rawVideo,'in');
+      const presentedRows=[...rawVideos,...activeVideoRows(rawVideo,'out',visibleSenders)];
+      const video=presentedRows.flatMap(v=>{
         const identity=this.endpointMidIdentity(ep,v.mid);
         if(!identity)return [];
         if(!ep.screenSubscriptions)return [v];
@@ -1380,7 +1535,8 @@ export class RoomMedia {
       if(this.isHost) for(const sample of rawVideos){
         const identity=this.endpointMidIdentity(ep,sample.mid);
         const role=identity&&ep.screenSubscriptions&&this.videoSource(identity.slot)==='camera'?'camera':'screen';
-        if(identity?.role===role && identity.slot===ep.remoteSlot && sample.height>0 && this.inputHeights.get(identity.slot)!==sample.height){
+        const freshFrame=sample.pipeline?.decodedFps>0||identity&&!this.inputHeights.has(identity.slot)&&sample.frames>0;
+        if(identity?.role===role && identity.slot===ep.remoteSlot && freshFrame && sample.height>0 && this.inputHeights.get(identity.slot)!==sample.height){
           this.inputHeights.set(identity.slot,sample.height);
           // Forwarders scale the video that actually arrived. An outgoing
           // congestion ceiling applies even to viewers who selected Original.
@@ -1416,8 +1572,15 @@ export class RoomMedia {
         }
       });
       this.recordRouteProgress(ep,{pairId,received,framesDecoded,pair:routePair,linkRelaySelected});
+      if(ep.directUpgrade&&(linkRelaySelected||ep.directUpgrade.job))ep.directUpgrade.observe(directUpgradeSnapshot(report,(mid,kind)=>{
+        const lane=this.endpointMidIdentity(ep,mid);
+        return !!lane&&kind===(videoRole(lane.role)?'video':'audio')&&
+          (this.isHost?lane.slot===ep.remoteSlot&&this.allowed(lane.slot,lane.role):lane.slot!==this.selfSlot);
+      }),this.routeHealth(ep)==='connected'&&ep.pc.signalingState==='stable',linkRelaySelected);
+      else if(ep.directUpgrade){ep.directUpgrade.last=ep.directUpgrade.recent=null;}
+      if(ep.directRouteRevoked)continue;
+      if(this.directCheckPolicy()===null&&(ep.directPreferred||ep.directUpgrade?.job?.tried)){this.closeRevokedDirect(ep);continue;}
       this.confirmRouteRecovered(ep);
-      const senders=ep.pc.getTransceivers();
       const audio=audioContinuity(report,ep.audioHistory || new Map(),new Map(senders.filter(t=>!this.watchBuffer.applied.get(t.receiver)).map(t=>[t.mid,t.receiver])));
       ep.audioHistory=audio.next;
       const audioTracks={voice:0,system:0};
@@ -1427,8 +1590,8 @@ export class RoomMedia {
       if(ep.quality && ep.pc.connectionState==='connected'){
         const screens=new Map();
         for(const [index,{mid,sender}] of senders.entries()){
-          if(!sender.track||sender.track.readyState!=='live')continue;
-          const encoding=sender.getParameters().encodings?.[0];
+          if(!sender.track||sender.track.readyState!=='live'||!liveSenders.has(mid))continue;
+          const encoding=liveSenders.get(mid);
           const identity=this.endpointTrackIdentity(ep,index),role=identity?.role;
           if(sender.track.kind==='audio'&&encoding?.active!==false&&Object.hasOwn(audioTracks,role)){
             audioTracks[role]++;
@@ -1437,9 +1600,18 @@ export class RoomMedia {
           if(sender.track.kind!=='video')continue;
           if(encoding?.active!==false)screens.set(mid,encoding?.maxFramerate);
         }
-        const activeRows=activeOutboundVideo(rawVideo,screens);
+        const activeRows=activeOutboundVideo(rawVideo,screens).filter(v=>!unreadableSenders.has(v.mid));
         const outbound=activeRows.filter(v=>v.mbps>0 || v.sourceFps>0);
-        const codecFallbacks=this.screenCodec?senders.filter(({sender,mid})=>screens.has(mid)&&this.screenCodec.needsFallback(sender,activeRows.find(v=>v.mid===mid))):[];
+        // A transiently incomplete capability probe may require one bounded
+        // repeat after the ordinary encoder configuration becomes stable.
+        // Only the actually selected, local screen (not a camera/forwarded
+        // source) may request it; the controller remains unchanged.
+        const codecAdvice=!!this.screenCodec&&senders.some(({sender,mid},index)=>{
+          const identity=this.endpointTrackIdentity(ep,index);
+          return screens.has(mid)&&!unreadableSenders.has(mid)&&identity?.slot===this.selfSlot&&identity.role==='screen'&&
+            this.videoSource(this.selfSlot)==='screen'&&this.actualTrack(this.selfSlot,'screen')===sender.track&&this.screenCodec.needsAdvice(sender);
+        });
+        const codecFallbacks=this.screenCodec?senders.filter(({sender,mid})=>screens.has(mid)&&!unreadableSenders.has(mid)&&this.screenCodec.needsFallback(sender,activeRows.find(v=>v.mid===mid))):[];
         if(codecFallbacks.length){
           const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.pc.signalingState==='stable';
           ep.encodingQueue=ep.encodingQueue.then(async()=>{
@@ -1462,7 +1634,7 @@ export class RoomMedia {
         }
         const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,activeMids:[...screens.keys()],
           video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks});
-        if(changed)await this.applyEncoding(ep);
+        if(changed||codecAdvice)await this.applyEncoding(ep);
       }
       const adaptive=ep.quality?.limits(this.content);
       const audioTx=outboundAudioSamples(report,ep.audioTxHistory||new Map(),activeAudio);
@@ -1478,7 +1650,7 @@ export class RoomMedia {
         candidateType, protocol, relayProtocol, available, video, videos, bitrateLimit:this.bitrate, fpsLimit:this.fps, localCandidates, inbound, sampledAt: new Date().toISOString(),
         audio:audio.samples,audioTx:audioTx.samples,audioReserveBps:mediaAudioReserve(audioTracks),voicePressure,systemPressure,
         adaptiveHeight:adaptive?.height,adaptiveFps:adaptive?.fps,adaptiveRate:Number.isFinite(adaptive?.bitrate)?adaptive.bitrate:null,
-        tcpFallback:!!ep.tcpFallback,linkRelayState:linkRelaySelected?'active':ep.linkRelay?.state||'unsupported',
+        tcpFallback:!!ep.tcpFallback,linkRelayState:linkRelaySelected?'active':ep.directPreferred?'standby':ep.linkRelay?.state||'unsupported',
         linkRelayAttempts:ep.linkRelay?.attempts||0,recoveryReason:ep.recoveryReason||null,iceFailures:ep.iceFailures||0,iceTimeouts:ep.iceTimeouts||0,
         routeAge:Date.now()-ep.createdAt,iceErrors:[...(ep.iceErrors || [])],localTypes:[...localTypes],remoteTypes:[...remoteTypes],chatState:ep.channel?.readyState || '—',
         sdpState:ep.pc.signalingState,remoteSdp:Boolean(ep.pc.remoteDescription),attempts:ep.restartCount,
@@ -1503,6 +1675,7 @@ export class RoomMedia {
     if(mediaProgress&&ep.routeMediaPending){ep.routeMediaPending=false;this.routeEvent(ep,'media-progress');}
     if(linkRelaySelected&&!ep.bridgeSelected)this.routeEvent(ep,'bridge-selected');
     if(!linkRelaySelected&&ep.bridgeSelected)ep.directCheck?.cancel();
+    if(linkRelaySelected&&ep.directPreferred){ep.directPreferred=false;void this.applyEncoding(ep);}
     ep.bridgeSelected=!!linkRelaySelected;
     if(this.routeHealth(ep)==='connected')ep.connectedOnce=true;
   }
@@ -1511,6 +1684,7 @@ export class RoomMedia {
     const ep = this.endpoints.get(id);
     if (ep) {
       ep.directCheck?.close();
+      ep.directUpgrade?.close();
       ep.linkRelay?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
@@ -1544,6 +1718,7 @@ export class RoomMedia {
     this.watchBuffer.close();
     for (const ep of this.endpoints.values()) {
       ep.directCheck?.close();
+      ep.directUpgrade?.close();
       ep.linkRelay?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);

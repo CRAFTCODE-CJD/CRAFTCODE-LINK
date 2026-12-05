@@ -120,6 +120,35 @@ function directCandidate(line){
   return [...p.slice(0,2),'udp',...p.slice(3,8),...(related!==undefined?['raddr',related,'rport',port]:[])].join(' ');
 }
 
+// Reuse the check's bounded candidate form for the special mixed ICE trial.
+// Trickle ICE still carries its standard m-line/ICE generation separately.
+export function directMediaCandidate(candidate){
+  if(typeof candidate?.candidate!=='string'||candidate.candidate.length>1000)return null;
+  if(isMediaRelayCandidate(candidate.candidate))return candidate;
+  const clean=directCandidate('a='+candidate.candidate);
+  if(!clean)return null;
+  const fragment=candidate.usernameFragment||candidate.candidate.match(/ ufrag (\S+)/)?.[1];
+  // An old generation's candidate cannot be applied to a newly restarted PC.
+  if(typeof fragment!=='string'||!/^[A-Za-z0-9+/]{4,256}$/.test(fragment))return null;
+  const mid=candidate.sdpMid,index=candidate.sdpMLineIndex;
+  if(mid!=null&&(typeof mid!=='string'||!/^\d{1,3}$/.test(mid))||index!=null&&(!Number.isInteger(index)||index<0||index>=64)||mid==null&&index==null)return null;
+  return {candidate:clean.slice(2),sdpMid:mid??null,sdpMLineIndex:index??null,usernameFragment:fragment};
+}
+export function directMediaDescription(sdp){
+  if(typeof sdp!=='string')return sdp;
+  return sdp.split(/\r?\n/).flatMap(line=>{
+    if(line.startsWith('a=candidate:')){
+      if(isMediaRelayCandidate(line))return [line];
+      const clean=directCandidate(line);return clean?[clean]:[];
+    }
+    return line.startsWith('a=remote-candidates:')?[]:[line];
+  }).join('\r\n');
+}
+export function bridgeOnlyDescription(sdp){
+  if(typeof sdp!=='string')return sdp;
+  return sdp.split(/\r?\n/).filter(line=>!line.startsWith('a=candidate:')||isMediaRelayCandidate(line)).filter(line=>!line.startsWith('a=remote-candidates:')).join('\r\n');
+}
+
 // Build a small canonical, data-only SDP. We never forward a participant's
 // arbitrary media SDP, opaque extensions, default non-candidate IP/port,
 // TURN relay candidates or TCP candidates into the independent connection.
@@ -179,13 +208,13 @@ export class DirectPathCheck {
   eligible(){return !this.closed&&this.current();}
   live(job){
     if(this.job!==job)return false;
-    if(!this.eligible()){this.finish(job,null);return false;}
+    if(!this.eligible()||job.policy!==JSON.stringify(directCheckServers(this.servers()))){this.finish(job,null);return false;}
     return true;
   }
   signal(op,job,extra={}){return this.send({kind:CHECK_KIND,op,...(job?{nonce:job.nonce}:{}),...extra});}
   startJob(nonce,phase){
     if(!this.eligible()||this.job||this.now()<this.nextAttempt||!noncePattern.test(nonce)||!this.acquire())return null;
-    const job={nonce,phase};this.job=job;this.nextAttempt=this.now()+this.cooldownMs;
+    const job={nonce,phase,policy:JSON.stringify(directCheckServers(this.servers()))};this.job=job;this.nextAttempt=this.now()+this.cooldownMs;
     job.deadline=setTimeout(()=>this.finish(job,'unconfirmed'),this.timeoutMs);
     this.onResult('start');return job;
   }
@@ -208,7 +237,7 @@ export class DirectPathCheck {
       const job=this.startJob(packet.nonce,'await-offer');if(!job)return false;
       if(!this.signal('ready',job))this.finish(job,'unconfirmed');return true;
     }
-    const job=this.job;if(!job||packet.nonce!==job.nonce)return false;
+    const job=this.job;if(!job||packet.nonce!==job.nonce||!this.live(job))return false;
     if(packet.op==='ready'&&this.host&&job.phase==='await-ready'){
       job.phase='gathering-offer';void this.offer(job).catch(()=>this.finish(job,'unconfirmed'));return true;
     }
@@ -294,8 +323,149 @@ export class DirectPathCheck {
     this.job=null;clearTimeout(job.deadline);job.gatherDone?.();
     if(job.channel){job.channel.onopen=job.channel.onclose=job.channel.onerror=job.channel.onmessage=null;try{job.channel.close();}catch{}}
     if(job.pc){job.pc.onconnectionstatechange=job.pc.ondatachannel=job.pc.onicegatheringstatechange=null;try{job.pc.close();}catch{}}
-    this.release();if(result&&this.eligible())this.onResult(result);
+    this.release();if(result&&this.eligible())this.onResult(result,job.nonce);
   }
   cancel(){this.finish(this.job,null);}
   close(){this.closed=true;this.cancel();}
+}
+
+// After the independent data-only check, both endpoints can opt into one
+// bounded dual-candidate ICE trial using the EXISTING relay and authorized
+// direct candidates. No new destination, new media lane or new permissions.
+// A legacy counterpart never acknowledges the upgrade handshake.
+const UPGRADE_KIND='direct-route-upgrade-v1';
+const UPGRADE_OPS=new Set(['prepare','ready','proof','commit','done','abort']);
+export function directUpgradePacket(packet){
+  return !!packet&&typeof packet==='object'&&!Array.isArray(packet)&&Object.keys(packet).length===3&&
+    packet.kind===UPGRADE_KIND&&UPGRADE_OPS.has(packet.op)&&typeof packet.nonce==='string'&&noncePattern.test(packet.nonce);
+}
+
+export function directUpgradeSnapshot(report,allowed=()=>true){
+  if(!report?.get||!report?.values)return null;
+  // Only a unique selected ICE transport can prove the route of the media
+  // counters in this fully bundled connection. Do not mix multiple pairs.
+  const transports=[...report.values()].filter(row=>row.type==='transport'&&row.selectedCandidatePairId);
+  if(transports.length!==1)return null;
+  const id=transports[0].selectedCandidatePairId,pair=report.get(id);
+  if(!pair||pair.state!=='succeeded'||pair.nominated!==true||!Number.isFinite(pair.bytesReceived)||pair.bytesReceived<0)return null;
+  const media=new Map();
+  for(const row of report.values()){
+    if(row.type!=='inbound-rtp'||typeof row.id!=='string'||row.id.length>200||!/^\d{1,3}$/.test(row.mid)||
+      !['audio','video'].includes(row.kind)||!allowed(row.mid,row.kind)||!Number.isFinite(row.bytesReceived)||row.bytesReceived<0||
+      row.transportId&&row.transportId!==transports[0].id)continue;
+    if(row.kind==='video'&&(!Number.isFinite(row.framesDecoded)||row.framesDecoded<0))continue;
+    // Per-SSRC/id counters prevent an old decoder row or newly introduced
+    // lifetime total from masquerading as fresh media delivery.
+    media.set(row.id,{mid:row.mid,kind:row.kind,bytes:row.bytesReceived,frames:row.kind==='video'?row.framesDecoded:0});
+  }
+  return {id,direct:directPairVerified(report),received:pair.bytesReceived,media};
+}
+
+function receivedMids(before,after){
+  const result=new Set();
+  if(!before||!after||before.id!==after.id||after.received<=before.received)return result;
+  for(const [id,row] of after.media){
+    const old=before.media.get(id);
+    if(old&&old.kind===row.kind&&old.mid===row.mid&&row.bytes>old.bytes&&(row.kind!=='video'||row.frames>old.frames))result.add(row.mid+':'+row.kind);
+  }
+  return result;
+}
+
+export class DirectRouteUpgrade {
+  constructor({host,send,current,canStart,servers,acquire=()=>true,release=()=>{},negotiate=()=>{},onResult=()=>{},now=()=>performance.now(),
+    proofMs=10000,deadlineMs=28000,maxSampleMs=5000}){
+    Object.assign(this,{host,send,current,canStart,servers,acquire,release,negotiate,onResult,now,proofMs,deadlineMs,maxSampleMs});
+    this.closed=false;
+  }
+  policy(){return JSON.stringify(directCheckServers(this.servers()));}
+  live(job){
+    if(!job||this.job!==job)return false;
+    if(this.closed||!this.current()){this.finish(job,'kept',false);return false;}
+    if(this.policy()!==job.policy){this.finish(job,'kept',true);return false;}
+    return true;
+  }
+  signal(op,job){return this.send({kind:UPGRADE_KIND,op,nonce:job.nonce});}
+  verifyPath(nonce){
+    if(this.closed||!this.current()||!noncePattern.test(nonce))return false;
+    this.path={nonce,at:this.now(),policy:this.policy()};
+    if(!this.host)return true;
+    const job=this.start(nonce,'await-ready');if(!job)return false;
+    if(!this.signal('prepare',job))this.finish(job,'kept',false);
+    return true;
+  }
+  start(nonce,phase){
+    const path=this.path,recent=this.recent;
+    if(this.closed||this.job||!this.current()||!this.canStart()||!path||path.nonce!==nonce||
+      this.now()-path.at>this.proofMs||path.policy!==this.policy()||!recent?.mids.size||this.now()-recent.at>this.maxSampleMs||recent.id!==this.last?.snapshot.id||!this.acquire())return null;
+    this.path=null;const job={nonce,phase,policy:path.policy,pathAt:path.at,initialPair:recent.id,expected:new Set(recent.mids),streak:0,tried:false};this.job=job;
+    job.deadline=setTimeout(()=>this.finish(job,'kept',true),this.deadlineMs);
+    return job;
+  }
+  receive(packet){
+    if(!directUpgradePacket(packet))return false;
+    if(!this.host&&packet.op==='prepare'){
+      const job=this.start(packet.nonce,'await-offer');if(!job)return false;
+      if(!this.signal('ready',job))this.finish(job,'kept',false);
+      return true;
+    }
+    const job=this.job;if(!job||job.nonce!==packet.nonce||!this.live(job))return false;
+    if(packet.op==='abort'){this.finish(job,'kept',false);return true;}
+    if(this.host&&packet.op==='ready'&&job.phase==='await-ready'){
+      if(!this.canStart()){this.finish(job,'kept',true);return false;}
+      job.phase='queued';void Promise.resolve().then(()=>this.negotiate(job)).catch(()=>this.finish(job,'kept',true));return true;
+    }
+    if(this.host&&packet.op==='proof'&&job.phase==='trial'){
+      job.peerProof=true;this.maybeCommit(job);return true;
+    }
+    if(!this.host&&packet.op==='commit'&&job.phase==='trial'&&job.proofSent&&this.fresh(job)){
+      if(this.signal('done',job))this.finish(job,'restored',false);else this.finish(job,'kept',true);
+      return true;
+    }
+    if(this.host&&packet.op==='done'&&job.phase==='committing'&&this.fresh(job)){
+      this.finish(job,'restored',false);return true;
+    }
+    return false;
+  }
+  begin(job){
+    if(!this.live(job)||!this.canStart()||job.phase!==(this.host?'queued':'await-offer')||this.now()-job.pathAt>this.proofMs||
+      this.recent?.id!==job.initialPair||this.now()-this.recent.at>this.maxSampleMs){this.finish(job,'kept',true);return false;}
+    job.tried=true;job.startedAt=this.now();job.phase='trial';job.last=null;this.onResult('start',job);return true;
+  }
+  acceptOffer(nonce){const job=this.job;return !this.host&&job?.nonce===nonce&&this.begin(job)?job:null;}
+  acceptsAnswer(nonce){const job=this.job;return this.host&&job?.nonce===nonce&&job.phase==='trial'&&this.live(job);}
+  fresh(job){return job.streak>=2&&this.now()-job.proofAt<=this.maxSampleMs&&!!job.last?.direct;}
+  maybeCommit(job){
+    if(this.host&&this.live(job)&&job.phase==='trial'&&job.peerProof&&this.fresh(job)){
+      job.phase='committing';if(!this.signal('commit',job))this.finish(job,'kept',true);
+    }
+  }
+  observe(snapshot,stable,relay){
+    const at=this.now(),old=this.last;this.last=snapshot?{snapshot,at}:null;
+    // Record a fresh *actually received* media baseline on the working
+    // fallback, not an idle or merely connected data channel.
+    if(stable&&relay&&old&&at-old.at<=this.maxSampleMs&&snapshot){
+      const mids=receivedMids(old.snapshot,snapshot);if(mids.size)this.recent={mids,id:snapshot.id,at};
+    }
+    const job=this.job;if(!job||!this.live(job)||!['trial','committing'].includes(job.phase))return;
+    if(stable&&relay&&old&&old.at>=job.startedAt&&at-old.at<=this.maxSampleMs&&snapshot&&receivedMids(old.snapshot,snapshot).size)job.lastRelayAt=at;
+    else job.lastRelayAt=null;
+    const prior=job.last;job.last=stable&&snapshot?.direct&&snapshot.id!==job.initialPair?{...snapshot,at}:null;
+    const advanced=receivedMids(prior,job.last);
+    if(!job.last||!prior||at-prior.at>this.maxSampleMs||![...job.expected].every(mid=>advanced.has(mid))){
+      job.streak=0;return;
+    }
+    job.streak=Math.min(2,job.streak+1);if(job.streak<2)return;
+    job.proofAt=at;
+    if(this.host)this.maybeCommit(job);
+    else if(!job.proofSent){job.proofSent=true;if(!this.signal('proof',job))this.finish(job,'kept',true);}
+  }
+  finish(job,result,notify){
+    if(!job||this.job!==job)return;
+    this.job=null;clearTimeout(job.deadline);
+    job.keepRelay=Number.isFinite(job.lastRelayAt)&&this.now()-job.lastRelayAt<=this.maxSampleMs;
+    if(notify&&!this.closed&&this.current())this.signal('abort',job);
+    this.release();if(result&&!this.closed)this.onResult(result,job);
+  }
+  cancel({notify=true,result='kept'}={}){this.path=null;this.finish(this.job,result,notify);}
+  close(){this.closed=true;this.cancel({notify:false,result:null});this.last=this.recent=null;}
 }

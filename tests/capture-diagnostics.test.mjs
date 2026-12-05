@@ -73,4 +73,6 @@ test('reports from both Windows peers with stable SDP and only host candidates s
   assert.equal(routeProblem([{...sample,servers:['stun','turns']}],saved).noRelay,false);
   assert.equal(routeProblem([{...sample,remoteTypes:['host','relay']}],saved).noRelay,false,'a remote relay can carry both directions');
   assert.equal(routeProblem([{...sample,localTypes:['host','srflx'],servers:['stun']}],saved).noRelay,true);
+  assert.equal(routeProblem([{...sample,linkRelayState:'standby'}],saved).noRelay,false,
+    'a verified direct route may retain the authorized relay as standby');
 });

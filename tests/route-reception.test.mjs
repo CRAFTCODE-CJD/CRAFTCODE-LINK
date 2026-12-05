@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {LinkQuality} from '../src/renderer/link-quality.mjs';
-import {videoSamples,activeOutboundVideo} from '../src/renderer/video-stats.mjs';
+import {videoSamples,activeOutboundVideo,activeVideoRows} from '../src/renderer/video-stats.mjs';
 import {roomReport} from '../src/renderer/diagnostics.mjs';
 import {outboundAudioSamples} from '../src/renderer/audio-stats.mjs';
 
@@ -62,6 +62,16 @@ test('one live outbound row per enabled sender; old codec row never supplies sta
   assert.equal(result[0].fractionLost,0);assert.equal(rows[1].fpsLimit,undefined);
   assert.deepEqual(activeOutboundVideo([rows[0],{...rows[1],mbps:0,pipeline:{seconds:null,encodedFps:null}}],new Map([['1',60]])),[],
     'ambiguous no-progress codec handoff cannot supply old receiver loss');
+});
+test('receiver display and forwarding use actual progressing encoding rather than inactive codec history',()=>{
+  const rows=[
+    {mid:'1',direction:'in',codec:'VP8',height:360,mbps:0,fps:0,pipeline:{seconds:2,decodedFps:0}},
+    {mid:'1',direction:'in',codec:'H264',height:1440,mbps:4,fps:57,pipeline:{seconds:2,decodedFps:57}},
+    {mid:'4',direction:'in',codec:'VP8',height:720,mbps:2,fps:28,pipeline:{seconds:2,decodedFps:28}},
+  ];
+  assert.deepEqual(activeVideoRows(rows,'in').map(r=>[r.mid,r.height]),[['1',1440],['4',720]]);
+  assert.deepEqual(activeVideoRows([rows[0],{...rows[1],mbps:null,pipeline:{seconds:null,decodedFps:null}}],'in'),[]);
+  assert.deepEqual(activeVideoRows([rows[0]],'in'),[rows[0]],'a single static/stalled stream remains visible in diagnostics');
 });
 test('reception uses up to 60 seconds of packet deltas and completed freezes, independent of lifetime totals',()=>{
   const {s,tick,history}=meter();

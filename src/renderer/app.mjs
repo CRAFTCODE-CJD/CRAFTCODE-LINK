@@ -915,6 +915,7 @@ function renderStudio() {
       if(typeof row.powerEfficient==='boolean')codec.title=tr('Энергоэффективный кодировщик WebRTC')+' · '+tr(row.powerEfficient?'да':'не отмечен');
       group.append(codec);
     }
+    if(row.pipeline)group.append(node('small','',row.pipeline));
     return group;
   });
   target.replaceChildren(...rows);
@@ -1012,13 +1013,15 @@ function renderAvailability(){
   $('vpnHelp').hidden=!networkHelp || !(stalled || failed);
   if(networkHelp){
     const linkFallback=[...state.media?.endpoints.values() || []].some(ep=>ep.linkRelay &&
-      (ep.linkRelayActive || ep.pc.connectionState!=='connected' || ['failed','disconnected'].includes(ep.pc.iceConnectionState)));
+      (ep.linkRelayActive&&!ep.directPreferred || ep.pc.connectionState!=='connected' || ['failed','disconnected'].includes(ep.pc.iceConnectionState)));
     $('retryMedia').textContent=tr(linkFallback?'Резервное подключение':'Повторить подключение');
     const types=[...state.stats.values()].flatMap(s=>s.servers || []),configured=types.length?types:(session.iceServers || []).map(s=>s.urls.split(':')[0]);
     const turn=configured.some(t=>t==='turn'||t==='turns');
     const external=samples.some(s=>s.localTypes?.includes('srflx'));
     const detail=configured.includes('stun')?(external?tr('Внешний адрес получен. '):tr('STUN настроен. Внешний адрес пока не виден в статистике. ')):'';
+    const standby=samples.some(s=>s.linkRelayState==='standby');
     $('routeSummary').textContent=linkFallback?tr('LINK проверяет резервный медиаканал через установленное соединение профилей. Выбранный маршрут показан в отчёте ниже.'):
+      standby?tr('Прямой маршрут восстановлен. Резервный канал остаётся доступен.'):
       detail+(turn?tr('TURN настроен. Выбранный маршрут показан в отчёте ниже.'):tr('TURN не получен. Если прямое соединение недоступно, голосу и экрану нужен доступный ретранслятор или общая виртуальная сеть.'));
     $('showLinkExecutable').hidden=state.environment?.platform!=='win32';
     $('useStun').hidden=$('stunHint').hidden=!!settings.proxyOnly || !!settings.publicStun || configured.includes('stun');

@@ -76,6 +76,17 @@ test('a forwarded adaptive ceiling follows input size for a viewer on Original',
     inbound.frameHeight=360;inbound.framesDecoded+=60;inbound.timestamp+=2000;
     await media.collectStats();await viewer.encodingQueue;
     assert.equal(encoded.encodings[0].scaleResolutionDownBy,1);
+    // Codec transition leaves the previous RTP record in the report. Wait
+    // for the new row's actual progress before changing the forwarded scale.
+    const newRow={...inbound,id:'replacement',ssrc:2,frameHeight:1440,framesDecoded:1,bytesReceived:2000,timestamp:5000};
+    const oldReport=await source.pc.getStats();oldReport.set(newRow.id,newRow);
+    inbound.timestamp=5000;
+    await media.collectStats();await viewer.encodingQueue;
+    assert.equal(media.inputHeights.get(1),360);
+    newRow.framesDecoded+=114;newRow.bytesReceived+=800000;newRow.timestamp=7000;inbound.timestamp=7000;
+    await media.collectStats();await viewer.encodingQueue;
+    assert.equal(media.inputHeights.get(1),1440);
+    assert(Math.abs(encoded.encodings[0].scaleResolutionDownBy-1440/540)<.01);
   }finally{media.close();}
 });
 
@@ -220,6 +231,34 @@ test('outgoing audio diagnostics never assert the legacy video pressure flag whe
     await tick(false);
     assert.deepEqual(sent.at(-1),{kind:'playout-pressure',rough:true,general:true,voice:false,system:false},
       'actual received video loss and stalled cadence are still signaled to new and old peers');
+  }finally{room.close();}
+});
+
+test('a pending local screen codec advice retries on stable stats without changing the quality state',async()=>{
+  const room=new RoomMedia({session:{role:'host',selfId:'host'},sendSignal(){}});
+  room.peers=[{id:'host',slot:0},{id:'viewer',slot:1}];
+  const makeSender=()=>({track:{kind:'video',readyState:'live'},getParameters:()=>({encodings:[{}]})});
+  const own=makeSender(),forwarded=makeSender();
+  const transceivers=Array.from({length:6},(_,index)=>({mid:String(index),sender:index===1?own:index===4?forwarded:{track:null}}));
+  const pc={connectionState:'connected',iceConnectionState:'connected',signalingState:'stable',remoteDescription:{},
+    getStats:async()=>new Map(),getTransceivers:()=>transceivers,getConfiguration:()=>({}),close(){}};
+  const ep={id:'viewer',remoteSlot:1,pc,videoHistory:new Map(),quality:new LinkQuality()};
+  room.endpoints.set(ep.id,ep);room.tracks.set('0:screen',own.track);
+  let updates=0,calls=[];
+  room.screenCodec.close();room.screenCodec={needsAdvice(sender){calls.push(sender);return true;},needsFallback(){return false;},close(){}};
+  room.applyEncoding=async()=>{updates++;};
+  try{
+    await room.collectStats();assert.equal(updates,1);assert.deepEqual(calls,[own]);
+    assert.equal(ep.quality.limits('motion').bitrate,Infinity);
+    room.videoSources.set('host','camera');calls=[];
+    await room.collectStats();assert.equal(updates,1);assert.deepEqual(calls,[]);
+    room.videoSources.set('host','screen');room.tracks.delete('0:screen');
+    await room.collectStats();assert.equal(updates,1);assert.deepEqual(calls,[]);
+    ep.quality.sample({active:2,activeMids:['1','4'],available:900000,rttMs:4,video:[{mid:'1',sourceFps:60,fps:3,reason:'bandwidth',fractionLost:.25}]});
+    assert.equal(ep.quality.limits('motion').bitrate,430000);
+    own.getParameters=()=>{throw Error('Renegotiating');};
+    await room.collectStats();
+    assert.equal(ep.quality.limits('motion').bitrate,430000,'temporary parameter read failure does not reset rate protection');
   }finally{room.close();}
 });
 

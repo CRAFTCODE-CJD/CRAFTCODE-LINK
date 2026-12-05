@@ -12,14 +12,47 @@ const udx=require('udx-native');
 udx.prototype.networkInterfaces=()=>interfaces;
 udx.prototype.watchNetworkInterfaces=()=>Object.assign(new EventEmitter(),{interfaces,destroy(){}});
 
+async function bounded(promise,ms,label){
+  let timer;
+  try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' timed out')),ms);})]);}
+  finally{clearTimeout(timer);}
+}
+const runningChild=child=>child.exitCode===null&&child.signalCode===null;
+function waitChild(child,ms){
+  if(!runningChild(child))return Promise.resolve(true);
+  return new Promise(resolve=>{
+    let timer;
+    const finish=value=>{clearTimeout(timer);child.removeListener('exit',exited);resolve(value);};
+    const exited=()=>finish(true);
+    child.once('exit',exited);timer=setTimeout(()=>finish(!runningChild(child)),ms);
+    if(!runningChild(child))finish(true);
+  });
+}
+async function closeQAClient(app,launcher){
+  const child=app.process(),pid=child.pid;let error;
+  try{await bounded(app.close(),8000,'Fixture client close');}catch(e){error=e;}
+  if(runningChild(child)&&!(await waitChild(child,500))){
+    // Terminate only the original ChildProcess returned for this invocation's
+    // own generated launcher. Never enumerate/kill by executable name or
+    // touch an installed application's process or a guessed/reused PID.
+    if(!Number.isSafeInteger(pid)||pid<=0||child.pid!==pid||!child.spawnargs?.includes(launcher)||
+      !child.spawnargs.some(arg=>/^--craftlink-profile=(alice|boris|vera)$/.test(arg)))throw Error('Fixture client ownership could not be verified for forced cleanup');
+    console.error('Fixture client did not close normally; terminating only its owned test child.');
+    if(runningChild(child))child.kill();
+    if(!await waitChild(child,4000))throw Error('Owned fixture client did not exit');
+    error??=Error('Fixture client required forced cleanup');
+  }
+  return error;
+}
+
 async function run(){
-  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'link-chat-ui-'));
-  const net=await require('hyperdht/testnet')(6);
+  const tmpParent=await fs.realpath(os.tmpdir()),temp=await fs.mkdtemp(path.join(tmpParent,'link-chat-ui-'));
+  const launcher=path.join(temp,'launch.cjs');
   const apps=new Set(),errors=[];
-  let turn;
+  let turn,net;
   try{
+    net=await require('hyperdht/testnet')(6);
     if(process.env.LINK_QA_TURN==='1')turn=await require('./turn-tcp-fixture.cjs')();
-    const launcher=path.join(temp,'launch.cjs');
     await fs.writeFile(launcher,`
       const {app,clipboard,Notification,dialog,Tray,shell}=require('electron');
       const ownRequire=require('node:module').createRequire(${JSON.stringify(path.join(root,'package.json'))});
@@ -103,6 +136,44 @@ async function run(){
       if(process.env.LINK_QA_MESSENGER_FLOW==='1')dialog.showMessageBox=async()=>{
         globalThis.testUnexpectedNativePrompt=true;return {response:0};
       };
+      if(process.env.LINK_QA_HELP==='1'||process.env.LINK_QA_STORAGE==='1'){
+        // The confirmation is exercised via the actual storage IPC; automate
+        // only its native modal, never open a live confirmation on the desktop.
+        globalThis.qaCleanupChoice=0;globalThis.qaCleanupPrompts=[];
+        dialog.showMessageBox=async(_win,options)=>{
+          globalThis.qaCleanupPrompts.push({message:options.message,detail:options.detail,buttons:options.buttons,defaultId:options.defaultId,cancelId:options.cancelId});
+          if(!['Удалить незавершённые загрузки на этом устройстве?','Delete unfinished downloads on this device?'].includes(options.message))return {response:0};
+          return {response:globalThis.qaCleanupChoice};
+        };
+        const fixtureFs=require('node:fs/promises'),fixturePath=require('node:path'),{randomUUID}=require('node:crypto');
+        globalThis.qaSeedPendingCleanup=async unresolved=>{
+          const base=await fixtureFs.realpath(process.env.LINK_CHAT_TEST_DATA),profile=await fixtureFs.realpath(app.getPath('userData')),
+            downloads=await fixtureFs.realpath(app.getPath('downloads'));
+          for(const directory of [profile,downloads]){
+            const relative=fixturePath.relative(base,directory);
+            if(!relative||relative.startsWith('..')||fixturePath.isAbsolute(relative))throw Error('Storage QA requires a private fixture root');
+          }
+          const {PartialJournal}=ownRequire('./src/files/partial-journal.cjs');
+          const {fileIdentity}=ownRequire('./src/files/saved-download.cjs');
+          globalThis.qaCleanupChoice=0;globalThis.qaCleanupPrompts=[];
+          const journal=new PartialJournal(profile),id=randomUUID(),room='QA-cleanup-'+id,dir=fixturePath.join(downloads,'CRAFTCODE LINK',room);
+          await fixtureFs.mkdir(dir,{recursive:true});
+          const part=fixturePath.join(dir,'.link-'+id+'.part'),complete=fixturePath.join(dir,'completed.bin'),unrelated=fixturePath.join(dir,'.link-'+randomUUID()+'.part');
+          await fixtureFs.writeFile(part,'owned unfinished');await fixtureFs.writeFile(complete,'completed fixture');await fixtureFs.writeFile(unrelated,'unrelated fixture');
+          await journal.track(id,downloads,room,fileIdentity(await fixtureFs.stat(part,{bigint:true})),true);
+          globalThis.qaCleanupFiles={part,complete,unrelated,receipt:fixturePath.join(journal.dir,id+'.json')};
+          if(unresolved){
+            const unknown=fixturePath.join(journal.dir,'unresolved.json');await fixtureFs.writeFile(unknown,'unrecognized fixture');globalThis.qaCleanupFiles.unknown=unknown;
+          }
+        };
+        globalThis.qaPendingCleanupFiles=async()=>{
+          const result={};for(const [kind,file] of Object.entries(globalThis.qaCleanupFiles)){
+            try{result[kind]=await fixtureFs.readFile(file,'utf8');}
+            catch(error){if(error.code!=='ENOENT')throw error;result[kind]=null;}
+          }
+          return result;
+        };
+      }
       globalThis.seedChatHistory=count=>{
         const {ProfileStore,publicCard}=ownRequire('./src/direct/identity.cjs');
         const {randomUUID}=require('node:crypto');
@@ -164,7 +235,28 @@ async function run(){
       await client.page.click('#directCreateForm button');
       await client.page.waitForFunction(()=>document.querySelector('#profileLabel').textContent!== 'Войти' && !document.querySelector('#directDialog').open);
     }
-    const a=await open('alice'); let b=await open('boris');
+    const a=await open('alice');
+    if(process.env.LINK_QA_STORAGE==='1'){
+      await create(a,'Анна');
+      await a.page.click('#navFriends'); await a.page.click('#welcomeSkip');
+      const check=require('./storage-controls-desktop.cjs');
+      await check(a,false);
+      // Exercise the block with a real independent Game LAN session, but do
+      // not enable the Windows adapter; switch only UI language and proceed.
+      await a.page.click('#navGame');await a.page.fill('#gameTitle','Вечерний матч');await a.page.click('#gameCreate button');
+      await a.page.waitForFunction(()=>document.querySelector('#gameLobby').hidden===true);
+      const state=()=>a.page.evaluate(()=>window.craftlink.direct({op:'state'}));
+      const game=(await state()).game;
+      assert(game.room,'fixture must have a real independent Game LAN room');
+      assert(!['ready','starting'].includes(game.network.phase),'fixture must never enable the Windows adapter');
+      await a.page.click('#settingsBtn');await a.page.click('#settingsDialog [data-pane=profile]');
+      await a.page.selectOption('#displayLanguage','en');await a.page.waitForFunction(()=>document.documentElement.lang==='en');
+      await a.page.waitForFunction(async()=>!!(await window.craftlink.direct({op:'state'})).game.room);
+      await check(a,true);
+      const after=(await state()).game;assert(!after.room);assert(!['ready','starting'].includes(after.network.phase));
+      assert.deepEqual(errors,[]);console.log('PASS one isolated desktop client, no Windows adapter started.');return;
+    }
+    let b=await open('boris');
     await create(a,'Анна'); await create(b,'Борис');
     await b.page.click('#bookCopy');
     const card=await b.app.evaluate(()=>globalThis.testClipboard);
@@ -400,10 +492,23 @@ async function run(){
     console.log('PASS English interface, 265 saved messages / three pages, local disk bytes before and after clearing:',populated,remaining.bytes);
     assert.deepEqual(errors,[]);
     console.log('PASS two isolated Electron clients: card and friendship, contact and quick access open chat, unread without stealing focus, text and emoji, durable delivery, narrow navigation, offline queue and restart, local clear/cancel/clear-all.');
+  }catch(error){
+    // Report the actual failed test immediately, even if a renderer cannot
+    // acknowledge its subsequent shutdown on a memory-constrained runner.
+    console.error('DESKTOP FIXTURE FAILED:',error.message);throw error;
   }finally{
-    await Promise.allSettled([...apps].map(app=>app.close()));
-    await turn?.close();
-    await net.destroy();await fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:180});
+    const closed=await Promise.allSettled([...apps].map(app=>closeQAClient(app,launcher)));
+    const networking=await Promise.allSettled([bounded(Promise.resolve().then(()=>turn?.close()),8000,'Fixture TURN close'),
+      bounded(Promise.resolve().then(()=>net?.destroy()),8000,'Fixture DHT close')]);
+    const failures=[...closed,...networking].filter(result=>result.status==='rejected');
+    if(failures.length)throw Error('Fixture teardown incomplete: '+failures.map(result=>result.reason?.message||'unknown cleanup error').join('; '));
+    // Remove only this invocation's verified temporary profile root. Do not
+    // follow a replacement directory link or infer anything from nearby names.
+    const actual=await fs.realpath(temp),stat=await fs.lstat(temp);
+    assert(!stat.isSymbolicLink()&&stat.isDirectory()&&path.dirname(actual)===tmpParent&&actual===temp&&path.basename(actual).startsWith('link-chat-ui-'));
+    await fs.rm(actual,{recursive:true,force:true,maxRetries:5,retryDelay:180});
+    const abnormal=closed.filter(result=>result.status==='fulfilled'&&result.value);
+    if(abnormal.length)throw Error('Fixture teardown required recovery: '+abnormal.map(result=>result.value.message).join('; '));
   }
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

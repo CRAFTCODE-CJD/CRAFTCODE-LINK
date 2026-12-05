@@ -1,7 +1,7 @@
-import {tr} from './locale.mjs';
-import {videoImplementation} from './video-stats.mjs';
+import {tr,language} from './locale.mjs';
+import {videoImplementation,activeVideoRows} from './video-stats.mjs';
 const numeric = value => Number.isFinite(value) && value >= 0;
-const number = new Intl.NumberFormat('ru', {maximumFractionDigits: 1});
+const number = new Intl.NumberFormat(language, {maximumFractionDigits: 1});
 export function videoFormat(width, height, fps) {
   const fields = [];
   if (width > 0 && height > 0) fields.push(width + ' × ' + height);
@@ -14,11 +14,21 @@ export function localCaptureFormat(settings, slot, stats, started, now = Date.no
   for (const sample of stats.values()) {
     const time = Date.parse(sample.sampledAt);
     if (!(time >= started && time >= now - 8000 && time > latest) || sample.state !== 'connected') continue;
-    const video = sample.video?.find(v => v.direction === 'out' && String(v.mid) === mid && numeric(v.sourceFps));
-    if (video) { latest = time; source = video; }
+    const video = activeVideoRows(sample.video||[],'out').find(v => String(v.mid) === mid);
+    const fps=video?.pipeline?.captureFps??video?.sourceFps;
+    if (video&&numeric(fps)) { latest = time; source = {...video,sourceFps:fps}; }
   }
   if (source) return videoFormat(source.sourceWidth || settings.width, source.sourceHeight || settings.height, source.sourceFps);
   return [videoFormat(settings.width, settings.height), numeric(settings.frameRate) ? '≤ ' + number.format(settings.frameRate) + ' FPS' : ''].filter(Boolean).join(' · ');
+}
+// Surface independent rates in the ordinary broadcast panel. Slow source
+// updates can be intentional (static desktops); don't infer a hardware or
+// network failure solely from one low capture rate.
+export function senderPipelineLabel(pipeline){
+  if(!(pipeline?.seconds>0&&pipeline.seconds<=10))return '';
+  const stages=[['захват',pipeline.captureFps],['кодирование кадров',pipeline.encodedFps],['отправка кадров',pipeline.sentFps]];
+  if(stages.filter(([,fps])=>numeric(fps)).length<2)return '';
+  return stages.map(([label,fps])=>tr(label)+' '+(numeric(fps)?number.format(fps)+' FPS':'—')).join(' → ');
 }
 export function outgoingScreens(peers, session, stats, started, now = Date.now()) {
   const own = peers.find(p => p.id === session?.selfId);
@@ -28,14 +38,15 @@ export function outgoingScreens(peers, session, stats, started, now = Date.now()
   return endpoints.map(p => {
     const sample = stats.get(p.id), time = Date.parse(sample?.sampledAt);
     const recent = time >= started && now-time <= 8000;
-    const video = recent && sample.state === 'connected' && sample.video?.find(v => v.direction === 'out' && String(v.mid) === mid);
+    const video = recent && sample.state === 'connected' && activeVideoRows(sample.video||[],'out').find(v => String(v.mid) === mid);
     let value = tr('Ожидаем отправку…');
     if (video && numeric(video.mbps)){
       value = video.mbps > 0 ? [videoFormat(video.width,video.height,video.fps), number.format(video.mbps)+tr(' Мбит/с')].filter(Boolean).join(' · ') : tr('Новых видеоданных пока нет');
     } else if (recent && ['failed','disconnected','closed'].includes(sample.state)) value = tr('Связь прервана');
     const encoder=video?.mbps>0?videoImplementation(video.encoder):null;
     const power=video?.mbps>0&&typeof video.pipeline?.powerEfficient==='boolean'?video.pipeline.powerEfficient:null;
-    return {name:p.name, value,encoder:encoder==='other'?tr('другой'):encoder,...(power===null?{}:{powerEfficient:power})};
+    const pipeline=video?senderPipelineLabel(video.pipeline):'';
+    return {name:p.name, value,encoder:encoder==='other'?tr('другой'):encoder,...(power===null?{}:{powerEfficient:power}),...(pipeline?{pipeline}:{})};
   });
 }
 

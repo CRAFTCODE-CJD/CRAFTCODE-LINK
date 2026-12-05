@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {spawnSync}=require('node:child_process');
+const checkStorageCleanup=require('./storage-controls-desktop.cjs');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 module.exports=async({a,b})=>{
@@ -58,17 +59,6 @@ module.exports=async({a,b})=>{
     assert(measured[1].peak<measured[0].peak&&measured[3].peak<measured[2].peak);
     console.log('PASS actual WebAudio digital ceilings, independent local settings, persistence and keyboard reset',JSON.stringify(measured));
   }
-  async function checkStorageCleanup(client,english){
-    const page=client.page;
-    await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=storage]');
-    const button=page.locator('#storageClearPartials'),summary=page.locator('#storagePendingDownloads');
-    await button.scrollIntoViewIfNeeded();
-    await page.waitForFunction(()=>document.querySelector('#storagePendingDownloads').textContent!=='—');
-    assert.equal(await button.innerText(),english?'Delete unfinished downloads':'Удалить незавершённые загрузки');
-    assert.equal(await summary.innerText(),english?'No known unfinished downloads.':'Нет известных незавершённых загрузок.');
-    assert(await button.isDisabled(),'clean profile must not offer destructive cleanup');
-    await page.click('#closeSettingsDialog');
-  }
   for(const client of [a,b]){
     await client.page.click('#navFriends');
     assert(await client.page.locator('#firstSteps').isVisible());
@@ -101,7 +91,8 @@ module.exports=async({a,b})=>{
     assert(articleText.includes(expected.includes('ПК')?'важных компонентов установки':'critical installation components'));
     assert(articleText.includes(expected.includes('ПК')?'таблицы сетевых маршрутов':'IP route table changes'));
     assert(articleText.includes(expected.includes('ПК')?'не меняет настройки VPN и маршрутов':'does not change VPN or routing settings'));
-    assert(articleText.includes(expected.includes('ПК')?'не переключает действующий медиамаршрут':'does not yet switch the active media path'));
+    assert(articleText.includes(expected.includes('ПК')?'не переключает действующий медиамаршрут сам по себе':'does not switch the active media path on its own'));
+    assert(articleText.includes(expected.includes('ПК')?'в обычном режиме отключён':'disabled in ordinary mode'));
     await client.page.click('#helpConnectivity');
     const diagnostics=client.page.locator('#connectionFriendHelp');
     await diagnostics.locator('summary').click();
@@ -329,7 +320,11 @@ module.exports=async({a,b})=>{
   await a.page.click('#helpTutorial');assert(await a.page.locator('#helpVideo').evaluate(video=>video.paused));
   await a.page.keyboard.press('Escape');await a.page.waitForFunction(()=>document.activeElement.id==='helpTutorial');
   await a.page.click('#closeNetworkDialog');
-  await b.page.evaluate(()=>localStorage.setItem('craftcode.language','en'));await b.page.reload();
+  // Use the ordinary language selector so native confirmations and the
+  // renderer share the same locale (a localStorage-only change does not).
+  await b.page.click('#settingsBtn');await b.page.click('#settingsDialog [data-pane=profile]');
+  await b.page.selectOption('#displayLanguage','en');
+  await b.page.waitForFunction(()=>document.documentElement.lang==='en');
   await b.page.click('#networkHelpBtn');assert.equal(await b.page.locator('#helpTutorial').innerText(),'First steps');
   assert(!/[А-Яа-я]/u.test(await b.page.locator('#helpArticles').innerText()));
   await b.page.click('#helpTutorial');await screenshot(b,'guide-en');await b.page.click('#guideSkip');

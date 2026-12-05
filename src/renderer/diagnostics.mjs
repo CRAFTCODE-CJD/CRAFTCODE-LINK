@@ -20,7 +20,7 @@ export function routeProblem(samples, { publicStun, proxyOnly }) {
   const hostOnly = stalled.some(({ localTypes, remoteTypes }) => localTypes.length && remoteTypes.length &&
     [...localTypes, ...remoteTypes].every(type => type === 'host'));
   const offerStun = !proxyOnly && !publicStun && stalled.some(sample => !sample.servers.length);
-  const noRelay = stalled.some(sample => !['preparing','ready','active'].includes(sample.linkRelayState) && !sample.servers.some(type=>type==='turn'||type==='turns') &&
+  const noRelay = stalled.some(sample => !['preparing','ready','active','standby'].includes(sample.linkRelayState) && !sample.servers.some(type=>type==='turn'||type==='turns') &&
     !sample.localTypes.includes('relay') && !sample.remoteTypes.includes('relay'));
   return { stalled: stalled.length > 0, hostOnly, offerStun, noRelay };
 }
@@ -101,7 +101,7 @@ export function roomReport({ media, selectedPeerId, playback, graphics, environm
     if(sample.localTypes)lines.push(tr('Сервисы ICE: ')+([...new Set(sample.servers)].join(', ') || tr('не выданы'))+tr(' · локальные типы: ')+(sample.localTypes.join(', ')||tr('нет'))+tr(' · удалённые: ')+(sample.remoteTypes.join(', ')||tr('нет')),
       tr('Согласование ')+sample.sdpState+tr(' · удалённое описание ')+(sample.remoteSdp?tr('получено'):tr('ожидается'))+tr(' · канал данных ')+sample.chatState+tr(' · попыток восстановления ')+sample.attempts);
     if(sample.tcpFallback)lines.push(tr('Резервный режим: TURN по TCP/TLS'));
-    const linkRelay={preparing:tr('подготовка'),ready:tr('маршрут подготовлен'),active:tr('используется'),unavailable:tr('недоступен')};
+    const linkRelay={preparing:tr('подготовка'),ready:tr('маршрут подготовлен'),active:tr('используется'),standby:tr('в резерве'),unavailable:tr('недоступен')};
     if(linkRelay[sample.linkRelayState])lines.push(tr('Резервный канал LINK')+' · '+linkRelay[sample.linkRelayState]+' · '+tr('попыток')+' '+(sample.linkRelayAttempts||0));
     if(sample.iceFailures || sample.iceTimeouts)lines.push(tr('Сбои ICE')+' '+(sample.iceFailures||0)+' · '+tr('истечения времени ожидания')+' '+(sample.iceTimeouts||0));
     if(routeProblem([sample],{publicStun:true,proxyOnly:false}).noRelay)
