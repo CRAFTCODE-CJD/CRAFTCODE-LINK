@@ -383,6 +383,8 @@ test('resume verifies the durable prefix as a distinct cancellable local stage, 
     }
     assert(progress.length>=2&&progress.every((v,i)=>i===0?v>0:v>progress[i-1]&&v-progress[i-1]<=512*1024));assert.equal(progress.at(-1),receipt.offset);
     if(mode==='disconnect'){
+      // Recovery must not depend on the periodic discovery tick.
+      b.chats.tick=()=>{};
       // Disconnect in the last local check, after opening the exact part but
       // before returning its file id to the attachment task.
       b.linksTo(a.me.id)[0].socket.destroy();await wait(()=>!b.linksTo(a.me.id).length);release();

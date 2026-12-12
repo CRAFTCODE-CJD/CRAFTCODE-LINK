@@ -41,8 +41,26 @@ class PersonalAttachments {
     this.transfers.add(t);return t;
   }
   trackClosing(job){this.closing.add(job);const done=()=>this.closing.delete(job);job.then(done,done);return job;}
+  cancelRetry(token){
+    clearTimeout(this.resumeAfter.get(token)?.timer);
+    this.resumeAfter.delete(token);
+  }
+  scheduleRetry(t){
+    // Expire the cooldown independently of the five-second discovery tick.
+    const token=t.resume.token;
+    this.cancelRetry(token);
+    const retry={person:t.person,timer:setTimeout(async()=>{
+      if(this.resumeAfter.get(token)!==retry)return;
+      this.resumeAfter.delete(token);
+      await Promise.allSettled([...this.closing]);
+      if(this.chats.owner===t.owner&&this.chats.usable())
+        await this.resumeWaiting().catch(()=>this.chats.storageIssue());
+    },5000)};
+    retry.timer.unref();
+    this.resumeAfter.set(token,retry);
+  }
   discardClaim(claim){
-    const journal=this.io?.journal?.();this.resumeAfter.delete(claim.token);
+    const journal=this.io?.journal?.();this.cancelRetry(claim.token);
     return journal?.discardClaim?.(claim,this.io.downloadRoots?.()??[this.io.downloads()]);
   }
   end(t,notify=false,retain=false){
@@ -73,13 +91,14 @@ class PersonalAttachments {
     const closing=[...this.closing];
     if(claims.length)this.trackClosing(Promise.allSettled(closing).then(()=>Promise.allSettled(claims.map(claim=>this.discardClaim(claim)))));
     for(const [key,item] of this.recent)if(person===undefined||item.person===person)this.recent.delete(key);
-    if(person===undefined)this.resumeAfter.clear();
+    for(const [token,retry] of this.resumeAfter)if(person===undefined||retry.person===person)this.cancelRetry(token);
     return Promise.allSettled([...this.closing]);
   }
   interrupt(t){
+    if(!this.transfers.has(t))return t.closing;
     const f=this.chats.friend(t.person),service=this.chats.service;
     const keep=!!(t.resume&&this.chats.owner===t.owner&&f&&this.chats.epoch(f)===t.epoch&&!service.strict&&!service.paused&&!service.hidden);
-    if(keep)this.resumeAfter.set(t.resume.token,Date.now()+5000);
+    if(keep)this.scheduleRetry(t);
     else t.terminal='failed';
     return this.end(t,true,keep);
   }
@@ -156,7 +175,7 @@ class PersonalAttachments {
     try{
       for(const claim of this.chats.storage.resumeClaims(service.profile).values()){
         if(this.chats.owner!==owner||service.strict||service.paused||service.hidden)break;
-        if(claim.paused||this.find('download',claim.person,claim.id)||Date.now()<(this.resumeAfter.get(claim.token)||0))continue;
+        if(claim.paused||this.find('download',claim.person,claim.id)||this.resumeAfter.has(claim.token))continue;
         if([...this.transfers].filter(t=>t.mode==='download').length>=4)break;
         if(!this.peers(claim.person).some(l=>l.card.device===claim.origin&&l.fileResume===true))continue;
         try{await this.download(claim.person,this.row(claim.person,claim.id));}
@@ -524,7 +543,7 @@ class PersonalAttachments {
         this.packet(t,'stop');
         await this.end(t,true,true);
       }else{
-        this.resumeAfter.delete(claim.token);
+        this.cancelRetry(claim.token);
         this.chats.changed(person);
         await this.resumeWaiting();
       }
