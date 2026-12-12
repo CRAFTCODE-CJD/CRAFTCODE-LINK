@@ -2,7 +2,7 @@ const active=new Set(['receiving','sending','paused','reconnecting','preparing']
 const complete=new Set(['sent','saved','published']);
 const failed=new Set(['failed','cancelled','disk-full','update-required']);
 const pending=new Set(['queued','offered','offline']);
-const scopes=new Set(['dm','lan','group','room']);
+const scopes=new Set(['dm','lan','group','room','library']);
 export const transferCategory=status=>active.has(status)?'active':complete.has(status)?'complete':failed.has(status)?'failed':pending.has(status)?'pending':null;
 export function transferKey(row){return JSON.stringify([row.scope,row.contact||row.room||row.group||'',row.channel||'',row.id]);}
 export function mergeTransfers(direct,room){
@@ -25,6 +25,7 @@ export function formatRemaining(seconds){
 export function actionRequest(row,action,profile){
   if(!profile?.id||!profile.device||!Array.isArray(row.actions)||!row.actions.includes(action))return null;
   const scope=row.scope,base={op:'transfer-action',profileId:profile.id,profileDevice:profile.device,scope,id:row.id,action};
+  if(scope==='library')return base;
   if(scope==='dm')return {...base,contact:row.contact};
   if(scope==='lan')return {...base,room:row.room};
   if(scope==='group')return {...base,group:row.group,channel:row.channel};

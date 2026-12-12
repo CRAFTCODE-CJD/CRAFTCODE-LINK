@@ -82,3 +82,14 @@ test('linked component directory cannot masquerade as an installed helper',async
   await fs.symlink(original,bin,process.platform==='win32'?'junction':'dir');
   assert.deepEqual(await f.verify(),{status:'mismatch',issues:['media-helper','audio-helper','lan-helper','lan-driver','route-helper']});
 });
+
+test('mixed library builds report missing renderer, changed importer and missing ZIP dependency',async t=>{
+  const f=await fixture(t);
+  for(const file of ['src/renderer/library.css','src/renderer/library-panel.mjs','src/library/import.cjs','node_modules/yauzl/index.js','node_modules/pend/index.js']){
+    const name=path.join(f.root,'resources','app',file),before=await fs.readFile(name);
+    await fs.unlink(name);
+    assert.deepEqual(await f.verify(),{status:'mismatch',issues:['application-source']});
+    await fs.writeFile(name,before);
+  }
+  assert.deepEqual(await f.verify(),{status:'ok',issues:[]});
+});

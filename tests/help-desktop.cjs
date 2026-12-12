@@ -1,6 +1,5 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
-const {spawnSync}=require('node:child_process');
 const checkStorageCleanup=require('./storage-controls-desktop.cjs');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -133,7 +132,7 @@ module.exports=async({a,b,single=false})=>{
       for(const width of [900,1100,1440]){await page.setViewportSize({width,height:800});assert(await page.locator('#networkDialog').evaluate(dialog=>dialog.scrollWidth<=dialog.clientWidth+1));}
       await page.emulateMedia({reducedMotion:'reduce'});await page.click('#helpExamplesTitle');
       assert(await page.locator('#helpVideo').evaluate(video=>video.paused&&!video.autoplay));
-      for(const name of ['chat','call','lan','group']){
+      for(const name of ['chat','call','lan','group','library']){
         await page.click('[data-clip='+name+']');
         const playback=await page.locator('#helpVideo').evaluate(async video=>{
           await video.play();await new Promise(resolve=>setTimeout(resolve,900));
@@ -300,21 +299,7 @@ module.exports=async({a,b,single=false})=>{
       cues.push({frame,ru,en});
     });}finally{running=false;await loop;}
     if(captureError)throw captureError;
-    const asset=path.resolve('src/renderer/assets/tutorials');await fs.mkdir(asset,{recursive:true});
-    const ffmpeg=process.env.LINK_FFMPEG||'ffmpeg';
-    const converted=spawnSync(ffmpeg,['-hide_banner','-loglevel','error','-y','-framerate','4','-i',path.join(dir,'%05d.png'),'-frames:v',String(index),'-vf','scale=1280:-2:flags=lanczos','-c:v','libx264','-preset','medium','-crf','23','-pix_fmt','yuv420p','-movflags','+faststart',path.join(asset,name+'.mp4')],{encoding:'utf8',windowsHide:true});
-    assert.equal(converted.status,0,converted.stderr);
-    assert(posterFrame>0&&posterFrame<index,'the example needs a poster from its demonstrated action');
-    const poster=spawnSync(ffmpeg,['-hide_banner','-loglevel','error','-y','-ss',String(posterFrame/4),'-i',path.join(asset,name+'.mp4'),'-frames:v','1','-q:v','3',path.join(asset,name+'.jpg')],{encoding:'utf8',windowsHide:true});
-    assert.equal(poster.status,0,poster.stderr);
-    // Capture audio-free UI examples and their paired translations from the
-    // same timing markers, so caption ends always match the recorded frames.
-    if(cues.length){
-      assert(cues.at(-1).frame<index,'the last caption must have visible frames');
-      const stamp=frame=>{const ms=frame*250;return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;};
-      for(const lang of ['ru','en'])await fs.writeFile(path.join(asset,name+'.'+lang+'.vtt'),'WEBVTT\n\n'+cues.map((cue,i)=>`${stamp(cue.frame)} --> ${stamp(cues[i+1]?.frame??index)}\n${cue[lang]}\n`).join('\n'));
-    }
-    console.log('Recorded',name,index/4,'seconds');
+    await require('./tutorial-encode.cjs')({name,dir,index,posterFrame,cues});
   }
   await a.page.click('#navFriends');
   await record('chat',a,async(markPoster,show,cue)=>{
@@ -405,7 +390,7 @@ module.exports=async({a,b,single=false})=>{
     assert(Math.abs(times.end-times.duration)<=0.25,'captions must cover the example: '+name+' '+language);
   }
   await a.page.click('#networkHelpBtn');await a.page.click('#helpExamplesTitle');
-  for(const name of ['chat','call','lan','group']){
+  for(const name of ['chat','call','lan','group','library']){
     await a.page.click('[data-clip='+name+']');
     const playback=await a.page.locator('#helpVideo').evaluate(async video=>{
       await video.play();await new Promise(resolve=>setTimeout(resolve,900));
@@ -485,7 +470,7 @@ module.exports=async({a,b,single=false})=>{
   }
   await b.page.emulateMedia({reducedMotion:'reduce'});await b.page.click('#helpExamplesTitle');
   assert(await b.page.locator('#helpVideo').evaluate(video=>video.paused && !video.autoplay));
-  for(const name of ['chat','call','lan','group']){
+  for(const name of ['chat','call','lan','group','library']){
     await b.page.click('[data-clip='+name+']');
     const playback=await b.page.locator('#helpVideo').evaluate(async video=>{
       await video.play();await new Promise(resolve=>setTimeout(resolve,900));

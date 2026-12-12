@@ -133,7 +133,13 @@ function change(g,person,action,a,friend){
     }
     case 'channel-access':case 'channel-rename':case 'channel-delete':case 'clear':{
       const c=g.channels.find(c=>c.id===a.channel);if(!c)throw denied();
-      if(action==='channel-access')Object.assign(c,acl(g,a));
+      if(action==='channel-access'){
+        Object.assign(c,acl(g,a));
+        if(a.largePublish!==undefined){
+          if(c.type!=='text'||!['staff','all'].includes(a.largePublish))throw invalid();
+          if(a.largePublish==='staff')c.largePublish='staff';else delete c.largePublish;
+        }
+      }
       if(action==='channel-rename')c.name=label(a.name,48);
       if(action==='channel-delete'){g.channels=g.channels.filter(row=>row!==c);delete g.messages[c.id];}
       if(action==='clear'){if(c.type!=='text')throw invalid();delete g.messages[c.id];}
@@ -158,6 +164,7 @@ function validateView(v){
   for(const c of v.channels){
     if(!uuid(c.id)||channels.has(c.id)||!['voice','text'].includes(c.type))throw invalid();
     channels.add(c.id);label(c.name,48);acl(v,c);
+    if(c.largePublish!==undefined&&(c.type!=='text'||c.largePublish!=='staff'))throw invalid();
     if(c.messageCount!==undefined&&(!Number.isInteger(c.messageCount)||c.messageCount<0||c.messageCount>500||
       (c.messageCount===0?c.lastMessage!==null:!uuid(c.lastMessage))))throw invalid();
     if(c.fileCount!==undefined&&(!Number.isInteger(c.fileCount)||!Number.isInteger(c.messageCount)||c.fileCount<0||c.fileCount>c.messageCount||

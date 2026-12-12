@@ -14,6 +14,36 @@ import (
 
 var kernel = syscall.NewLazyDLL("kernel32.dll")
 
+// Hash and delete through the same handle. Deny concurrent writes and renames.
+func removeKnownModule(root *os.Root, name string, info os.FileInfo) error {
+	filename := filepath.Join(root.Name(), name)
+	p, err := syscall.UTF16PtrFromString(filename)
+	if err != nil {
+		return err
+	}
+	const deleteAccess = 0x10000
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ|deleteAccess, syscall.FILE_SHARE_READ, nil,
+		syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil // Unknown, locked or inaccessible files are left untouched.
+	}
+	file := os.NewFile(uintptr(h), filename)
+	defer file.Close()
+	var data syscall.ByHandleFileInformation
+	if syscall.GetFileInformationByHandle(h, &data) != nil || data.NumberOfLinks != 1 ||
+		data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !matchesLegacyModule(file, info) {
+		return nil
+	}
+	const fileDispositionInfo = 4
+	remove := uint32(1)
+	ok, _, err := kernel.NewProc("SetFileInformationByHandle").Call(uintptr(h), fileDispositionInfo,
+		uintptr(unsafe.Pointer(&remove)), unsafe.Sizeof(remove))
+	if ok == 0 {
+		return err
+	}
+	return nil
+}
+
 // nsExec reads the helper's redirected diagnostic as ANSI or UTF-16LE.
 // Emit a single Unicode record so non-Latin folder names survive either locale.
 func writeDiagnostic(err error) {

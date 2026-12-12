@@ -19,7 +19,7 @@ async function fixture(t){
 
 test('release preflight accepts clean files but refuses runtime data and profile material',async t=>{
   const {payload}=await fixture(t);await verifyPayloadPrivacy(payload);
-  for(const relative of ['CRAFTCODE LINK Data/private-copy.txt','cRaFtCoDe LiNk DaTa/anything','nested/storage-location-v1.json',
+  for(const relative of ['CRAFTCODE LINK Games/demo/blocks/sample','link-game-library-v1-demo.bin.tmp','.qa-local/sample','CRAFTCODE LINK Data/private-copy.txt','cRaFtCoDe LiNk DaTa/anything','nested/storage-location-v1.json',
     'nested/link-personal-chats-v1.sqlite-wal','nested/link-direct-v1.bin.tmp','nested/craftlink-account-v1.bin','nested/profile.cclprofile','.craftcode-link-copy-v1/header.json']){
     const target=path.join(payload,relative);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,'synthetic private data');
     await assert.rejects(verifyPayloadPrivacy(payload),/Refusing to package runtime user data/);

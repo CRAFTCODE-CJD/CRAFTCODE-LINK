@@ -14,6 +14,38 @@ const files=Object.freeze({
   'resources/app/src/entry.cjs':['application-source',miB],
   'resources/app/src/main.cjs':['application-source',miB],
   'resources/app/src/install-integrity.cjs':['application-source',miB],
+  'resources/app/src/preload.cjs':['application-source',miB],
+  'resources/app/src/direct/ipc.cjs':['application-source',miB],
+  'resources/app/src/direct/identity.cjs':['application-source',miB],
+  'resources/app/src/direct/links.cjs':['application-source',miB],
+  'resources/app/src/direct/personal-attachments.cjs':['application-source',miB],
+  'resources/app/src/groups/files.cjs':['application-source',miB],
+  'resources/app/src/groups/recovery.cjs':['application-source',miB],
+  'resources/app/src/library/commands.cjs':['application-source',miB],
+  'resources/app/src/library/import.cjs':['application-source',miB],
+  'resources/app/src/library/install.cjs':['application-source',miB],
+  'resources/app/src/library/ipc.cjs':['application-source',miB],
+  'resources/app/src/library/lifecycle.cjs':['application-source',miB],
+  'resources/app/src/library/manifest.cjs':['application-source',miB],
+  'resources/app/src/library/network.cjs':['application-source',miB],
+  'resources/app/src/library/storage-ops.cjs':['application-source',miB],
+  'resources/app/src/library/recovery.cjs':['application-source',miB],
+  'resources/app/src/library/service.cjs':['application-source',miB],
+  'resources/app/src/renderer/library-pad.mjs':['application-source',miB],
+  'resources/app/src/renderer/library-panel.mjs':['application-source',miB],
+  'resources/app/src/renderer/library-publish.mjs':['application-source',miB],
+  'resources/app/src/renderer/library-ui.mjs':['application-source',miB],
+  'resources/app/src/renderer/library.css':['application-source',miB],
+  'resources/app/src/renderer/workspace.mjs':['application-source',miB],
+  'resources/app/src/renderer/chat-view.css':['application-source',miB],
+  'resources/app/src/renderer/chat-player.mjs':['application-source',miB],
+  'resources/app/src/renderer/photo-viewer.mjs':['application-source',miB],
+  'resources/app/node_modules/yauzl/package.json':['application-source',miB],
+  'resources/app/node_modules/yauzl/index.js':['application-source',miB],
+  'resources/app/node_modules/yauzl/fd-slicer.js':['application-source',miB],
+  'resources/app/node_modules/yauzl/crc32.js':['application-source',miB],
+  'resources/app/node_modules/pend/package.json':['application-source',miB],
+  'resources/app/node_modules/pend/index.js':['application-source',miB],
   'resources/app/src/direct/service.cjs':['application-source',miB],
   'resources/app/src/direct/networks.cjs':['application-source',miB],
   'resources/app/src/core/reconnect.cjs':['application-source',miB],
@@ -93,6 +125,8 @@ async function digestFile(root,relative,max,expected){
 
 async function buildIntegrityManifest(root){
   root=await fs.realpath(root);
+  // The maintenance helper embeds one additional record for BUILD-INFO.json.
+  if(Object.keys(files).length+1>64)throw invalid();
   const inventory={};
   for(const [name,[,max]] of Object.entries(files))inventory[name]=await digestFile(root,name,max);
   return {schema:1,files:inventory};

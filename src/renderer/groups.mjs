@@ -2,11 +2,27 @@ import {createChatView,bindChatEmoji} from './chat-view.mjs';
 import {tr} from './locale.mjs';
 import {groupActions,make} from './group-actions.mjs';
 import {groupFeed} from './group-feed.mjs';
-import {ChatPlayer,attachmentKind} from './chat-player.mjs';
+import {ChatPlayer} from './chat-player.mjs';
 import {bindAttachmentDraft} from './attachment-draft.mjs';
 import {paintGroupMark} from './group-mark.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {fileSize,transferMeter} from './transfer-progress.mjs';
+
+const normalizeFile=value=>value.normalize('NFKC').toLowerCase().replaceAll('ё','е');
+function fileMatches(file,author,words,filter){
+  const label=normalizeFile([file.name,author,file.caption].join(' '));
+  if(words.some(word=>!label.includes(word)))return false;
+  switch(filter){
+    case 'archive':return /\.(zip|7z|rar|tar(?:\.gz)?|iso|gz|bz2|xz|zst)$/i.test(file.name);
+    case 'build':return /\.(exe|msi|msix|apk|aab|appimage|dmg|zip|7z|rar|iso|pak)$/i.test(file.name);
+    case 'media':return /\.(png|jpe?g|gif|webp|avif|bmp|heic|tiff?|wav|mp3|web[am]|ogg|opus|m4[av]|mp4|mov|avi|mkv|flac|aac)$/i.test(file.name);
+    case 'large':return file.size>32*1024**2;
+    case 'saved':return !!file.canReveal;
+    case 'pending':return file.status==='offered';
+    case 'active':return ['preparing','paused','reconnecting','downloading','uploading'].includes(file.status);
+    default:return true;
+  }
+}
 
 export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,showGroup,openChat,selectionChanged}) {
   let owner=null,id=null,group=null,channel=null,visible=false,token=0,reading=false,queued=0,viewSeen,fileSeen,routeSeen,files=[],messages=[],before=null,more=false;
@@ -14,6 +30,15 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
   let historyError=null,fileError=null;
   let joining=null;
   const player=new ChatPlayer();
+  const shelf=$('groupShelf'),search=$('groupFileSearch'),filter=$('groupFileFilter');
+  function resetFilter(){search.value='';filter.value='all';$('groupFiles').scrollTop=0;}
+  function closeFiles(){shelf.open=false;shelf.querySelector('summary').focus({preventScroll:true});}
+  search.oninput=filter.onchange=()=>{drawFiles();$('groupFiles').scrollTop=0;};
+  $('groupFilesClose').onclick=closeFiles;
+  shelf.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&shelf.open){e.preventDefault();e.stopPropagation();closeFiles();}
+  });
+  document.addEventListener('pointerdown',e=>{if(shelf.open&&!shelf.contains(e.target))shelf.open=false;});
   const selections=new Map(),drafts=new Map(),keys=new Map(),busy=new Set();
   const empty={items:[],invites:[],transfers:[]};
   const source=()=>direct.active() && direct.raw().groups || empty;
@@ -39,6 +64,7 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
     async publish(target,file,caption){await api.offerSelectedFile(target,file,caption);if(target.key===draftKey())await direct.sync();}});
   function switchChannel(next=null){
     player.clear();
+    resetFilter();
     const old=channel && draftKey();
     channel=next;
     validateAttachment();
@@ -78,19 +104,18 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
     decorate:(card,m)=>{
       if(!m.file)return;
       const file=files.find(f=>f.id===m.file.id);
-      if(file?.canDownload && attachmentKind(file) && (group.role==='owner'||file.canReveal)){
-        const scope={group:id,channel:channel.id,file:file.id},key=draftKey();
-        const box=make('div','','group-attachment-preview'),trigger=make('button',tr(attachmentKind(file)==='photo'?'Показать фото':'Просмотреть'),'button button-secondary');
-        trigger.type='button';trigger.setAttribute('aria-expanded','false');trigger.dataset.action='preview';
-        const read=()=>call('group-file-preview',scope);
-        trigger.onclick=()=>{if(visible&&key===draftKey())player.toggle(box,trigger,file.id,file,read,onError).catch(onError);};
-        card.dataset.attachmentKind=attachmentKind(file);
-        player.styleTrigger(trigger,file,read);
-        box.append(trigger);card.append(box);
-      }
+      const scope={group:id,channel:channel.id,file:m.file.id},key=draftKey();
+      player.groupPreview(card,file,group.role==='owner',()=>{
+        if(!visible||key!==draftKey())throw Error(tr('Группа недоступна.'));
+        return call('group-file-preview',scope);
+      },onError);
       if(file&&['downloading','uploading'].includes(file.status))card.append(make('div','','group-chat-transfer'));
       const b=make('button',m.file.name||tr('Файл канала'),'button button-secondary');b.type='button';b.dataset.action='channel-file';
-      b.onclick=()=>{$('groupShelf').open=true;const row=[...$('groupFiles').children].find(el=>el.dataset.file===m.file.id);(row?.querySelector('button')||$('groupShelf').querySelector('summary')).focus();};card.append(b);
+      b.onclick=()=>{
+        resetFilter();drawFiles();shelf.open=true;
+        const row=[...$('groupFiles').children].find(el=>el.dataset.file===m.file.id);
+        (row?.querySelector('button')||row||shelf.querySelector('summary')).focus();
+      };card.append(b);
     },
     onSend:async (text,nonce)=>{
       if(!channel||channel.type!=='text'||!isOnline())return false;
@@ -193,23 +218,28 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
     }
   }
   function drawFiles(){
-    const box=$('groupFiles'),focused=document.activeElement?.closest('[data-group-file-action]');
+    const box=$('groupFiles'),scroll=box.scrollTop,focused=document.activeElement?.closest('[data-group-file-action]');
     const previous=focused && [focused.parentElement.dataset.file,focused.dataset.groupFileAction];box.replaceChildren();
     const count=files.filter(file=>file.canAccept).length;
     $('groupFileRequests').hidden=!count;$('groupFileRequests').textContent=count||'';
     const shelfTitle=tr('Файлы канала')+(count?' · '+tr('Ожидает принятия')+' · '+count:'');
     const summary=$('groupShelf').querySelector('summary');summary.title=shelfTitle;summary.setAttribute('aria-label',shelfTitle);
     if(!files.length)box.append(make('p',tr('В канале пока нет файлов.'),'group-meta'));
-    const names={available:'Доступно',offered:'Ожидает принятия',uploading:'Отправка',downloading:'Скачивание',saved:'Сохранено',failed:'Не удалось передать файл'};
+    const names={preparing:'Проверка сохранённой части',offline:'Устройство отправителя не в сети',paused:'Пауза',reconnecting:'Ожидает возобновления загрузки',available:'Доступно',offered:'Ожидает принятия',uploading:'Отправка',downloading:'Скачивание',saved:'Сохранено',failed:'Не удалось передать файл'};
+    const words=normalizeFile(search.value).trim().split(/\s+/).filter(Boolean);
+    let matches=0;
     for(const f of files){
       const row=make('div','','group-file'),info=make('div','','group-file-info');row.dataset.file=f.id;
-      const status=tr(names[f.status]||'Доступно'),author=group?.members.find(m=>m.id===f.author)?.name;
-      const transferring=['uploading','downloading'].includes(f.status);
+      const status=tr(f.live&&f.status==='available'?'У отправителя':names[f.status]||'Доступно'),author=group?.members.find(m=>m.id===f.author)?.name;
+      if(!fileMatches(f,author,words,filter.value))continue;
+      matches++;row.tabIndex=-1;
+      const checking=f.status==='preparing',transferring=checking||['uploading','downloading','paused','reconnecting'].includes(f.status);
       info.append(make('strong',f.name),make('small',[author,transferring?'':fileSize(f.size),status].filter(Boolean).join(' · '),'group-meta'));row.append(info);
+      if(f.caption)info.append(make('span',f.caption,'group-file-caption'));
       if(transferring){
-        const transfer=make('div');transferMeter(transfer,f.done,f.size,f.bytesPerSecond,f.name);info.append(transfer);
+        const transfer=make('div');transferMeter(transfer,checking?f.verified:f.done,checking?f.verifyTotal:f.size,f.bytesPerSecond,f.name);info.append(transfer);
       }
-      for(const [can,op,text] of [['canAccept','accept','Принять файл'],['canDecline','decline','Отклонить'],['canDownload','download','Скачать'],['canCancel','cancel','Отменить'],['canReveal','reveal','Показать в папке'],['canWithdraw','withdraw','Отозвать файл']]){
+      for(const [can,op,text] of [['canAccept','accept','Принять файл'],['canDecline','decline','Отклонить'],['canDownload','download','Скачать'],['canPause','pause','Пауза'],['canResume','resume','Продолжить'],['canCancel','cancel','Отменить'],['canReveal','reveal','Показать в папке'],['canWithdraw','withdraw','Отозвать файл']]){
         if(!(f[can] || can==='canDecline'&&f.canAccept))continue;
         const scope={group:id,channel:channel.id,file:f.id},person=owner;
         const button=little(row,text,async()=>{
@@ -219,6 +249,13 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
         });button.dataset.groupFileAction=op;
       }box.append(row);
     }
+    const countLabel=matches+' / '+files.length;
+    if($('groupFileCount').textContent!==countLabel)$('groupFileCount').textContent=countLabel;
+    if(files.length&&!matches){
+      box.append(make('p',tr('Совпадений нет. Измените поиск или фильтр.'),'group-meta'));
+      little(box,'Сбросить поиск и фильтр',()=>{resetFilter();drawFiles();search.focus();});
+    }
+    box.scrollTop=scroll;
     if(previous){const row=[...box.children].find(el=>el.dataset.file===previous[0]);
       (row?.querySelector('[data-group-file-action="'+previous[1]+'"]')||row?.querySelector('button')||$('groupShelf').querySelector('summary')).focus({preventScroll:true});}
   }
@@ -268,7 +305,11 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
     if(text)$('groupInput').placeholder=tr('Сообщение в канал')+' #'+channel.name;
     $('groupEarlier').hidden=!more;$('groupLatest').hidden=!before;
     if(text){
-      feed.messages(chat,messages,group,data);
+      const shared=before?[]:files.filter(f=>f.live).map(f=>({
+        id:'live-'+f.id,person:f.author,at:f.time,text:f.caption,
+        file:{id:f.id,name:f.name+' · '+fileSize(f.size)+' · '+tr(f.sourceOnline===false?'Устройство отправителя не в сети':'У отправителя')}
+      }));
+      feed.messages(chat,shared.length?[...messages,...shared].sort((a,b)=>a.at-b.at):messages,group,data);
       player.reconcile();
       once('files',[id,channel.id,files,group.members.map(m=>m.name)],drawFiles);
     }
@@ -344,14 +385,9 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
   $('groupEarlier').onclick=()=>{if(more&&messages.length){before=messages[0].id;token++;reload();}};
   $('groupLatest').onclick=()=>{before=null;token++;reload();};
   $('groupRetry').onclick=()=>reload();
-  const shelf=$('groupShelf');
-  shelf.addEventListener('keydown',e=>{
-    if(e.key==='Escape'&&shelf.open){e.preventDefault();e.stopPropagation();shelf.open=false;shelf.querySelector('summary').focus();}
-  });
-  document.addEventListener('pointerdown',e=>{if(shelf.open&&!shelf.contains(e.target))shelf.open=false;});
   const emoji=$('groupEmoji');
   bindChatEmoji({menu:emoji,choices:emoji.querySelector('.link-chat-emoji-choices'),input:$('groupInput')});
-  $('groupAttach').onclick=()=>{if(channel){const target=draftKey();command('group-file-offer',{group:id,channel:channel.id}).then(()=>{if(visible&&target===draftKey())$('groupShelf').open=true;}).catch(onError);}};
+  $('groupAttach').onclick=()=>{if(channel){const target=draftKey();command('group-file-offer',{group:id,channel:channel.id}).then(()=>{if(visible&&target===draftKey()){resetFilter();drawFiles();shelf.open=true;}}).catch(onError);}};
   $('groupVoiceJoin').onclick=()=>{if(channel?.type==='voice'&&isOnline()&&!group.transferring)enterVoice(channel);};
   function opensCall(groupId=id){
     const voice=state.session?.groupVoice;

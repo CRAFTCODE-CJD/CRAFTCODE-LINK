@@ -584,7 +584,7 @@ async function disconnectRoom(notify = true, nativeAlreadyClosed = false) {
   state.media = null;
   validateRoomAttachment();
   state.screenStream?.getTracks().forEach(t => t.stop());
-  state.screenStream = null;
+  state.screenStream = null; api.libraryStream?.(false).catch(()=>{});
   state.sharing = false;
   state.shareTitle = '';
   state.micMuted = true;
@@ -1307,7 +1307,7 @@ async function startCapture(source) {
       return;
     }
     state.pendingScreenStream = null;
-    state.screenStream = stream;
+    state.screenStream = stream; api.libraryStream?.(true).catch(()=>{});
     state.protectedSound=sound;sound?.setGain(settings.streamGain);committed=true;state.withSound=system?.readyState==='live';state.audioLost=audioRequested && !state.withSound;
     internet?.hush();
     state.sharing = true;
@@ -1335,7 +1335,7 @@ async function startCapture(source) {
       if (epoch === state.roomEpoch && captureEpoch === state.captureEpoch) {
         // Replacement may have reached only some senders. Stop both generations.
         state.screenStream?.getTracks().forEach(t => t.stop());
-        releaseCaptureSound();state.screenStream = null; state.sharing = false; state.shareTitle = '';
+        releaseCaptureSound();state.screenStream = null; api.libraryStream?.(false).catch(()=>{}); state.sharing = false; state.shareTitle = '';
         await Promise.allSettled([state.media?.setLocalVisual(null,null,'screen')]);
         await sendPresence();
         renderStage();
@@ -1362,7 +1362,7 @@ async function stopCapture() {
   state.pendingScreenStream?.getTracks().forEach(track => track.stop());
   state.pendingScreenStream = null;
   const previous = state.screenStream;
-  state.screenStream = null;
+  state.screenStream = null; api.libraryStream?.(false).catch(()=>{});
   state.sharing = false;
   state.shareTitle = '';
   const media = state.media;

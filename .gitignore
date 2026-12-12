@@ -16,6 +16,9 @@ link-personal-chats*.sqlite*
 *.pfx
 *.p12
 local.properties
+CRAFTCODE LINK Games/
+link-game-library-v1-*
+.qa-*/
 CRAFTCODE LINK Data/
 .craftcode-link-move-*/
 .craftcode-link-copy-v1/

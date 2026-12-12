@@ -116,6 +116,7 @@ module.exports=async page=>{
     await own.locator('[data-action=preview]').press('Enter');
     if(output)await page.locator('#fixture').screenshot({path:path.join(output,'chat-layout-'+language+'-played.png')});
     await checkOtherChats(page,language);
+    await checkPhotos(page,language);
   }
   console.log('PASS compact chat RU/EN: text/time same-line, long/link/multiline, 280px, 24px font, keyboard menu, decoded 82-second waveform, duration/size and local played marker.');
 };
@@ -178,4 +179,96 @@ async function checkOtherChats(page,language){
   assert(await page.evaluate(()=>window.channelOpened),'group file menu activates the existing channel action');
   assert(await page.locator('#gameHistory article').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'long LAN message fits');
   await page.evaluate(()=>window.layoutShelf.close());
+}
+
+
+async function checkPhotos(page,language){
+  await page.setViewportSize({width:380,height:620});
+  await page.evaluate(async()=>{
+    const {createChatView}=await import('./chat-view.mjs');
+    const {chatAttachments}=await import('./chat-attachments.mjs');
+    const {ChatPlayer}=await import('./chat-player.mjs');
+    const {RoomFiles}=await import('./room-files.mjs');
+    const fixture=document.querySelector('#fixture');
+    fixture.innerHTML='<div id="dmLog"></div><div id="roomChat"><div id="chatMessages"></div></div><div id="groupLog"></div><div id="gameHistory"></div><form hidden><input><button></button></form>';
+    const canvas=document.createElement('canvas');canvas.width=960;canvas.height=440;
+    canvas.getContext('2d').fillRect(5,5,320,120);
+    const bytes=await (await fetch(canvas.toDataURL())).arrayBuffer();
+    window.photoExpected=canvas.toDataURL().split(',')[1];
+    window.photoRequests=[];
+    const get=async id=>{
+      window.photoRequests.push(id);
+      if(id==='unavailable')throw Error('not locally available');
+      if(id==='invalid')return {bytes:new Uint8Array([0,5]),type:'image/png'};
+      if(id==='second')return {bytes:Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='),c=>c.charCodeAt(0)),type:'image/gif'};
+      return {bytes,type:'image/png'};
+    };
+    const inputs={input:fixture.querySelector('input'),form:fixture.querySelector('form'),send:fixture.querySelector('button'),onSend:async()=>true};
+    const items=['first','unavailable','second','invalid'].map(id=>({
+      id,author:'Guest',time:new Date(2026,1,1,12,23).getTime(),text:'Example caption',
+      attachment:{id,size:bytes.byteLength,name:id+(id==='second'?'.gif':'.png'),state:id==='unavailable'?'offered':'saved'}
+    }));
+    window.galleryCleanup={};
+    const onError=error=>{throw error;};
+    for(const id of ['dmLog','gameHistory']){
+      const a=chatAttachments({scope:()=>({name:'Guest',current:()=>true,doFile:(_op,m)=>get(m.messageId)}),refresh:async()=>{},onError});
+      const chat=createChatView({...inputs,log:document.getElementById(id),decorate:a.decorate,updateRow:a.updateRow,rowVersion:m=>m.attachment.state});
+      chat.replace(items.map(m=>({...m,author:id==='dmLog'?undefined:m.author})));
+      window.galleryCleanup[id]=()=>{chat.replace([]);a.reconcile();};
+    }
+    const player=new ChatPlayer();
+    const group=createChatView({...inputs,log:document.getElementById('groupLog'),decorate(card,m){
+      player.groupPreview(card,{...m.file,canDownload:true,canReveal:m.id!=='unavailable'},false,()=>get(m.id),onError);
+    }});
+    for(const {attachment,...m} of items)group.append({...m,file:attachment});
+    window.galleryCleanup.groupLog=()=>{group.reset();player.reconcile();};
+    const shelf=new RoomFiles({selfId:'host',role:'host'},({id})=>get(id));
+    shelf.names.set('guest','Guest');
+    for(const m of items){
+      shelf.entries.set(m.id,{...m.attachment,author:'guest',caption:m.text,seenAt:m.time});
+      if(m.id!=='unavailable')shelf.downloads.set(m.id,{token:m.id,final:true,v:shelf.entries.get(m.id)});
+    }
+    shelf.render(document.getElementById('chatMessages'),true);
+    window.galleryCleanup.chatMessages=()=>shelf.close();
+  });
+  const image=page.locator('.photo-stage img');
+  for(const id of ['dmLog','gameHistory','groupLog','chatMessages']){
+    const thumbnails=page.locator('#'+id+' button.preview-photo');
+    assert.equal(await thumbnails.count(),3);
+    await thumbnails.first().click();
+    await image.waitFor({timeout:4000});
+    assert.equal(await page.locator('.photo-info strong').textContent(),'Guest');
+    assert.match(await page.locator('.photo-info small').textContent(),/12:23/);
+    assert.equal(await page.locator('.photo-caption').textContent(),'Example caption');
+    assert.equal(await page.locator('.photo-nav span').textContent(),'1 / 3');
+    assert(await page.locator('.photo-lightbox').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert(await page.locator('.photo-tools').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert.equal(await page.locator('.photo-save').getAttribute('title'),language==='ru'?'Сохранить как':'Save as');
+    if(id==='dmLog'){
+      const download=page.waitForEvent('download');
+      await page.keyboard.press('Control+s');
+      const original=await download;
+      assert.equal(original.suggestedFilename(),'first.png');
+      assert.equal((await fs.readFile(await original.path())).toString('base64'),await page.evaluate(()=>window.photoExpected));
+      await original.delete();
+      await image.hover();await page.mouse.wheel(0,-90);
+      await page.waitForFunction(()=>parseInt(document.querySelector('.photo-tools output').textContent)>40);
+      await page.keyboard.press('1');const before=await image.boundingBox();
+      await page.mouse.move(190,300);await page.mouse.down();await page.mouse.move(260,300);await page.mouse.up();
+      assert((await image.boundingBox()).x>before.x+50);
+      await page.keyboard.press('0');
+    }
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(()=>document.querySelector('.photo-stage img')?.naturalWidth===1);
+    await page.keyboard.press('ArrowRight');await page.locator('.photo-notice button').waitFor();
+    await page.keyboard.press('ArrowLeft');await image.waitFor();
+    await page.locator('.photo-message').click();
+    assert(await thumbnails.nth(1).evaluate(b=>b===document.activeElement));
+    await thumbnails.first().click();await image.waitFor();
+    await page.evaluate(id=>window.galleryCleanup[id](),id);
+    assert.equal(await page.locator('dialog.photo-lightbox').count(),0);
+  }
+  assert(!(await page.evaluate(()=>window.photoRequests.includes('unavailable'))));
+  console.log('PASS '+language+' photos: DM, LAN, group, room. Original PNG, GIF, failure, zoom, focus and cleanup.');
+  await page.setViewportSize({width:1280,height:720});
 }

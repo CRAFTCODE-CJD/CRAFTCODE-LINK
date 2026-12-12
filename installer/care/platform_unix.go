@@ -10,7 +10,22 @@ import (
 	"time"
 )
 
-func writeDiagnostic(err error)             { fmt.Fprintln(os.Stderr, err) }
+func writeDiagnostic(err error) { fmt.Fprintln(os.Stderr, err) }
+func removeKnownModule(root *os.Root, name string, info os.FileInfo) error {
+	file, err := root.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	if !matchesLegacyModule(file, info) {
+		return nil
+	}
+	current, err := root.Lstat(name)
+	if err != nil || !os.SameFile(info, current) || current.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return nil
+	}
+	return root.Remove(name)
+}
 func linklike(f os.FileInfo) bool           { return f.Mode()&os.ModeSymlink != 0 }
 func removeDir(p string) error              { return os.NewSyscallError("rmdir", syscall.Rmdir(p)) }
 func removeEmptiedDir(p string) error       { return removeDir(p) }

@@ -40,6 +40,9 @@ const api = {
   sources: type => invoke('sources', type),
   selectSource: (options) => invoke('select-source', options),
   liveCamera: options => invoke('live-camera',options),
+  libraryStream: value=>invoke('library-stream',value),
+  library: options=>invoke('library',options),
+  copyPhoto: bitmap => invoke('copy-photo', bitmap),
   copyText: (text) => invoke('copy-text', text),
   onEvent: (callback) => {
     if (typeof callback !== 'function') throw new TypeError('Event callback must be a function.');

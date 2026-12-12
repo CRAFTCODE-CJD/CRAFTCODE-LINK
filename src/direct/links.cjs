@@ -20,7 +20,7 @@ class ContactLink {
       try{
         for(let start=0;start<part.length&&!socket.destroyed;){
           const index=part.indexOf(10,start),end=index<0?part.length:index;
-          const size=used+end-start,limit=this.fileChunks?FILE_FRAME:BASE_FRAME;
+          const size=used+end-start,limit=this.fileChunks||this.largeGroupFiles||this.library?FILE_FRAME:BASE_FRAME;
           if(size>limit)throw Error();
           let line;
           if(used||index<0){
@@ -33,7 +33,14 @@ class ContactLink {
           if(size>BASE_FRAME&&!fileBytes.take(size))throw Error();
           const msg=JSON.parse(line);
           if(!msg||typeof msg!=='object')throw Error();
-          if(size>BASE_FRAME&&(msg.kind!=='friend-file'||msg.op!=='chunk'))throw Error();
+          if(size>BASE_FRAME){
+            const personal=this.fileChunks&&msg.kind==='friend-file'&&msg.op==='chunk';
+            const group=this.largeGroupFiles&&msg.kind==='group-file'&&msg.op==='result'&&
+              typeof msg.value==='string'&&msg.value.length<=4*BLOCK*4/3;
+            const library=this.library&&msg.kind==='library'&&msg.op==='result'&&
+              typeof msg.value==='string'&&msg.value.length<=4*BLOCK*4/3;
+            if(!personal&&!group&&!library)throw Error();
+          }
           if(Date.now()-window>=1000){window=Date.now();count=0;}
           if(++count>180)throw Error();
           if(!this.card){

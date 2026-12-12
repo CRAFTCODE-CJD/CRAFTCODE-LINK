@@ -17,7 +17,7 @@ const v4=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]
 const invalid=()=>Error(tr('Некорректная команда.'));
 const absent=()=>Error(tr('Вложение недоступно. Попросите друга поделиться им снова.'));
 const offline=()=>Error(tr('Подключите устройство друга с поддержкой вложений.'));
-const actions={offer:[],clip:['kind','bytes'],download:['messageId'],cancel:['messageId'],preview:['messageId'],
+const actions={offer:[],clip:['kind','bytes'],download:['messageId'],pause:['messageId'],resume:['messageId'],cancel:['messageId'],preview:['messageId'],
   reveal:['messageId'],withdraw:['messageId'],played:['messageId'],camera:['requestId'],'camera-end':['requestId']};
 
 class PersonalAttachments {
@@ -99,11 +99,11 @@ class PersonalAttachments {
     const needsUpgrade=row.direction==='out' && row.status==='pending' && row.attachment.size>LEGACY_FILE_LIMIT &&
       peers.length>0 && !peers.some(link=>link.largeFiles);
     const claim=row.direction==='in'&&!transfer&&!['saved','withdrawn'].includes(kind)?this.chats.storage.resumeFor(row):null;
-    const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(transfer.preparing?'preparing':row.direction==='in'?'receiving':'sending'):claim?'reconnecting':
+    const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(transfer.preparing?'preparing':row.direction==='in'?'receiving':'sending'):claim?(claim.paused?'paused':'reconnecting'):
       row.direction==='in' && !peers.some(l=>l.card.device===row.origin)?'offline':
       kind==='failed'||kind==='disk-full'?kind:'offered';
     return {...row.attachment,state,played:row.played===true,...(kind==='path'&&row.attachment.size>LEGACY_FILE_LIMIT?{originalRequired:true}:{}),
-      ...(transfer?{pos:transfer.pos,bytesPerSecond:transfer.preparing?0:Math.round((transfer.pos-(transfer.startPos||0))*1000/Math.max(1,performance.now()-transfer.started)),
+      ...(transfer?{canPause:!!transfer.resume&&!transfer.preparing,pos:transfer.pos,bytesPerSecond:transfer.preparing?0:Math.round((transfer.pos-(transfer.startPos||0))*1000/Math.max(1,performance.now()-transfer.started)),
         ...(transfer.preparing?{verified:transfer.verified,verifyTotal:transfer.verifyTotal}:{})}:
         claim?{pos:claim.offset,bytesPerSecond:0,resumeAvailable:peers.some(l=>l.card.device===row.origin&&l.fileResume===true)}:{})};
   }
@@ -132,10 +132,10 @@ class PersonalAttachments {
         const active=['receiving','sending','preparing'].includes(a.state),saved=a.state==='saved';
         const transfer=active&&this.find(own?'send':'download',ref.person,ref.id);
         const connected=this.peers(ref.person).some(l=>l.card.device===row.origin);
-        const status=active||saved||a.state==='reconnecting'||a.state==='update-required'||a.state==='disk-full'?a.state:ref.terminal||(!own||row.status!=='pending'?a.state:'queued');
-        const actions=saved?['reveal']:['receiving','preparing'].includes(a.state)?['cancel']:a.state==='reconnecting'?['cancel',...(a.resumeAvailable?['download']:[])]:!own&&connected?['download']:[];
+        const status=active||saved||a.state==='paused'||a.state==='reconnecting'||a.state==='update-required'||a.state==='disk-full'?a.state:ref.terminal||(!own||row.status!=='pending'?a.state:'queued');
+        const actions=saved?['reveal']:['receiving','preparing'].includes(a.state)?[...(a.canPause?['pause']:[]),'cancel']:a.state==='paused'?['resume','cancel']:a.state==='reconnecting'?['cancel',...(a.resumeAvailable?['download']:[])]:!own&&connected?['download']:[];
         rows.push({scope:'dm',contact:ref.person,id:ref.id,location:f.alias||f.name,name:a.name,size:a.size,
-          direction:own?'out':'in',status,done:saved||status==='sent'?a.size:active||status==='reconnecting'?a.pos:ref.pos||0,
+          direction:own?'out':'in',status,done:saved||status==='sent'?a.size:active||status==='paused'||status==='reconnecting'?a.pos:ref.pos||0,
           rate:active&&Number.isFinite(transfer?.progressAt)&&performance.now()-transfer.progressAt<4000?a.bytesPerSecond:0,actions,time:row.time,
           ...(a.state==='preparing'?{verified:a.verified,verifyTotal:a.verifyTotal}:{})});
       }catch{this.recent.delete(key);}
@@ -156,7 +156,7 @@ class PersonalAttachments {
     try{
       for(const claim of this.chats.storage.resumeClaims(service.profile).values()){
         if(this.chats.owner!==owner||service.strict||service.paused||service.hidden)break;
-        if(this.find('download',claim.person,claim.id)||Date.now()<(this.resumeAfter.get(claim.token)||0))continue;
+        if(claim.paused||this.find('download',claim.person,claim.id)||Date.now()<(this.resumeAfter.get(claim.token)||0))continue;
         if([...this.transfers].filter(t=>t.mode==='download').length>=4)break;
         if(!this.peers(claim.person).some(l=>l.card.device===claim.origin&&l.fileResume===true))continue;
         try{await this.download(claim.person,this.row(claim.person,claim.id));}
@@ -264,10 +264,16 @@ class PersonalAttachments {
   },90000);t.timer.unref();}
   // An explicit grant covers no more than eight chunks, or 1.5 MiB. Keep
   // another grant out of flight until the previous one is written to disk.
+  mediaPace(){
+    const s=this.chats.service;
+    if(s.library?.streaming)return 750;
+    return s.roomInfo?.()||s.voiceChannels?.local||s.voiceChannels?.rooms?.size?375:15;
+  }
   requestWindow(t){
     if(!this.fresh(t)||t.pending.size||t.blocks.size)return false;
-    const count=Math.min(FILE_WINDOW,Math.max(1,Math.ceil((t.size-t.pos)/FILE_CHUNK)));
+    const count=Math.min(this.mediaPace()>15?1:FILE_WINDOW,Math.max(1,Math.ceil((t.size-t.pos)/FILE_CHUNK)));
     for(let n=0;n<count;n++)t.pending.add(t.pos+n*FILE_CHUNK);
+    t.requestedAt=performance.now();t.granted=count;
     if(!this.packet(t,t.resumeFirst?'resume-window':'get-window',{pos:t.pos,count}))return false;
     t.resumeFirst=false;
     this.deadline(t);return true;
@@ -287,9 +293,9 @@ class PersonalAttachments {
       // Claim the pace slot and send in the same synchronous turn. Several
       // senders may wake after a drain/stall, but cannot all seize its credit.
       // At most one timer and one read block per active sender can wait.
-      this.sendAt.set(link,now+15);
+      this.sendAt.set(link,now+this.mediaPace());
       const sent=this.packet(t,'chunk',{pos,data});
-      this.sendAt.set(link,performance.now()+15);
+      this.sendAt.set(link,performance.now()+this.mediaPace());
       return sent;
     }
     return false;
@@ -315,7 +321,7 @@ class PersonalAttachments {
       row=this.row(person,row.id);claim=this.chats.storage.resumeFor(row);
       if(!claim)throw absent(); // A pending resume was canceled while waiting.
     }
-    if(row.direction!=='in'||['withdrawn','saved'].includes(this.chats.storage.attachmentKind(row.seq))||this.find('download',person,row.id))throw absent();
+    if(claim?.paused||row.direction!=='in'||['withdrawn','saved'].includes(this.chats.storage.attachmentKind(row.seq))||this.find('download',person,row.id))throw absent();
     const link=this.peers(person).find(l=>l.card.device===row.origin&&(!claim||l.fileResume===true));
     if(!link)throw offline();
     const t=this.task(person,'download',row.id,link);t.token=randomUUID();t.chunk=link.fileChunks===true;t.size=row.attachment.size;
@@ -426,6 +432,12 @@ class PersonalAttachments {
           const {seq,epochTag,...old}=t.resume,record={...old,...point,prefixSha:t.prefixHash.copy().digest('hex')};
           this.chats.storage.saveResume(this.row(t.person,t.id),record);t.resume={...record,seq};
         }
+        const pace=this.mediaPace();
+        if(pace>15&&t.requestedAt){
+          const wait=t.requestedAt+pace*t.granted-performance.now();
+          if(wait>0)await delay(wait,undefined,{signal:t.abort.signal});
+          if(!this.fresh(t))return;
+        }
         if(!this.requestWindow(t)){if(t.resume){await this.interrupt(t);return;}throw offline();}
       }
     }catch(error){await this.failDownload(t,error);}finally{t.busy=false;}
@@ -474,7 +486,7 @@ class PersonalAttachments {
       }else{
         this.deadline(t);
         const now=performance.now(),next=Math.max(now,this.pullAt.get(link)||0);
-        this.pullAt.set(link,next+(t.chunk?15:35));
+        this.pullAt.set(link,next+(t.chunk?this.mediaPace():Math.max(35,this.mediaPace()/8)));
         t.next=setTimeout(()=>{if(!this.packet(t,t.chunk?'get-chunk':'get',{pos:t.pos})){t.terminal='failed';this.end(t,true);}},Math.max(0,next-now));
       }
     }catch(error){await this.failDownload(t,error);}finally{t.busy=false;}
@@ -502,6 +514,21 @@ class PersonalAttachments {
       if(raw.profileId!==this.chats.owner.id||row.direction!=='in'||!['voice','circle'].includes(row.attachment.clip)||
         this.chats.storage.attachmentKind(row.seq)!=='saved')throw invalid();
       this.chats.storage.markAttachmentPlayed(row.seq);this.chats.changed(person);return true;
+    }
+    if(action==='pause'||action==='resume'){
+      const claim=this.chats.storage.resumeFor(row),t=this.find('download',person,messageId);
+      const paused=action==='pause';
+      if(!claim||paused===!!claim.paused||(paused?t?.resume?.token!==claim.token:!!t))throw invalid();
+      this.chats.storage.saveResume(row,{...claim,paused});
+      if(paused){
+        this.packet(t,'stop');
+        await this.end(t,true,true);
+      }else{
+        this.resumeAfter.delete(claim.token);
+        this.chats.changed(person);
+        await this.resumeWaiting();
+      }
+      return true;
     }
     if(action==='download')return this.download(person,row);
     if(action==='withdraw'){

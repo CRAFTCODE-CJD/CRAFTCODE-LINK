@@ -73,6 +73,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     if(strict && service.profile && (service.profile.dht||service.profile.lan))service.save({...service.profile,dht:false,lan:''});
     service.paused=paused;service.start();return service;
   };
+  require('../library/ipc.cjs').libraryIPC(handle,()=>policyReady&&!switching&&!paused?service?.library:null,window);
   handle('lan-camera',async raw=>{
     if(raw?.action==='cancel'){lanCamera.cancel(raw.requestId);return;}
     if(raw?.action!=='request')throw Error(tr('Некорректная команда.'));
@@ -362,7 +363,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     if(partialCleaning)return 'Дождитесь завершения очистки незавершённых загрузок.';
     if(staged || voiceSwitch || switching || service?.pending || service?.out || service?.voiceChannels.rooms.size ||
       service?.voiceChannels.local || service?.voiceChannels.preparing)return 'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.';
-    if(service?.chats.files.transfers.size || service?.groups.files?.tasks.size || service?.game.files.transferring)
+    if(service?.library?.jobs.size||service?.library?.running.size||service?.chats.files.transfers.size || service?.groups.files?.tasks.size || service?.game.files.transferring)
       return 'Дождитесь завершения передачи файлов, затем нажмите «Установить» снова.';
     if([...(service?.groups.records.values()||[])].some(r=>r.move))
       return 'Дождитесь завершения передачи группы, затем нажмите «Установить» снова.';
@@ -378,6 +379,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       try{
         // Drop paused resume checkpoints synchronously before journal I/O.
         // No incoming file can create a new partial without local consent.
+        await service?.groups.files?.clearDownloads();
         await service?.chats.files.clear();
         return await cleanupDownloads();
       }finally{

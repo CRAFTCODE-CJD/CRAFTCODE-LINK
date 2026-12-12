@@ -2,7 +2,7 @@ import {tr} from './locale.mjs';
 import {fileSize,transferText} from './transfer-progress.mjs';
 import {transferCategory,transferKey,mergeTransfers,remainingSeconds,formatRemaining,actionRequest} from './transfer-center-model.mjs';
 
-const scopeLabels={dm:'Личный чат',lan:'Игровая LAN',group:'Группа',room:'Комната'};
+const scopeLabels={library:'Игры',dm:'Личный чат',lan:'Игровая LAN',group:'Группа',room:'Комната'};
 const statusLabels={receiving:'Скачивание',sending:'Отправка',paused:'Пауза',reconnecting:'Ждём повторного подключения до минуты…',preparing:'Подготовка файла',
   queued:'Ожидает доставки сообщения',offline:'Источник не в сети',saved:'Сохранено',sent:'Байты переданы',published:'Опубликовано в группе',
   failed:'Передача не удалась',cancelled:'Передача отменена','disk-full':'Недостаточно места','update-required':'Нужно обновить LINK у друга'};
@@ -12,8 +12,8 @@ function svg(path){const ns='http://www.w3.org/2000/svg',icon=document.createEle
 function button(cls,label){const b=make('button',cls,tr(label));b.type='button';return b;}
 function statusLabel(row){
   if(row.status==='offered')return tr(row.scope==='group'?'Ожидает подтверждения':row.direction==='out'?'Ожидает скачивания':'Доступен для скачивания');
-  if(row.scope==='dm'&&row.status==='reconnecting')return tr('Ожидает возобновления загрузки');
-  if(row.scope==='dm'&&row.status==='preparing')return tr('Проверка сохранённой части');
+  if(['dm','group','library'].includes(row.scope)&&row.status==='reconnecting')return tr('Ожидает возобновления загрузки');
+  if(['dm','group'].includes(row.scope)&&row.status==='preparing')return tr('Проверка сохранённой части');
   return tr(statusLabels[row.status]);
 }
 
@@ -109,10 +109,10 @@ export function createTransferCenter({api,direct,state,strict,error,accountIdent
       name.textContent=item.name;name.title=item.name;name.dir='auto';
       where.textContent=[tr(scopeLabels[item.scope]),item.location,item.direction==='out'?tr('Исходящие'):tr('Входящие')].filter(Boolean).join(' · ');
       where.dir='auto';status.textContent=statusLabel(item);row.dataset.category=category;
-      const running=['receiving','sending'].includes(item.status),showProgress=category==='active',verifying=item.scope==='dm'&&item.status==='preparing';
+      const running=['receiving','sending'].includes(item.status),showProgress=category==='active',verifying=['dm','group'].includes(item.scope)&&item.status==='preparing';
       const total=verifying?item.verifyTotal:item.size,done=verifying?item.verified:item.done;
       meter.hidden=!showProgress;meter.max=Math.max(total,1);meter.value=Math.max(0,Math.min(total,done||0));meter.setAttribute('aria-label',(verifying?tr('Проверка сохранённой части')+' · ':'')+item.name);
-      let copy=showProgress?transferText(done,total,running?item.rate:0):fileSize(item.size);
+      let copy=showProgress?transferText(done,total,running?item.rate:0,false):fileSize(item.size);
       if(verifying)copy+=' · '+tr('Размер файла')+': '+fileSize(item.size);
       const eta=remainingSeconds(item);if(eta!==null)copy+=' · '+tr('Осталось')+' '+formatRemaining(eta);
       detail.textContent=copy;

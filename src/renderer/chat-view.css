@@ -71,10 +71,10 @@
 .clip-preview-icon {width:34px;height:34px;border-radius:50%}
 .clip-preview-trigger:is(.preview-circle,.preview-photo) .clip-preview-icon {background:#101418a6;color:white}
 .clip-preview-trigger.preview-photo .clip-preview-icon::before {width:16px;height:14px;border:2px solid currentColor;border-radius:2px;background:transparent;clip-path:none}
-.clip-preview-trigger[aria-expanded=true] {width:auto;min-height:24px;aspect-ratio:auto;padding:3px 8px;border-radius:12px}
-.clip-preview-trigger[aria-expanded=true] :is(canvas,.clip-preview-label,.voice-wave) {display:none}
-.clip-preview-trigger[aria-expanded=true] .clip-preview-icon {width:24px;height:24px;background:transparent;color:var(--muted);opacity:1}
-.clip-preview-trigger[aria-expanded=true] .clip-preview-icon::before {content:"×";width:auto;height:auto;border:0;background:transparent;clip-path:none;font-size:19px;line-height:1}
+.clip-preview-trigger:not(.preview-photo)[aria-expanded=true] {width:auto;min-height:24px;aspect-ratio:auto;padding:3px 8px;border-radius:12px}
+.clip-preview-trigger:not(.preview-photo)[aria-expanded=true] :is(canvas,.clip-preview-label,.voice-wave) {display:none}
+.clip-preview-trigger:not(.preview-photo)[aria-expanded=true] .clip-preview-icon {width:24px;height:24px;background:transparent;color:var(--muted);opacity:1}
+.clip-preview-trigger:not(.preview-photo)[aria-expanded=true] .clip-preview-icon::before {content:"×";width:auto;height:auto;border:0;background:transparent;clip-path:none;font-size:19px;line-height:1}
 .clip-preview-trigger[data-action=download] .clip-preview-icon::before {content:"↓";clip-path:none;background:transparent;width:auto;height:auto;font-size:20px;line-height:1}
 .link-chat-log > article.link-chat-message[data-attachment-kind=circle],#roomChat article.chat-attachment[data-attachment-kind=circle] {background:transparent;border-color:transparent;padding:3px 5px;width:fit-content}
 .link-chat-log article[data-attachment-kind=circle] :is(.link-chat-body,.file-name) {font-size:12px;color:var(--muted)}
@@ -229,14 +229,14 @@
 :is(#dmLog,#gameHistory) .local-media .chat-file-actions {gap:0}
 :is(#dmLog,#gameHistory) .local-media .chat-media-preview {margin:0;padding:0;border:0;background:transparent}
 :is(#dmLog,#gameHistory) .local-media .preview-photo:has(canvas) {background:transparent}
-:is(#dmLog,#gameHistory) .local-media .clip-preview-trigger[aria-expanded=true] {min-height:22px;max-width:24px}
+:is(#dmLog,#gameHistory) .local-media .clip-preview-trigger:not(.preview-photo)[aria-expanded=true] {min-height:22px;max-width:24px}
 :is(#dmLog,#gameHistory) .local-media {position:relative}
 :is(#dmLog,#gameHistory) .local-media .chat-file-actions:has([aria-expanded=true]) {position:absolute;bottom:1px;left:0;z-index:2}
 :is(#dmLog,#gameHistory,#chatMessages) .local-media[data-attachment-kind=voice] .chat-file-actions:has([aria-expanded=true]) {display:contents;position:static}
 .local-media[data-attachment-kind=voice] {position:relative}
-.local-media[data-attachment-kind=voice] .clip-preview-trigger[aria-expanded=true] {position:absolute;top:1px;inset-inline-end:3px;z-index:4;width:24px;min-height:22px;opacity:0;pointer-events:none;border-radius:6px}
-:is(#dmLog,#gameHistory,#roomChat) .local-media[data-attachment-kind=voice]:is(:hover,:focus-within) .clip-preview-trigger[aria-expanded=true] {opacity:1;pointer-events:auto;background:var(--panel)}
-:is(#dmLog,#gameHistory) .local-media .clip-preview-trigger[aria-expanded=true] {box-shadow:none;background:transparent}
+.local-media[data-attachment-kind=voice] .clip-preview-trigger:not(.preview-photo)[aria-expanded=true] {position:absolute;top:1px;inset-inline-end:3px;z-index:4;width:24px;min-height:22px;opacity:0;pointer-events:none;border-radius:6px}
+:is(#dmLog,#gameHistory,#roomChat) .local-media[data-attachment-kind=voice]:is(:hover,:focus-within) .clip-preview-trigger:not(.preview-photo)[aria-expanded=true] {opacity:1;pointer-events:auto;background:var(--panel)}
+:is(#dmLog,#gameHistory) .local-media .clip-preview-trigger:not(.preview-photo)[aria-expanded=true] {box-shadow:none;background:transparent}
 :is(#dmLog,#gameHistory,#chatMessages) .local-media .clip-preview-trigger.preview-voice:has(.voice-wave) {text-align:start;justify-items:start}
 :is(#dmLog,#gameHistory,#chatMessages) .local-media .clip-preview-trigger.preview-voice .voice-wave {justify-self:stretch}
 #roomChat .chat-attachment.local-media .file-name {display:none}
@@ -247,3 +247,52 @@
 #roomChat .local-media[data-attachment-kind=voice] .preview-voice {order:0;padding:0;border:0;background:transparent}
 #roomChat .local-media[data-attachment-kind=voice] .chat-media-preview {padding:0;margin:0}
 .link-chat-log button[data-action=channel-file] {min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:start}
+
+dialog.photo-lightbox[open] {
+  position:fixed;inset:0;margin:0;padding:0;width:100vw;height:100dvh;max-width:none;max-height:none;
+  border:0;border-radius:0;background:#080b10f7;color:#fff;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  grid-template-columns:minmax(0,1fr);overflow:hidden;font-variant-numeric:tabular-nums;color-scheme:dark
+}
+.photo-lightbox::backdrop {background:#0009}
+.photo-tools,.photo-actions,.photo-bottom,.photo-nav {display:flex;align-items:center;gap:6px;min-width:0}
+.photo-tools,.photo-bottom {padding:10px 18px;font-size:13px;gap:12px}
+.photo-info {flex:1;min-width:0}
+.photo-info :is(strong,small) {display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.photo-info strong {font-size:15px;color:#fff}
+.photo-info small {color:#b4c0ce;margin-top:3px;font-size:12px}
+.photo-actions output {min-width:50px;text-align:center}
+.photo-actions {flex-wrap:wrap}
+.photo-lightbox button {
+  display:grid;place-items:center;border:0;border-radius:50%;background:#ffffff0b;
+  color:#fff;width:36px;height:36px;padding:0;cursor:pointer
+}
+.photo-lightbox button[hidden],.photo-lightbox [hidden] {display:none}
+.photo-lightbox button svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.photo-lightbox button:hover {background:#ffffff28}
+.photo-lightbox button:focus-visible {outline:2px solid #fff;outline-offset:1px}
+.photo-lightbox button:disabled {opacity:.38;cursor:default}
+.photo-lightbox button.photo-close {background:#ffffff1a}
+.photo-lightbox button.photo-close:hover {background:#be3d47}
+.photo-stage {display:grid;grid-template:100% / 100%;place-items:center;overflow:hidden;touch-action:none;user-select:none;position:relative}
+.photo-stage img {width:auto;height:auto;max-width:none;max-height:none;cursor:grab}
+.photo-stage img:active {cursor:grabbing}
+.photo-notice {position:absolute;justify-self:center;align-self:center;display:flex;align-items:center;gap:8px;color:white;background:#171d29ee;border-radius:12px;padding:10px 16px}
+.photo-notice:empty {display:none}
+.photo-notice button {width:auto;border-radius:8px;padding:0 10px;background:#ffffff1a}
+.photo-bottom {justify-content:center}
+.photo-caption {flex:1;text-align:start;max-height:15vh;min-width:0;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+.photo-nav {flex:none;gap:12px}
+@media (max-width:680px){
+  .photo-tools {flex-direction:column;align-items:stretch;gap:6px;padding:8px}
+  .photo-actions {gap:3px;justify-content:center}
+  .photo-actions button {width:32px;height:32px}
+  .photo-actions output {min-width:40px}
+  .photo-bottom {padding:8px;gap:6px}
+  .photo-nav {gap:4px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .photo-lightbox[open] {animation:photo-appear .15s ease-out}
+  .photo-stage img {animation:photo-appear .18s ease-out}
+  .photo-lightbox button {transition:background .12s}
+  @keyframes photo-appear {from{opacity:0}to{opacity:1}}
+}

@@ -45,7 +45,7 @@ button.feed-member:hover {background:var(--surface-hover)}
 #groupLog .feed-followup .link-chat-body {margin-top:0}
 #groupLog .link-chat-day {align-self:stretch;display:flex;align-items:center;gap:9px;border-radius:0;background:none;padding:12px 14px 4px;margin:0;font-size:11px}
 #groupLog .link-chat-day::before,#groupLog .link-chat-day::after {content:"";height:1px;flex:1;background:var(--border-soft)}
-#groupShelf,#groupHistoryBar {margin-inline:14px}
+#groupHistoryBar {margin-inline:14px}
 #groupComposer {margin:4px 13px 12px;padding:5px 8px;min-height:43px;align-items:center}
 #groupComposer textarea {font-size:14px}
 @media (max-width:700px) {

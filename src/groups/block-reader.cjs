@@ -44,11 +44,11 @@ class GroupBlockReader {
       this.schedule();
     });
   }
-  async *blocks(size,includeEmpty,link,signal,read){
+  async *blocks(size,includeEmpty,link,signal,read,step=BLOCK,start=0){
     const end=includeEmpty?Math.max(1,size):size;
     const window=link?PER_LINK:1;
     const pending=[];
-    let pos=0;
+    let pos=start;
     while(pos<end||pending.length){
       signal.throwIfAborted();
       while(pos<end&&pending.length<window){
@@ -56,7 +56,7 @@ class GroupBlockReader {
         const result=link?this.request(link,signal,()=>read(offset)):read(offset);
         // A later reply may fail before the earlier block reaches disk.
         pending.push(result.then(bytes=>({pos:offset,bytes}),error=>({error})));
-        pos+=BLOCK;
+        pos+=step;
       }
       const block=await pending.shift();
       if('error' in block)throw block.error;

@@ -1,3 +1,4 @@
+import {photoViewer} from './photo-viewer.mjs';
 import {tr} from './locale.mjs';
 import {voiceEnvelope,waveDrawing} from './chat-waveform.mjs';
 import {fileSize} from './transfer-progress.mjs';
@@ -148,14 +149,27 @@ export function mediaPresentation(type,kind,url,name,onError,blob,envelope,unpla
 }
 
 export class ChatPlayer {
-  constructor(){this.posters=new Map();this.envelopes=new WeakMap();this.played=new Set();}
+  constructor(){this.photos=new WeakMap();this.posters=new Map();this.envelopes=new WeakMap();this.played=new Set();}
   markPlayed(id,row){this.played.add(id);row?.querySelectorAll('.clip-unplayed').forEach(dot=>dot.remove());}
   close(){
     const old=this.current;this.current=null;
     if(!old)return;
+    if(old.viewer){old.viewer.dispose();return;}
     old.media?.dispose();old.box.remove();if(old.url)URL.revokeObjectURL(old.url);
     old.trigger.setAttribute('aria-expanded','false');
     if(old.label)old.trigger.title=old.trigger.ariaLabel=old.label;
+  }
+  groupPreview(card,file,owner,read,onError){
+    const kind=file&&attachmentKind(file);
+    if(!kind||!file.canDownload||file.live||(!owner&&!file.canReveal))return;
+    const box=element('div','group-attachment-preview');
+    const trigger=button('button button-secondary',kind==='photo'?'Показать фото':'Просмотреть');
+    trigger.textContent=trigger.ariaLabel;
+    trigger.setAttribute('aria-expanded','false');trigger.dataset.action='preview';
+    trigger.onclick=()=>this.toggle(box,trigger,file.id,file,read,onError).catch(onError);
+    card.dataset.attachmentKind=kind;
+    this.styleTrigger(trigger,file,read);
+    box.append(trigger);card.append(box);
   }
   // Only locally available images/video are sampled, one visible card at a time.
   // Retain a small raster, never a live decoder or a full-size attachment URL.
@@ -163,6 +177,7 @@ export class ChatPlayer {
     const kind=attachmentKind(meta);
     if(!['circle','photo','voice'].includes(kind))return;
     trigger.classList.add('clip-preview-trigger','preview-'+kind);
+    if(kind==='photo')trigger.setAttribute('aria-haspopup','dialog');
     trigger.title=trigger.ariaLabel=trigger.textContent;
     const glyph=element('span','clip-preview-icon');
     glyph.setAttribute('aria-hidden','true');
@@ -175,6 +190,7 @@ export class ChatPlayer {
       if(kind==='circle'&&unplayed){const label=element('span','clip-preview-label');clipInfo(label,'',true);trigger.append(label);}
     }
     if(!read)return;
+    if(kind==='photo')this.photos.set(trigger,{meta,read});
     this.observer??=new IntersectionObserver(entries=>{
       for(const entry of entries){
         const item=this.posters.get(entry.target);if(item)item.visible=entry.isIntersecting;
@@ -245,6 +261,11 @@ export class ChatPlayer {
   }
   async toggle(row,trigger,id,meta,read,onError=()=>{},onPlayed){
     const same=this.current?.id===id;this.close();if(same)return;
+    if(this.photos.has(trigger)||attachmentKind(meta)==='photo'){
+      this.photos.set(trigger,{meta,read});
+      this.current={id,viewer:photoViewer(trigger,this.photos,()=>this.close())};
+      return;
+    }
     const box=element('div','chat-media-preview');row.append(box);
     const current=this.current={box,trigger,id,label:trigger.ariaLabel||trigger.textContent};trigger.setAttribute('aria-expanded','true');
     trigger.title=trigger.ariaLabel=tr('Закрыть просмотр');
@@ -266,7 +287,8 @@ export class ChatPlayer {
     }catch(e){if(this.current===current){this.close();throw e;}}
   }
   reconcile(){
-    if(this.current && !this.current.box.isConnected)this.close();
+    if(this.current?.viewer)this.current.viewer.reconcile();
+    else if(this.current && !this.current.box.isConnected)this.close();
     for(const trigger of this.posters.keys())if(!trigger.isConnected){this.observer.unobserve(trigger);this.posters.delete(trigger);}
   }
   clear(){

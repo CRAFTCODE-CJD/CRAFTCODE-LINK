@@ -220,6 +220,9 @@ func removePayload(p string) error {
 			return err
 		}
 	}
+	if err := removeLegacyModule(p, dirs); err != nil {
+		return err
+	}
 	sorted := make([]string, 0, len(dirs))
 	for dir := range dirs {
 		sorted = append(sorted, dir)

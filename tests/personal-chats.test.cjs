@@ -100,8 +100,10 @@ async function befriend(a,b,latencyMs=0){
 test('measured private attachment transfer over loopback TLS verifies every received byte',async t=>{
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'link-dm-rate-')),open=lab(t);
   t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
-  const mib=Number(process.env.LINK_QA_TLS_FILE_MIB||2);assert(Number.isInteger(mib)&&mib>=1&&mib<=4200);
-  const source=path.join(temp,'sample.bin'),size=mib*1024**2+37,expected=crypto.createHash('sha256');
+  const mib=Number(process.env.LINK_QA_TLS_FILE_MIB||2);assert(Number.isInteger(mib)&&mib>=1&&mib<=65536);
+  const disk=fs.statfsSync(temp);
+  assert(disk.bavail*disk.bsize>2*mib*1024**2+4*1024**3,'Not enough free space for both copies and test headroom');
+  const source=path.join(temp,'sample.bin'),size=mib*1024**2+(mib>=10240?0:37),expected=crypto.createHash('sha256');
   const file=await fs.promises.open(source,'wx');
   try{
     for(let pos=0;pos<size;pos+=1024**2){
@@ -111,7 +113,7 @@ test('measured private attachment transfer over loopback TLS verifies every rece
   const io={downloads:()=>temp,choose:async()=>source,reveal:p=>p};
   const a=open('a','Sender',io),b=open('b','Recipient',io);await befriend(a,b);
   const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
-  await action(a,b,'offer');await wait(()=>history(b,a).messages.length);
+  await action(a,b,'offer');await wait(()=>history(b,a).messages.length,Math.max(6000,mib*20));
   const messageId=history(b,a).messages[0].id,start=performance.now();
   await action(b,a,'download',{messageId});await wait(()=>history(b,a).messages[0].attachment.state==='saved',Math.max(6000,mib*1500),mib>256?250:10);
   const elapsed=performance.now()-start;
@@ -1049,4 +1051,250 @@ test('reply compatibility preserves ordinary text and ACK for peers without nego
   sendReply(a,b,'Compatible text',original);await wait(()=>history(a,b).messages.at(-1).status==='delivered');
   assert.equal(history(a,b).messages.at(-1).replyTo.id,original);assert.equal(history(b,a).messages.at(-1).text,'Compatible text');
   assert.equal(history(b,a).messages.at(-1).replyTo,undefined);assert(wire.every(m=>!Object.hasOwn(m,'replyTo')));
+});
+
+test('manual pause survives reconnect and resumes only on explicit request',async t=>{
+  const {a,b,data,offer,begin,action,claim,disconnect,resumeRequests}=await resumableLab(t);
+  const messageId=await offer(b),ref={messageId};
+  await begin(b,messageId);
+  await action(b,a,'pause',ref);
+  const paused=claim(b,messageId);
+  assert(paused.paused);
+  await disconnect(b);await connect(a,b);await b.chats.files.resumeWaiting();
+  assert.equal(history(b,a).messages[0].attachment.state,'paused');
+  assert.equal(resumeRequests.length,0);
+  await action(b,a,'resume',ref);
+  await wait(()=>history(b,a).messages[0].attachment.state==='saved');
+  assert.equal(resumeRequests[0].pos,paused.offset);
+  assert.deepEqual(fs.readFileSync(await action(b,a,'reveal',ref)),data);
+});
+
+test('library publishes only to invited profiles and installs verified game over TLS',{timeout:240000},async t=>{
+  const open=lab(t),a=open('author','Developer'),b=open('player','Player'),c=open('other','Other');
+  const root=await fs.promises.mkdtemp(path.join(os.tmpdir(),'link-library-tls-'));
+  t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:5}));
+  await befriend(a,b);await befriend(a,c);
+  const local=await a.library.addRoot(root),other=await b.library.addRoot(root);
+  const source=process.env.LINK_QA_LIBRARY_ZIP||path.join(root,'demo');
+  if(!process.env.LINK_QA_LIBRARY_ZIP){
+    fs.mkdirSync(source);fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(5*1024**2+13));
+  }
+  const draft=await a.library.draft(source,local.id);
+  const card={title:'Demo',description:'Private',version:'1',changes:'',requirements:'Windows',art:[]};
+  const key=await a.library.publish({draft:draft.draft,entry:draft.executables[0],friends:[b.me.id],groups:[],until:0,channel:'playtest',card});
+  const refresh=async s=>{const link=s.library.network.link(a.me.id);assert(link);s.library.network.next.delete(link);await s.library.network.sync(link);};
+  await refresh(c);assert.equal(c.library.rows.size,0);
+  await refresh(b);
+  const row=b.library.rows.get(key);assert(row);
+  const ref=b.library.network.ref(row);
+  await assert.rejects(c.library.network.wire.request(c.library.network.link(a.me.id),'manifest',{...ref,offset:0}));
+  row.task={rootId:other.id,buildId:ref.buildId,status:'waiting'};
+  b.library.start(key);await wait(()=>!b.library.jobs.has(key),200000,100);
+  const result=b.library.rows.get(key);assert(result.current,result.task?.error);
+  const dest=await b.library.project(other.id,key);
+  const folder=path.join(dest.versions,result.current.id);
+  const {verifyInstallation}=require('../src/library/install.cjs');
+  assert.deepEqual(await verifyInstallation(folder,result.current.build),[]);
+  assert.equal(result.current.build.bytes,draft.bytes);
+  t.diagnostic('Verified installed bytes: '+draft.bytes);
+  const audience=(friends,until=0)=>require('../src/library/commands.cjs').command(a.library,{op:'audience',key,profile:a.me.id,friends,groups:[],until});
+  await assert.rejects(audience([c.me.id],Date.now()-1));
+  await audience([c.me.id]);await refresh(c);await refresh(b);
+  assert.equal(c.library.rows.get(key).envelope.header.buildId,ref.buildId);
+  assert(b.library.rows.get(key).revoked);
+  await assert.rejects(b.library.network.wire.request(b.library.network.link(a.me.id),'manifest',{...ref,offset:0}));
+  await audience([b.me.id]);await refresh(b);await refresh(c);
+  assert(!b.library.rows.get(key).revoked&&c.library.rows.get(key).revoked);
+  if(!process.env.LINK_QA_LIBRARY_ZIP){
+    // Change only the last byte in a generated fixture. Never alter an external build.
+    const demo=path.join(source,'Demo.exe'),data=fs.readFileSync(demo);
+    data[data.length-1]^=1;fs.writeFileSync(demo,data);
+    const changed=await a.library.draft(source,local.id);
+    await a.library.publish({key,draft:changed.draft,entry:'Demo.exe',friends:[b.me.id],groups:[],until:0,
+      channel:'playtest',card:{...card,version:'2'}});
+    await refresh(b);
+    const action=op=>require('../src/library/commands.cjs').command(b.library,{key,profile:b.me.id,op,rootId:other.id});
+    const expected=data.length-4*1024**2;
+    assert.equal((await action('estimate')).download,expected);
+    const original=a.library.network.serveBlock.bind(a.library.network);
+    let bytes=0;
+    a.library.network.serveBlock=async(...args)=>{
+      const part=await original(...args);bytes+=Buffer.from(part,'base64').length;return part;
+    };
+    await action('install');await wait(()=>!b.library.jobs.has(key),60000);
+    assert.equal(bytes,expected);assert((await action('verify')).valid);
+    const updated=b.library.rows.get(key).current;
+    assert.equal(updated.version,'2');
+    assert.deepEqual(fs.readFileSync(path.join(dest.versions,updated.id,'Demo.exe')),data);
+    await action('rollback');assert.equal(b.library.rows.get(key).current.id,result.current.id);
+    t.diagnostic('Changed game content received via TLS: '+bytes+' / '+data.length+' bytes');
+  }
+  a.library.withdrawn(key);await refresh(b);
+  assert(b.library.rows.get(key).revoked);
+  assert.deepEqual(await verifyInstallation(folder,result.current.build),[]);
+});
+
+test('library volunteer serves verified parts only on live publisher consent',async t=>{
+  const open=lab(t),a=open('a','Dev'),b=open('b','Seed'),c=open('c','Player');
+  await befriend(a,b);await befriend(a,c);await befriend(b,c);
+  const root=await fs.promises.mkdtemp(path.join(os.tmpdir(),'link-seeding-'));
+  t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:5}));
+  const source=path.join(root,'demo');fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(1024**2));
+  const cmd=(s,op,more={})=>require('../src/library/commands.cjs').command(s.library,{profile:s.me.id,op,...more});
+  const local=await a.library.addRoot(root);
+  const draft=await a.library.draft(source,local.id);
+  const card={title:'Demo',description:'',version:'1',changes:'',requirements:'',art:[]};
+  const key=await a.library.publish({draft:draft.draft,entry:draft.executables[0],friends:[b.me.id,c.me.id],groups:[],until:0,channel:'playtest',card});
+  const refresh=async s=>{const link=s.library.network.link(a.me.id);s.library.network.next.delete(link);await s.library.network.sync(link);};
+  await refresh(b);await refresh(c);
+  const install=async s=>{
+    const location=await s.library.addRoot(root);
+    await cmd(s,'install',{rootId:location.id,key});
+    await wait(()=>!s.library.jobs.has(key));assert((await cmd(s,'verify',{key})).valid);
+  };
+  await install(b);
+  const row=b.library.rows.get(key),ref=b.library.network.ref(row);
+  const sha=row.current.build.files[0].parts[0],network=c.library.network;
+  const ask=()=>network.wire.request(network.link(b.me.id),'seed-block',{...ref,sha,offset:0});
+  await assert.rejects(ask);
+  let reads=0;
+  const server=b.library.network,serve=server.serveBlock.bind(server);
+  server.serveBlock=(...args)=>{reads++;return serve(...args);};
+  await cmd(b,'share',{key});await install(c);
+  assert(reads>0);
+  await cmd(a,'revoke',{key});await assert.rejects(ask);
+});
+
+test('library restarts a paused install from verified blocks and stops when publisher revokes access',async t=>{
+  const open=lab(t),a=open('author','Dev');
+  let b=open('player','Player');await befriend(a,b);
+  const base=await fs.promises.mkdtemp(path.join(os.tmpdir(),'link-install-'));
+  t.after(()=>fs.promises.rm(base,{recursive:true,force:true,maxRetries:5}));
+  const source=path.join(base,'game');fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(9*1024**2));
+  const author=await a.library.addRoot(base),dest=await b.library.addRoot(base);
+  const draft=await a.library.draft(source,author.id);
+  const key=await a.library.publish({draft:draft.draft,entry:draft.executables[0],friends:[b.me.id],groups:[],until:0,
+    channel:'playtest',card:{title:'Test',version:'1',description:'',changes:'',art:[],requirements:''}});
+  const action=(op,extra={})=>require('../src/library/commands.cjs').command(b.library,{key,profile:b.me.id,op,...extra});
+  const refresh=async()=>{
+    const l=b.library.network.link(a.me.id);b.library.network.next.delete(l);await b.library.network.sync(l);
+  };
+  await refresh();
+  await action('install',{rootId:dest.id});
+  await wait(()=>b.library.jobs.get(key)?.done>=4*1024**2,30000);
+  await action('pause');await b.stop();await wait(()=>!a.linksTo(b.me.id).length);
+  b=open('player');await connect(a,b);
+  await wait(()=>b.library.network.link(a.me.id));await refresh();
+  assert.equal((await action('list')).games[0].transfer.status,'paused');
+  const estimate=await action('estimate',{rootId:dest.id});
+  assert(estimate.download<=5*1024**2&&estimate.download>0);
+  await action('resume');await wait(()=>!b.library.jobs.has(key),30000);
+  assert((await action('verify')).valid);
+  const original=b.library.rows.get(key).current.id;
+  fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(9*1024**2));
+  const next=await a.library.draft(source,author.id);
+  await a.library.publish({key,draft:next.draft,entry:next.executables[0],friends:[b.me.id],groups:[],until:0,
+    channel:'playtest',card:{title:'Test',version:'2',description:'',changes:'',art:[],requirements:''}});
+  await refresh();assert((await action('list')).games[0].update);
+  await action('install',{rootId:dest.id});await wait(()=>b.library.jobs.get(key)?.done>=4*1024**2,30000);
+  a.library.withdrawn(key);await refresh();
+  await wait(()=>!b.library.jobs.has(key));
+  assert.equal(b.library.rows.get(key).current.id,original);
+  assert((await action('verify')).valid);
+  await assert.rejects(action('install',{rootId:dest.id}));
+});
+
+test('library sharing follows a certified profile, installation consent stays local and blocking removes direct grants',async t=>{
+  const open=lab(t),a=open('author','Developer'),b=open('device1','Player'),c=open('device2');
+  await befriend(a,b);
+  const pass=crypto.randomBytes(18).toString('hex');
+  await c.import(await b.export(pass),pass);await connect(a,c);
+  await wait(()=>b.library.network.link(a.me.id)&&c.library.network.link(a.me.id));
+  const root=await fs.promises.mkdtemp(path.join(os.tmpdir(),'link-library-device-'));
+  t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:5}));
+  const source=path.join(root,'demo');fs.mkdirSync(source);fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(100));
+  const author=await a.library.addRoot(root),target=await b.library.addRoot(root);
+  const draft=await a.library.draft(source,author.id);
+  const key=await a.library.publish({draft:draft.draft,entry:'Demo.exe',friends:[b.me.id],groups:[],until:0,
+    channel:'playtest',card:{title:'Demo',version:'1',changes:'',description:'',requirements:'',art:[]}});
+  for(const s of [b,c]){
+    const link=s.library.network.link(a.me.id);s.library.network.next.delete(link);await s.library.network.sync(link);
+    assert(s.library.rows.has(key));assert(!s.library.rows.get(key).task);
+  }
+  await require('../src/library/commands.cjs').command(b.library,{profile:b.me.id,op:'install',key,rootId:target.id});
+  await wait(()=>!b.library.jobs.has(key));assert(b.library.rows.get(key).current);
+  assert(!c.library.rows.get(key).current);assert.equal(c.library.roots.length,0);
+  assert.notEqual(b.library.file,c.library.file);
+  a.forget(b.me.id,true);
+  await wait(()=>!b.library.network.link(a.me.id)&&!c.library.network.link(a.me.id));
+  assert.deepEqual(a.library.rows.get(key).friends,[]);
+  const installed=b.library.rows.get(key).current;
+  const game=path.join((await b.library.project(target.id,key)).versions,installed.id,'Demo.exe');
+  const journal=b.library.file;
+  await b.stop();assert(fs.existsSync(journal));
+  b.store.erase();
+  assert(!fs.existsSync(journal));assert(fs.existsSync(game));
+});
+
+test('group playtest is limited to accepted members and stops serving immediately on leave',async t=>{
+  const open=lab(t),a=open('author','Developer'),b=open('tester','Player'),c=open('outsider','Other');
+  await befriend(a,b);await befriend(a,c);
+  const act=(s,op,args={})=>s.groups.command({op:'group-'+op,...args});
+  const {id}=await act(a,'create',{name:'Test group'});
+  await act(a,'invite',{id,person:b.me.id});await wait(()=>b.groups.snapshot().invites.length);
+  const root=await fs.promises.mkdtemp(path.join(os.tmpdir(),'link-library-group-'));
+  t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:5}));
+  const source=path.join(root,'demo');fs.mkdirSync(source);fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(1024));
+  const local=await a.library.addRoot(root),draft=await a.library.draft(source,local.id);
+  const key=await a.library.publish({draft:draft.draft,entry:'Demo.exe',friends:[],groups:[id],until:0,
+    channel:'playtest',card:{title:'Game',version:'1',changes:'',description:'',requirements:'',art:[]}});
+  const refresh=async s=>{const link=s.library.network.link(a.me.id);s.library.network.next.delete(link);await s.library.network.sync(link);};
+  await refresh(b);assert(!b.library.rows.has(key));
+  await act(b,'answer',{id,accept:true});await wait(()=>a.groups.authority(id).members.length===2);
+  await refresh(b);await refresh(c);
+  assert(!c.library.rows.has(key));assert.deepEqual(b.library.rows.get(key).groups,[id]);
+  const ref=b.library.network.ref(b.library.rows.get(key));
+  const manifest=()=>b.library.network.wire.request(b.library.network.link(a.me.id),'manifest',{...ref,offset:0});
+  assert(await manifest());
+  await act(b,'leave',{id});await assert.rejects(manifest);
+  await refresh(b);assert(b.library.rows.get(key).revoked);
+});
+
+test('library resumes an offline consent and an interrupted source without re-downloading verified blocks',async t=>{
+  const open=lab(t),a=open('author','Developer'),b=open('tester','Player');
+  await befriend(a,b);
+  const base=await fs.promises.mkdtemp(path.join(os.tmpdir(),'link-offline-game-'));
+  t.after(()=>fs.promises.rm(base,{recursive:true,force:true,maxRetries:5}));
+  const source=path.join(base,'game');fs.mkdirSync(source);
+  const bytes=9*1024**2;
+  fs.writeFileSync(path.join(source,'Demo.exe'),crypto.randomBytes(bytes));
+  const author=await a.library.addRoot(base),dest=await b.library.addRoot(base);
+  const draft=await a.library.draft(source,author.id);
+  const key=await a.library.publish({draft:draft.draft,entry:draft.executables[0],friends:[b.me.id],groups:[],until:0,
+    channel:'playtest',card:{title:'Test',version:'1',description:'',changes:'',art:[],requirements:''}});
+  const action=op=>require('../src/library/commands.cjs').command(b.library,{key,profile:b.me.id,op,rootId:dest.id});
+  const lib=b.library;
+  const disconnect=async()=>{
+    for(const l of a.linksTo(b.me.id))l.socket.destroy();
+    await wait(()=>!lib.network.link(a.me.id)&&!a.library.network.link(b.me.id));
+  };
+  const link=lib.network.link(a.me.id);lib.network.next.delete(link);await lib.network.sync(link);
+  await disconnect();await action('install');await wait(()=>!lib.jobs.has(key));
+  assert.equal((await action('list')).games[0].transfer.status,'waiting');
+  const fetch=lib.network.fetch.bind(lib.network),completed=[];
+  lib.network.fetch=async(...args)=>{
+    if(completed.length===1&&lib.network.link(a.me.id)&&!interrupted){interrupted=true;await disconnect();}
+    const result=await fetch(...args);completed.push(args[1]);return result;
+  };
+  let interrupted=false;
+  await connect(a,b);await wait(()=>lib.network.link(a.me.id));lib.tick();
+  await wait(()=>interrupted&&!lib.jobs.has(key),60000);
+  assert.equal((await action('list')).games[0].transfer.status,'waiting');
+  assert.equal(completed.length,1);
+  await connect(a,b);await wait(()=>lib.network.link(a.me.id));lib.tick();
+  await wait(()=>!lib.jobs.has(key),60000);assert((await action('verify')).valid);
+  assert.equal(completed.length,3);assert.equal(new Set(completed).size,3);
+  assert.equal(lib.rows.get(key).current.build.bytes,bytes);
 });

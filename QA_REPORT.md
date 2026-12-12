@@ -1,5 +1,11 @@
 # CRAFTCODE LINK QA
 
+## 0.8.0 (2026-12-13)
+
+- PASS on one Windows PC with isolated profiles. [Games and media QA](docs/LIBRARY_QA_RU.md) covers real ZIP publication, private invitation, install, confirmed launch, repair, cached update, rollback and removal. A separate TLS test transferred only the changed final block.
+- PASS with independent SHA-256 comparison of 10 and 20 GiB in both direct and [group transfers](docs/GROUP_LARGE_FILES_RU.md). Disconnect and restart tests used smaller fixtures. [Simultaneous call and screen](docs/QA_GAME_MEDIA_RU.md) used synthetic 480×270 video and smaller downloads.
+- PASS for the four chat photo viewers and five Help videos in both languages. Physical controllers, WAN playtests on separate PCs, QHD while downloading 20 GiB and the 64 GiB boundary remain NOT TESTED. Release-specific checks belong to the GitHub release notes.
+
 ## 0.7.32 release candidate (2026-12-05)
 
 - PASS (final real desktop Help, one isolated profile, RU and EN): all four tutorials in each language decoded actual 1280px video frames; captions cover full clip durations (23.25, 16.25, 14.25 and 14.25 s). Recovery/preview Help search and text, first-run keyboard and persisted completion, Escape/focus, responsive widths, local audio ceilings, preview Off persistence and reset to Auto, and native pending-download confirmation/cancellation were checked. The preview selector is Tab-reachable and ordinary selection works; hidden native Windows select option keyboard emulation itself was LIMITED, not claimed. A two-profile repeat stopped at the former fixture's native select assertion; this final single-profile run does not repeat the two-client demonstrations. The source and tutorial screens relevant to the four videos have not changed their illustrated actions. No personal data was used.

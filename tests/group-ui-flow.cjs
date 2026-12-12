@@ -6,7 +6,7 @@ const en=require('../src/renderer/l10n/en.json');
 module.exports=async function verifyGroups(host,guest,people,language){
   const label=s=>language==='en'?en[s]:s;
   let exists=false,invited=false,joined=false,offered=false,owner=0,online=true,file=null,fileListFails=false,theme='personal',groupName='Команда',renameVersion=1;
-  let revision=0,previousView='',fileVersion=0,outsiderOnline=false,guestCanRead=true;
+  let revision=0,previousView='',fileVersion=0,outsiderOnline=false,guestCanRead=true,shared=[];
   const members=[{id:people[0],name:'Саша',role:'owner'},{id:people[1],name:'Саша',role:'member'}];
   const channels=[{id:'common',name:'Лобби',type:'text',access:'all',allow:[]}],messages=[],commands=[];
   for(const [i,page] of [host,guest].entries()){
@@ -32,7 +32,10 @@ module.exports=async function verifyGroups(host,guest,people,language){
         case 'group-answer':joined=r.accept;invited=false;return true;
         case 'group-open':return info();
         case 'group-history':return {messages,more:false};
-        case 'group-file-list':if(fileListFails&&i===1)throw Error('File list unavailable');return file?[file]:[];
+        case 'group-file-list':if(fileListFails&&i===1)throw Error('File list unavailable');return file?[file,...shared]:[];
+        case 'group-file-resume':assert.equal(r.file,'build');shared[0]={...shared[0],status:'downloading',canPause:true,canResume:false};fileVersion++;return true;
+        case 'group-file-pause':assert.equal(r.file,'build');shared[0]={...shared[0],status:'paused',canPause:false,canResume:true};fileVersion++;return true;
+        case 'group-channel-access':assert.equal(r.largePublish,'staff');return true;
         case 'group-channel-create':channels.push({...r,id:'voice'});return {id:'voice'};
         case 'group-channel-rename':channels.find(c=>c.id===r.channel).name=r.name;return true;
         case 'group-channel-delete':channels.splice(channels.findIndex(c=>c.id===r.channel),1);return true;
@@ -116,6 +119,40 @@ module.exports=async function verifyGroups(host,guest,people,language){
   await host.click('#groupAttach');await host.locator('#groupFiles').getByText('лист.txt').waitFor();
   await refresh(guest);await guest.click('#groupShelf summary');await choose(guest,'#groupFiles','Скачать');
   await guest.locator('#groupFiles').getByRole('button',{name:label('Показать в папке')}).waitFor();
+  shared=[
+    {id:'build',name:'build.zip',size:10*1024**3,done:123456789,author:people[0],time:Date.now(),caption:'Проверка передачи',status:'paused',live:true,sourceOnline:true,canResume:true,canCancel:true},
+    {id:'media',name:'sample.webm',size:71*1024**2,author:people[0],time:Date.now(),caption:'Видео',status:'offline',live:true,sourceOnline:false}
+  ];
+  fileVersion++;await refresh(guest);
+  const drawer=guest.locator('#groupFiles');
+  await drawer.getByText(label('Устройство отправителя не в сети'),{exact:false}).waitFor();
+  await guest.fill('#groupFileSearch','САША передАЧИ zip');
+  assert.equal(await drawer.locator('[data-file]').count(),1);
+  await choose(guest,'#groupFiles','Продолжить');await choose(guest,'#groupFiles','Пауза');
+  await drawer.getByRole('button',{name:label('Продолжить')}).waitFor();
+  assert.equal(await guest.inputValue('#groupFileSearch'),'САША передАЧИ zip');
+  await guest.selectOption('#groupFileFilter','media');
+  await choose(guest,'#groupFiles','Сбросить поиск и фильтр');
+  for(const [filter,n] of [['saved',1],['media',1],['build',1],['large',2],['archive',1],['active',1],['all',3]]){
+    await guest.selectOption('#groupFileFilter',filter);
+    assert.equal(await drawer.locator('[data-file]').count(),n);
+  }
+  const originalSize=guest.viewportSize();
+  try{
+    await guest.setViewportSize({width:830,height:615});
+    assert(await guest.locator('.group-file-pop').evaluate(node=>{
+      const box=node.getBoundingClientRect(),area=document.querySelector('.group-main').getBoundingClientRect();
+      return box.left>=area.left&&box.right<=area.right&&box.bottom<=area.bottom&&node.scrollWidth<=node.clientWidth;
+    }),'shelf stays within group at compact sizes');
+  }finally{await guest.setViewportSize(originalSize);}
+  await guest.press('#groupFileSearch','Escape');assert(await guest.locator('#groupShelf summary').evaluate(el=>el===document.activeElement));
+  shared=[];fileVersion++;await refresh(guest);await guest.click('#groupShelf summary');
+  await drawer.locator('[data-file=build]').waitFor({state:'detached'});
+  await host.click('[data-channel-settings="common"]');await choose(host,'#groupManage','Доступ к каналу');
+  await host.selectOption('#groupField-largePublish','staff');await host.click('#groupEditSubmit');
+  await host.locator('#groupEdit').waitFor({state:'hidden'});await host.click('#groupManageClose');
+  assert(commands.some(c=>c.op==='group-channel-access'&&c.largePublish==='staff'));
+  console.log('PASS '+language+' channel files: search, filters, pause, offline status, keyboard, compact layout and publisher permissions.');
   const beforeFile=reads();
   fileListFails=true;fileVersion++;await refresh(guest);await guest.locator('#groupRetry').waitFor();
   assert.deepEqual(reads(),[beforeFile[0],beforeFile[1],beforeFile[2]+1],'local file progress only refreshes the shelf');

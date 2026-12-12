@@ -16,6 +16,37 @@ async function run(){
       await route.fulfill({contentType:files[path.extname(name)],body:await fs.readFile(path.join(source,name))});
     });
     await page.goto('http://127.0.0.1:31901/');
+    await page.evaluate(async()=>{
+      const {ChatPlayer}=await import('./chat-player.mjs'),player=new ChatPlayer();
+      const log=document.createElement('div');document.body.append(log);
+      const canvas=document.createElement('canvas');canvas.width=400;canvas.height=2400;
+      const bytes=await (await fetch(canvas.toDataURL())).arrayBuffer();
+      for(const name of ['first.png','second.png']){
+        const row=document.createElement('article'),b=document.createElement('button');
+        row.append(b);log.append(row);player.styleTrigger(b,{name,size:bytes.byteLength},async()=>({bytes,type:'image/png'}));
+        b.onclick=()=>{b.disabled=true;player.toggle(row,b,name,{name},async()=>({bytes,type:'image/png'})).finally(()=>b.disabled=false);};
+      }
+    });
+    await page.locator('.preview-photo').first().click();
+    await page.waitForFunction(()=>document.querySelector('.photo-tools output')?.textContent.endsWith('%'));
+    assert((await page.locator('.photo-stage img').boundingBox()).height<=720);
+    await page.locator('.photo-stage img').dblclick();
+    assert.equal(await page.locator('.photo-tools output').textContent(),'100%');
+    await page.evaluate(()=>{window.craftlink={copyPhoto:({pixels,width,height})=>{window.copied=[width,height,pixels.length];}};});
+    await page.locator('.photo-tools button[title="Копировать фото"]').click();
+    assert.deepEqual(await page.evaluate(()=>window.copied),[400,2400,3840000]);
+    await page.evaluate(()=>{delete window.craftlink;});
+    await page.locator('.photo-fullscreen').click();
+    await page.waitForFunction(()=>document.fullscreenElement===document.documentElement);
+    const opened=await page.locator('dialog').elementHandle();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForSelector('dialog[aria-label="second.png"]');
+    assert(await opened.evaluate(d=>d.open&&document.fullscreenElement===document.documentElement));
+    await page.keyboard.press('f');await page.waitForFunction(()=>!document.fullscreenElement);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.photo-lightbox').count(),0);
+    assert(await page.evaluate(()=>document.activeElement===document.querySelectorAll('.preview-photo')[1]));
+    await page.evaluate(()=>document.querySelector('.preview-photo').closest('article').parentElement.remove());
     await page.evaluate(async glyphs=>{
       const {appendChatText}=await import('./chat-glyphs.mjs');
       const el=document.querySelector('#glyphs');

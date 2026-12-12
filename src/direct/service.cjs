@@ -60,6 +60,10 @@ class DirectService {
     if(!this.profile)return;
     this.me=publicCard(this.profile);if(this.paused)return;
     this.groups.start();this.chats.open(this.me);
+    if(this.store.file&&this.store.storage&&!this.library){
+      try{this.library=new (require('../library/service.cjs').Library)(this);}
+      catch{this.libraryError=true;}
+    }
     if(this.profile.lan&&this.network.canDiscover())this.network.startLan(this.profile.lan).catch(()=>{this.issue=tr('Выбранная сеть недоступна.');this.update();});
     this.lastScan=Date.now();this.timer=setInterval(()=>this.tick(),5000);this.timer.unref();this.tick();
   }
@@ -358,7 +362,7 @@ class DirectService {
       onlineDevices:new Set(visible.map(l=>l.card.device)).size};};
     const room=this.publishRoom && this.roomInfo(),scope=room?.role==='host'&&room.invite?roomTag(room.invite):null;
     const admitted=scope?[...new Set([...this.returning.values()].filter(r=>r.invite===room.invite).map(r=>r.person))]:[];
-    return {groups:this.groups.snapshot(),mixRoom:this.mixRoom(),roomContacts:this.roomContacts(),roomPeople:this.roomPeople.snapshot(),game:{...this.game.state(),returns:this.gameReturns(),network:this.gameNet.status(),launcher:require('../game/launcher.cjs').launcherState(this.profile)},audience:{mode:this.audience.mode,ids:[...this.audience.ids],scope,admitted},me:{name:this.profile.name,id:this.me.id,device:this.me.device,avatar:this.profile.avatar?.pixels||null,cardStyle:publicStyle(this.profile.cardStyle)},dht:this.profile.dht,discovery:this.network.discovery||'off',lanReady:!!this.network.nic,lan:this.profile.lan,nics:this.nics(),
+    return {libraryUpdates:this.library?.updateCount()||0,groups:this.groups.snapshot(),mixRoom:this.mixRoom(),roomContacts:this.roomContacts(),roomPeople:this.roomPeople.snapshot(),game:{...this.game.state(),returns:this.gameReturns(),network:this.gameNet.status(),launcher:require('../game/launcher.cjs').launcherState(this.profile)},audience:{mode:this.audience.mode,ids:[...this.audience.ids],scope,admitted},me:{name:this.profile.name,id:this.me.id,device:this.me.device,avatar:this.profile.avatar?.pixels||null,cardStyle:publicStyle(this.profile.cardStyle)},dht:this.profile.dht,discovery:this.network.discovery||'off',lanReady:!!this.network.nic,lan:this.profile.lan,nics:this.nics(),
       relay:{configured:!!this.relay.endpoints.length,state:this.relay.state},lastContactRefresh:this.lastRefresh||0,lastRouteChange:this.lastRouteChange||0,lastRouteChangeKind:this.lastRouteChangeKind||null,lastRouteChangeReason:this.lastRouteChangeReason||null,routeEventRevision:this.routeEventRevision||0,privacy:privacyOf(this.profile.privacy),friends:this.profile.friends.map(map),chatStorage:this.chats.footprint(),near:[...this.near.values()].map(({card})=>({id:card.id,name:card.name})).filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i),
       blocked:this.profile.blocked||[],requests:[...this.requests.values()].map(c=>({id:c.id,name:c.name})),issue:this.issue||'',
       incoming:this.pending && {id:this.pending.id,peer:this.pending.peer,key:this.pending.localKey??=randomUUID(),mode:this.pending.admit?"admit":this.pending.switchCall?"switch":"call",resuming:!!this.pending.resume,roomInvitation:!!this.pending.roomInvitation,taken:!!this.pending.taken,unavailable:!this.pendingLive(this.pending)||!!this.pending.door && !this.roomsFor(this.pending.peer).some(r=>r.door===this.pending.door && r.device===this.pending.device && r.count<LIMITS.participants),name:this.contact(this.pending.peer)?.name},
@@ -456,7 +460,7 @@ class DirectService {
       }
       if(!f){const t=setTimeout(()=>{if(!this.contact(l.card.id))s.destroy();},45000);t.unref();s.once('close',()=>clearTimeout(t));}
       this.update();
-    },(l,m)=>this.message(l,m),l=>{this.links.delete(l);this.groups.lost(l);this.groups.files?.disconnected(l);this.game.files.disconnected(l);this.chats.files.disconnected(l);this.update();});
+    },(l,m)=>this.message(l,m),l=>{this.links.delete(l);this.library?.network.wire.disconnected(l);this.groups.lost(l);this.groups.files?.disconnected(l);this.game.files.disconnected(l);this.chats.files.disconnected(l);this.update();});
   }
   reach(f,{alternate=false}={}){
     if(!this.network.canDiscover())return;
@@ -628,14 +632,14 @@ class DirectService {
       else if(l.lastPing===undefined||clock-l.lastPing>18000){l.lastPing=clock;l.send({kind:'ping'});}
     }
     this.checkRoomRoutes(false,clock);
-    this.announceRooms();this.groups.tick();this.chats.tick();this.voiceChannels.reconcile();
+    this.announceRooms();this.groups.tick();this.library?.tick();this.chats.tick();this.voiceChannels.reconcile();
     for(const l of this.links)if(l.remoteRoom && l.remoteRoom.until<=now){delete l.remoteRoom;this.update();}
     for(const f of this.profile.friends)this.reach(f);
     if(this.pending?.expires<now)this.reject();
     if(this.out?.expires<now)this.cancel(tr('Друг не ответил.'));
     for(const [id,g] of this.grants)if(this.roomInfo()?.invite!==g.invite)this.grants.delete(id);else if(this.linksTo(g.person).some(l=>l.card.device===id && l.wire))g.until=now+150000;else if(g.until<now)this.grants.delete(id);
   }
-  friendSignal(kind){return {kind,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,fileWindows:1,fileResume:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
+  friendSignal(kind){return {kind,library:this.library?1:0,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,fileWindows:1,fileResume:1,largeGroupFiles:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
   message(l,m){
     const c=l.card,f=this.contact(c.id);
     if(this.strict||this.paused||!this.links.has(l)||l.socket.destroyed||this.blocked(c.id))return;
@@ -660,6 +664,7 @@ class DirectService {
     }
     if((m.kind==='yes'||m.kind==='known') && (f?.state==='invited'||f?.state==='friend')){
       if(f.state==='invited')this.setFriend({...f,state:'friend'});
+      l.library=!!this.library&&m.library===1;
       l.roomPeople=m.roomPeople===1;
       l.mediaRelay=m.mediaRelay===1;
       l.groupAppearance=m.groupAppearance===1;
@@ -680,6 +685,7 @@ class DirectService {
       const capable=m.chat===1;
       const files=capable && m.files===1;
       const filesChanged=l.filesCapable!==files || l.largeFiles!==(m.largeFiles===1);
+      l.largeGroupFiles=m.largeGroupFiles===1;
       l.largeFiles=m.largeFiles===1;
       l.filesCapable=files;
       l.captions=files && m.captions===1;
@@ -696,6 +702,7 @@ class DirectService {
     if(m.kind==='media-key'){this.mediaKeys.receive(l,m);return;}
     if(m.kind==='room-person'||m.kind==='room-people'){this.roomPeople.receive(l,m);return;}
     if(m.kind==='group-voice'){this.voiceChannels.receive(l,m);return;}
+    if(m.kind==='library'){if(l.library&&this.library)void this.library.network.wire.receive(l,m).catch(()=>{});return;}
     if(m.kind==='group-file'){if(this.groups.fileAllowed(l))void this.groups.files?.receive(l,m).catch(()=>{});return;}
     if(m.kind==='group'){if(m.op==='invite'&&(this.hidden||this.profile.privacy?.invites===false))return;if(typeof m.op==='string'&&m.op.length<=50)void this.groups.receive(l,m).catch(()=>{});return;}
     if(m.kind==='avatar'){if(l.appearance)this.receiveAvatar(c.id,m.avatar);return;}
@@ -902,6 +909,7 @@ class DirectService {
     const contactChecks={...this.profile.contactChecks};delete contactChecks[id];
     this.save({...this.profile,contactChecks,contactSeen,contactMix,chatMutes,contactAvatars,contactStyles,blocked,requests:[...this.requests.values()].filter(c=>c.id!==id),friends:this.profile.friends.filter(f=>f.id!==id)});
     this.groups.forget(id);
+    this.library?.forget(id);
     this.relay.forget(id);this.relayWait.delete(id);
     if(block)for(const [key,v] of this.near)if(v.card.id===id)this.near.delete(key);
     this.nextLookup.delete(id);for(const [key,g] of this.grants)if(g.person===id)this.grants.delete(key);if(this.pending?.peer===id)this.reject();if(this.out?.peer===id)this.cancel();for(const l of this.linksTo(id))l.socket.destroy();this.requests.delete(id);
@@ -927,12 +935,13 @@ class DirectService {
     this.relay.stop();this.relayWait.clear();
     this.flushSeen();
     this.voiceChannels.close();
-    this.flushAvatars();const files=this.chats.close(preserveDownloads),groups=this.groups.close();
+    const library=this.library?.close();this.library=null;
+    this.flushAvatars();const files=this.chats.close(preserveDownloads),groups=this.groups.close(preserveDownloads);
     this.grants.clear();this.returning.clear();this.tunnels.clear();
     this.game.invitations.clear();this.game.leave();const released=this.gameNet.stop();
     clearInterval(this.timer);this.timer=null;clearTimeout(this.dirty);this.dirty=null;
     for(const s of this.allSockets)s.destroy();
-    await Promise.all([this.network.stop(),released,files,groups,mediaClosed,Promise.allSettled([...this.game.files.work])]);
+    await Promise.all([this.network.stop(),released,files,groups,library,mediaClosed,Promise.allSettled([...this.game.files.work])]);
   }
 }
 module.exports={DirectService};

@@ -21,6 +21,7 @@ export function chatAttachments({scope,refresh,onError}){
     const line=label('small','',[
       fileSize(a.size),a.state==='saved'?tr('Сохранено'):a.state==='withdrawn'?tr('Доступ отозван'):
       a.state==='offline'?tr('Устройство отправителя не в сети'):a.state==='failed'?tr('Не удалось скачать файл.'):
+      a.state==='paused'?tr('Пауза'):
       a.state==='reconnecting'?tr('Ожидает возобновления загрузки'):
       a.state==='preparing'?tr('Проверка сохранённой части'):
       a.state==='disk-full'?tr('Недостаточно места в папке загрузок.'):
@@ -53,7 +54,7 @@ export function chatAttachments({scope,refresh,onError}){
         line.className='media-file-info';line.title=a.name;
       }
       const read=()=>active.doFile('preview',{messageId:m.id});
-      const meta={...a,id:m.id,own:m.own};
+      const meta={...a,id:m.id,own:m.own,photoAuthor:m.own?tr('Вы'):m.author||active.name};
       const played=async()=>{if(active.current()){await active.doFile('played',{messageId:m.id});if(active.current())await refresh();}};
       const trigger=button(title,'preview',button=>player.toggle(info,button,m.id,meta,read,onError,played));
       player.styleTrigger(trigger,meta,read);
@@ -64,7 +65,9 @@ export function chatAttachments({scope,refresh,onError}){
       if(a.clip==='circle'||a.clip==='voice')player.styleTrigger(download,a);
     }
     if(!m.own&&a.state==='reconnecting'&&a.resumeAvailable)button('Продолжить сейчас','download');
-    if(['receiving','reconnecting','preparing'].includes(a.state))button('Отмена','cancel');
+    if(!m.own&&a.canPause)button('Пауза','pause');
+    if(!m.own&&a.state==='paused')button('Продолжить','resume');
+    if(['receiving','paused','reconnecting','preparing'].includes(a.state))button('Отмена','cancel');
     if(a.state==='saved')button('Показать в папке','reveal');
     info.append(line,actions);
     card.querySelector('.link-chat-body').after(info);

@@ -542,6 +542,15 @@ function registerIPC() {
     }
     throw new Error(tr('Сначала выберите источник трансляции.'));
   });
+  handle('copy-photo', raw=>{
+    const {width,height,pixels}=raw||{};
+    if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||
+      width>32768||height>32768||width*height>16*1024**2||
+      !(pixels instanceof Uint8Array)||pixels.length!==width*height*4)throw Error(tr('Некорректная команда.'));
+    const image=require('electron').nativeImage.createFromBitmap(Buffer.from(pixels.buffer,pixels.byteOffset,pixels.byteLength),{width,height});
+    if(image.isEmpty())throw Error(tr('Некорректная команда.'));
+    clipboard.writeImage(image);
+  });
   handle('copy-text', (argument) => {
     clipboard.writeText(stringArgument(argument, 128 * 1024, tr('Текст')));
     return { ok: true };
@@ -706,13 +715,19 @@ app.whenReady().then(async () => {
   if(process.platform==='win32'){
     const {PartialJournal}=require('./files/partial-journal.cjs');
     partialJournal=new PartialJournal(app.getPath('userData'));
-    // The journal itself is only a deletion receipt. Preserve a DM part on
+    // The journal itself is only a deletion receipt. Preserve a DM or group part on
     // restart exclusively for a current, authenticated download checkpoint.
     const {ProfileStore,publicCard}=require('./direct/identity.cjs');
     const profiles=new ProfileStore(app.getPath('userData'),safeStorage);let claims=new Map();
     try{
       const profile=profiles.read();
-      if(profile){profiles.chatHistory.open(publicCard(profile));claims=profiles.chatHistory.resumeClaims(profile);}
+      if(profile){
+        const me=publicCard(profile);
+        try{for(const [id,claim] of require('./groups/store.cjs').groupResumeClaims(profiles,me))claims.set(id,claim);}
+        catch{/* A damaged group database must not discard valid personal checkpoints. */}
+        profiles.chatHistory.open(me);
+        for(const [id,claim] of profiles.chatHistory.resumeClaims(profile))claims.set(id,claim);
+      }
     }catch{/* An unavailable or different profile cannot authorize retention. */}
     finally{profiles.chatHistory.close();}
     for(const downloads of storageLocationController.downloadRoots())await partialJournal.recover(downloads,claims).catch(()=>{});

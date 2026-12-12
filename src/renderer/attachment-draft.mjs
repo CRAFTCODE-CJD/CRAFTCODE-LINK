@@ -1,3 +1,4 @@
+import {fileSize} from './transfer-progress.mjs';
 import {tr} from './locale.mjs';
 
 let openDraft;
@@ -19,11 +20,23 @@ function attachmentDialog(){
         const image=document.createElement('img'),url=URL.createObjectURL(file);
         active.urls.push(url);image.alt='';image.src=url;row.append(image);
       }
-      name.textContent=file.name;row.append(name);
+      name.textContent=file.name;
+      const group=active.target.type==='group';
+      if((group||active.target.type==='dm')&&file.size>(group?32:256)*1024**2){
+        name.textContent+=' · '+fileSize(file.size);
+        name.title=name.textContent;
+      }
+      row.append(name);
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.disabled=active.busy;
       remove.setAttribute('aria-label',tr('Убрать')+' · '+file.name);
       remove.onclick=()=>{active.files=active.files.filter(item=>item!==file);if(active.files.length)paint();else dialog.close();};
       row.append(remove);list.append(row);
+    }
+    const group=active.target.type==='group';
+    if((group||active.target.type==='dm')&&active.files.some(f=>f.size>(group?32:256)*1024**2)){
+      const hint=document.createElement('small');
+      hint.textContent=group?tr('Файл останется у вас. Для скачивания вы и владелец группы должны быть в сети.'):tr('Оставьте исходный файл на месте до скачивания.');
+      list.append(hint);
     }
     send.disabled=cancel.disabled=caption.disabled=active.busy;
   }
@@ -32,10 +45,11 @@ function attachmentDialog(){
   dialog.addEventListener('close',()=>{if(dialog.open)return;if(active)clearPreviews();active=null;caption.value='';note.textContent='';});
   send.onclick=async()=>{
     const draft=active;if(!draft||draft.busy)return;
-    draft.busy=true;paint();note.textContent=tr('Отправка…');
+    draft.busy=true;paint();
     try{
       while(draft.files.length){
         if(draft.scope()?.key!==draft.target.key){dialog.close();return;}
+        note.textContent=draft.files[0].size>32*1024**2?tr('Проверка файла…')+' · '+fileSize(draft.files[0].size):tr('Отправка…');
         const sent=await draft.publish(draft.target,draft.files[0],caption.value.trim());
         if(active!==draft||!dialog.open)return;
         if(sent===false)throw Error(tr('Не удалось отправить вложение.'));

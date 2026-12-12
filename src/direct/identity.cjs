@@ -78,6 +78,11 @@ function protectedWrite(file,storage,data){
   require('../profile-paths.cjs').writeProfileFile(file,bytes);
   return bytes.length;
 }
+function libraryFile(profileFile,card){
+  if(!hex32(card.id)||!hex32(card.device))throw Error('LIBRARY_INVALID_BUILD');
+  const hash=crypto.createHash('sha256').update(card.id+card.device).digest('hex');
+  return path.join(path.dirname(profileFile),'link-game-library-v1-'+hash+'.bin');
+}
 class ProfileStore {
   constructor(dir,storage){this.file=path.join(dir,'link-direct-v1.bin');this.storage=storage;this.chatHistory=new ChatStore(dir,storage);}
   read(){
@@ -98,9 +103,18 @@ class ProfileStore {
     const discoverySeeds=p.dht===true&&require('./discovery-seeds.cjs').readSeeds(p.discoverySeeds);
     return {...profile,contactChecks,contactSeen,contactAvatars,contactStyles,contactMix,chatMutes,...(gameLaunch?{gameLaunch}:{}),...(discoverySeeds?{discoverySeeds}:{}),privacy:require('./privacy.cjs').privacyOf(p.privacy),device:p.device,dht:p.dht===true,lan:typeof p.lan==='string'?p.lan:''};
   }
-  erase(){this.chatHistory.erase();require('../groups/store.cjs').eraseGroups(path.dirname(this.file));fs.rmSync(this.file,{force:true});fs.rmSync(this.file+'.tmp',{force:true});}
+  erase(){
+    const profile=this.read();
+    this.chatHistory.erase();require('../groups/store.cjs').eraseGroups(path.dirname(this.file));
+    if(profile){
+      // Never traverse paths from the catalogue during a profile reset.
+      const journal=libraryFile(this.file,publicCard(profile));
+      fs.rmSync(journal,{force:true});fs.rmSync(journal+'.tmp',{force:true});
+    }
+    fs.rmSync(this.file,{force:true});fs.rmSync(this.file+'.tmp',{force:true});
+  }
   write(p){
     protectedWrite(this.file,this.storage,p);
   }
 }
-module.exports={hex32,seed,publicId,nameOf,publicCard,validCard,shareCard,parseCard,sign,verify,friend,seal,unseal,ProfileStore};
+module.exports={libraryFile,hex32,seed,publicId,nameOf,publicCard,validCard,shareCard,parseCard,sign,verify,friend,seal,unseal,ProfileStore,protectedWrite};

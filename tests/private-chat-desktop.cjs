@@ -30,7 +30,8 @@ function waitChild(child,ms){
 }
 async function closeQAClient(app,launcher){
   const child=app.process(),pid=child.pid;let error;
-  try{await bounded(app.close(),8000,'Fixture client close');}catch(e){error=e;}
+  const closeLimit=process.env.LINK_QA_GAME_MEDIA==='1'||process.env.LINK_QA_LIBRARY_ZIP?60000:8000;
+  try{await bounded(app.close(),closeLimit,'Fixture client close');}catch(e){error=e;}
   if(runningChild(child)&&!(await waitChild(child,500))){
     // Terminate only the original ChildProcess returned for this invocation's
     // own generated launcher. Never enumerate/kill by executable name or
@@ -46,6 +47,7 @@ async function closeQAClient(app,launcher){
 }
 
 async function run(){
+  if(process.env.LINK_QA_GAME_MEDIA==='1')process.env.LINK_QA_GROUP_VOICE='1'; // reuse synthetic capture and RTC instrumentation
   const tmpParent=await fs.realpath(os.tmpdir()),temp=await fs.mkdtemp(path.join(tmpParent,'link-chat-ui-'));
   const launcher=path.join(temp,'launch.cjs');
   const apps=new Set(),errors=[];
@@ -131,7 +133,15 @@ async function run(){
         return new Response('',{status:404});
       };
       dialog.showErrorBox=(title,message)=>console.error(title,message);
-      if(process.env.LINK_QA_GROUPS==='1')dialog.showOpenDialog=async()=>({canceled:!globalThis.testChosenFile,filePaths:globalThis.testChosenFile?[globalThis.testChosenFile]:[]});
+      if(process.env.LINK_QA_LIBRARY_ZIP){
+        const lifecycle=ownRequire('./src/library/lifecycle.cjs'),launch=lifecycle.launch;
+        lifecycle.launch=async(...args)=>{
+          const child=await launch(...args).catch(e=>{globalThis.launchError=[e.code,e.syscall,String(e.stack).slice(0,500)];throw e;});
+          globalThis.libraryChild=child;
+          return child;
+        };
+      }
+      if(process.env.LINK_QA_LIBRARY_ZIP||process.env.LINK_QA_GROUPS==='1')dialog.showOpenDialog=async()=>({canceled:!globalThis.testChosenFile,filePaths:globalThis.testChosenFile?[globalThis.testChosenFile]:[]});
       if(process.env.LINK_QA_LIVE_CAMERA==='1'){
         globalThis.qaCameraAllow=false;globalThis.qaCameraPrompts=[];
         dialog.showMessageBox=async(_win,options)=>{globalThis.qaCameraPrompts.push(options);return {response:globalThis.qaCameraAllow?1:0};};
@@ -229,7 +239,7 @@ async function run(){
       const base=path.join(temp,id); await fs.mkdir(base,{recursive:true});
       const app=await _electron.launch({executablePath:testRuntime(),
         args:[launcher,'--mute-audio','--no-error-dialogs',...(process.env.LINK_QA_LINK_MEDIA==='1'?[]:['--allow-loopback-in-peer-connection']),'--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream']),'--craftlink-profile='+id],
-        env:{...process.env,LINK_CHAT_TEST_DATA:base,LINK_CHAT_TEST_IP:address,XDG_CONFIG_HOME:base}});
+        env:{...process.env,...(process.env.LINK_QA_LIBRARY_ZIP||process.env.LINK_QA_GAME_MEDIA==='1'?{APPDATA:base,LOCALAPPDATA:base}:{}),LINK_CHAT_TEST_DATA:base,LINK_CHAT_TEST_IP:address,XDG_CONFIG_HOME:base}});
       apps.add(app);
       if(process.env.LINK_QA_LIVE_CAMERA==='1')app.process().stderr?.on('data',chunk=>process.stderr.write(chunk));
       const page=await app.firstWindow(); page.setDefaultTimeout(25000);
@@ -318,6 +328,12 @@ async function run(){
       await a.page.click('#confirmYesBtn');await a.page.locator('#dmIdle').waitFor();
       assert.equal(await a.page.locator('#dmList .dm-entry').count(),0);
       assert.deepEqual(errors,[]);console.log('PASS real private network: send, cancel on both PCs, send again, accept; sidebar keyboard, DM list, profile and DM menu, remove confirmed.');return;
+    }
+    if(process.env.LINK_QA_LIBRARY_ZIP){
+      await require('./library-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_GAME_MEDIA==='1'){
+      await require('./game-media-desktop.cjs')({a,b});assert.deepEqual(errors,[]);return;
     }
     if(process.env.LINK_QA_COMPOSER==='1'){
       await require('./composer-design-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;

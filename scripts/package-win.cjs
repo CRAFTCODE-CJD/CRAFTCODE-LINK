@@ -80,6 +80,20 @@ async function copyProductionDependencies(appDirectory,arch) {
   for (const name of Object.keys(appPackage.dependencies || {})) await copyDependency(name, root);
 }
 
+// The shipped integrity reader intentionally accepts only hardcoded paths.
+// Refuse to package a new library module until the source inventory covers it.
+async function verifyLibraryInventory(applicationDirectory){
+  const known=new Set(require('../src/install-integrity.cjs').integrityComponentNames);
+  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/renderer',/^library.*\.(?:mjs|css)$/]]){
+    const files=await fsp.readdir(path.join(applicationDirectory,folder),{recursive:true});
+    for(const file of files){
+      const name=file.split(path.sep).join('/');
+      if(pattern.test(name)&&!known.has('resources/app/'+folder+'/'+name))
+        throw Error('Library file missing from installation inventory: '+name);
+    }
+  }
+}
+
 async function main() {
   const version = appPackage.devDependencies.electron;
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Electron must be pinned to one exact stable version.');
@@ -134,6 +148,7 @@ async function main() {
   delete runtimePackage.devDependencies;
   delete runtimePackage.scripts;
   await fsp.writeFile(path.join(applicationDirectory, 'package.json'), JSON.stringify(runtimePackage, null, 2) + '\n');
+  await verifyLibraryInventory(applicationDirectory);
   await copyProductionDependencies(applicationDirectory,arch);
   await require('./third-party-notices.cjs').writeNotices(applicationDirectory,output);
   // The source distribution keeps copies here, and Electron already provides
@@ -171,7 +186,7 @@ async function main() {
   process.stdout.write(`Portable application ready: ${output}\nRun CRAFTCODE-LINK.exe; Node.js is not required on the receiving computer.\n`);
 }
 
-module.exports = { verifyAppSource };
+module.exports = { verifyAppSource, copyProductionDependencies, verifyLibraryInventory };
 
 if (require.main === module) main().catch((error) => {
   process.stderr.write(`Packaging failed: ${error?.message || error}\n`);

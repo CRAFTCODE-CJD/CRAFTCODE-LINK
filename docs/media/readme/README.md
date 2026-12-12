@@ -1,6 +1,8 @@
 # Public README media
 
-These are real CRAFTCODE LINK UI examples recorded for the 0.7.30 documentation, intentionally labeled with their original version in the 0.7.32 README. The basic illustrated call, chat, group and Game LAN workflows remain the same; new transfer, mute, preview and connection-diagnostic controls are explained in the current text and built-in Help. All names, messages, file contents and illustrations shown belong to synthetic demonstration profiles. No personal installation, contact cards, keys, real conversations or network diagnostic details were captured. The files were exported without identifying metadata.
+The library-desktop.webp and library-tv.webp screenshots show the new game library in the application with synthetic cards, covers and a simulated backend. Regenerate with `LINK_QA_BROWSER=chrome LINK_QA_LIBRARY=1 LINK_LIBRARY_README=1 node tests/room-chat-browser.cjs`.
+
+The other examples are real CRAFTCODE LINK UI examples recorded for the 0.7.30 documentation, intentionally labeled with their original version in the 0.7.32 README. The basic illustrated call, chat, group and Game LAN workflows remain the same; new transfer, mute, preview and connection-diagnostic controls are explained in the current text and built-in Help. All names, messages, file contents and illustrations shown belong to synthetic demonstration profiles. No personal installation, contact cards, keys, real conversations or network diagnostic details were captured. The files were exported without identifying metadata.
 
 | Asset | What it shows |
 | --- | --- |

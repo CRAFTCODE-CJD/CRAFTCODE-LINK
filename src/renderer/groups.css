@@ -58,13 +58,31 @@
 .group-welcome h2,.group-welcome h3,.group-welcome p {margin:0}.group-welcome p {color:var(--muted);max-width:44ch}
 .group-voice-icon {height:38px;width:38px;color:var(--accent)}
 #groupText {flex:1;display:flex;flex-direction:column;padding:0 14px 12px}
-#groupShelf {flex:none;position:relative;font-size:13px}
-#groupShelf summary {position:relative;width:32px;height:32px;display:grid;place-items:center;list-style:none;border-radius:6px;cursor:pointer;color:var(--muted)}
+.group-head {position:relative;container-type:inline-size}
+#groupShelf {flex:none;position:static;font-size:13px;margin-inline:0}
+#groupShelf summary {position:relative;min-width:32px;min-height:32px;padding:0 9px;display:flex;align-items:center;justify-content:center;gap:6px;list-style:none;border-radius:7px;cursor:pointer;color:var(--text)}
 #groupShelf summary::-webkit-details-marker {display:none}
-#groupShelf summary:hover,#groupShelf[open] summary {background:var(--soft);color:var(--text)}
-#groupFileRequests {position:absolute;top:-3px;right:-3px;min-width:14px;height:14px;line-height:14px;text-align:center;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-size:10px}
-.group-file-pop {position:absolute;z-index:9;right:0;top:calc(100% + 6px);width:min(340px,70vw);max-height:min(54vh,420px);overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:12px;box-shadow:0 4px 24px #0005}
-.group-file-pop h3 {margin:0 0 5px;font-size:14px}
+#groupShelf summary:hover,#groupShelf[open] summary {background:var(--soft);color:var(--accent)}
+#groupFileRequests {position:absolute;top:-3px;right:-3px;min-width:16px;height:16px;line-height:16px;text-align:center;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-size:10px}
+.group-file-pop {position:absolute;z-index:9;right:8px;top:calc(100% + 6px);width:min(470px,calc(100% - 16px));max-height:min(63vh,540px);display:flex;flex-direction:column;gap:10px;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:12px;box-shadow:0 12px 32px #0004}
+.group-file-heading,.group-file-filters {display:flex;align-items:center;gap:8px;flex:none}
+.group-file-heading h3 {margin:0;font-size:15px}
+.group-file-heading button {margin-left:auto}
+.group-file-filters {flex-wrap:wrap}
+.group-file-filters input,.group-file-filters select {font-size:13px;flex:1 1 170px;min-width:0;width:100%}
+.group-file-filters select {flex-basis:142px}
+#groupFiles {min-height:42px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#groupFiles .group-file {padding:12px 3px;gap:6px}
+#groupFiles .group-file:last-child {border-bottom:0}
+#groupFiles .group-file-info {flex:1 1 100%;display:grid;gap:4px}
+#groupFiles .group-file .button {font-size:12px;padding:6px 10px;min-height:30px}
+#groupFiles .group-meta {font-size:12px;line-height:1.45}
+#groupFiles .group-file-caption {color:var(--muted);max-height:4.5em;overflow:auto;line-height:1.5}
+@container(max-width:480px){#groupShelf summary span,#groupGames span{display:none}#groupShelf summary{padding:0 4px}}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.reduce-motion) #groupShelf[open] .group-file-pop {animation:group-files-appear 140ms ease-out}
+}
+@keyframes group-files-appear {from{opacity:0;transform:translateY(-5px)}}
 #groupHistoryBar {display:flex;gap:12px}
 #groupScroll {min-height:0;flex:1;overflow:auto;padding:8px 0}
 #groupComposer textarea {min-width:0;flex:1}

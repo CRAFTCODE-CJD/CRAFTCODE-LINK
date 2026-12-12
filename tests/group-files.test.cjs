@@ -60,19 +60,46 @@ test('unaccepted invitations and attachment offers from one friend cannot exhaus
   for(let i=0;i<16;i++)await offer(sender).catch(()=>{});
   assert.equal(await offer(other),true,'another member can still offer a file');
 });
-async function groupFileFixture(t){
-  const base=await fs.mkdtemp(path.join(os.tmpdir(),'link-group-test-')),peers=[],servers=[];
-  t.after(async()=>{await Promise.allSettled(peers.map(p=>p.stop()));await Promise.all(servers.map(s=>new Promise(r=>s.close(r))));await fs.rm(base,{recursive:true,force:true,maxRetries:8,retryDelay:100});});
-  const cert=await createRoomCertificate();
+async function groupFileFixture(t,durable=false,temporaryRoot=os.tmpdir(),qa){
+  const root=await fs.realpath(temporaryRoot);
+  const base=qa?.base??await fs.mkdtemp(path.join(root,'link-group-test-')),peers=[],servers=[];
+  assert.equal(path.dirname(base),root);assert.equal(await fs.realpath(base),base);
+  assert.match(path.basename(base),/^link-group-test-[a-zA-Z0-9]{6}$/);
+  t.after(async()=>{
+    await Promise.allSettled(peers.map(p=>p.stop()));
+    await Promise.all(servers.map(s=>new Promise(r=>s.close(r))));
+    if(qa)return; // A restart test owns and cleans its shared directory.
+    assert.equal(path.dirname(base),root);assert.equal(await fs.realpath(base),base);
+    assert.match(path.basename(base),/^link-group-test-[a-zA-Z0-9]{6}$/);
+    await fs.rm(base,{recursive:true,force:true,maxRetries:8,retryDelay:100});
+  });
+  const cert=await createRoomCertificate(),key=qa?.key??randomBytes(32);
+  const encryption={
+    isEncryptionAvailable:()=>true,
+    encryptString(value){
+      const nonce=randomBytes(12),cipher=require('node:crypto').createCipheriv('aes-256-gcm',key,nonce);
+      return Buffer.concat([nonce,cipher.update(value,'utf8'),cipher.final(),cipher.getAuthTag()]);
+    },
+    decryptString(bytes){
+      const decipher=require('node:crypto').createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
+      decipher.setAuthTag(bytes.subarray(-16));
+      return Buffer.concat([decipher.update(bytes.subarray(12,-16)),decipher.final()]).toString('utf8');
+    }
+  };
   async function client(name){
     const directory=path.join(base,name),downloads=path.join(directory,'Downloads');await fs.mkdir(downloads,{recursive:true});
     let p={name,root:seed(),device:seed(),friends:[],dht:false,lan:''};
-    const s=new DirectService({store:{read:()=>p,write:x=>{p=x;}},nics:()=>[]});
-    s.start();peers.push(s);const io={directory,downloads:()=>downloads,choose:()=>s.selected,reveal:file=>{s.revealed=file;}};
-    s.groups.files=new GroupFiles(s.groups,io);return s;
+    const store=durable?new (require('../src/direct/identity.cjs').ProfileStore)(directory,encryption):{read:()=>p,write:x=>{p=x;}};
+    if(durable&&!store.read())store.write(p);
+    const s=new DirectService({store,nics:()=>[]});
+    const journal=new (require('../src/files/partial-journal.cjs').PartialJournal)(directory);
+    const io={directory,downloads:()=>downloads,choose:()=>s.selected,reveal:file=>{s.revealed=file;},journal:()=>journal};
+    if(durable)await journal.recover(downloads,require('../src/groups/store.cjs').groupResumeClaims(store,s.me||require('../src/direct/identity.cjs').publicCard(store.read())));
+    s.groups.files=new GroupFiles(s.groups,io);peers.push(s);s.start();return s;
   }
   async function connect(a,b){
-    a.setFriend(friend(b.me,'friend'));b.setFriend(friend(a.me,'friend'));
+    if(!a.contact(b.me.id))a.setFriend(friend(b.me,'friend'));
+    if(!b.contact(a.me.id))b.setFriend(friend(a.me,'friend'));
     const attach=(s,other,socket)=>s.attach(socket,'lan',socket.exportKeyingMaterial(32,'CRAFTCODE LINK LAN').toString('hex'),other.me.id,other.me.device);
     const listener=tls.createServer({key:cert.key,cert:cert.cert,minVersion:'TLSv1.3'},socket=>attach(a,b,socket));
     await new Promise(r=>listener.listen(0,'127.0.0.1',r));servers.push(listener);
@@ -84,11 +111,13 @@ async function groupFileFixture(t){
   const owner=await client('Host'),member=await client('Member'),outsider=await client('Other');
   await connect(owner,member);await connect(owner,outsider);
   const act=(s,op,args={})=>s.groups.command({op:'group-'+op,...args});
-  const {id}=await act(owner,'create',{name:'Friends'}),channel=owner.groups.authority(id).channels[0].id;
-  await act(owner,'invite',{id,person:member.me.id});await until(()=>member.groups.snapshot().invites.length);
-  await act(member,'answer',{id,accept:true});await until(()=>owner.groups.authority(id).members.length===2);
+  const {id}=qa?.restore?[...owner.groups.records.values()][0]:await act(owner,'create',{name:'Friends'}),channel=owner.groups.authority(id).channels[0].id;
+  if(!qa?.restore){
+    await act(owner,'invite',{id,person:member.me.id});await until(()=>member.groups.snapshot().invites.length);
+    await act(member,'answer',{id,accept:true});await until(()=>owner.groups.authority(id).members.length===2);
+  }
   const fileAction=(s,op,extra={})=>s.groups.files.command(op,{group:id,channel,...extra});
-  return {base,owner,member,outsider,connect,act,id,channel,fileAction};
+  return {base,owner,member,outsider,connect,act,id,channel,fileAction,client};
 }
 
 test('group files require host acceptance and recipient download, and the next owner really receives the verified bytes',{timeout:40000},async t=>{
@@ -268,4 +297,310 @@ test('restart cleans unreferenced group bytes and abandoned staging while retain
   const make=()=>new GroupFiles(groups,{directory}).blobs;
   const fenced=make();await fenced.verify(id,m);await assert.rejects(fenced.verify(id,m,stage),{code:'ENOENT'});
   groups.records.delete(id);await assert.rejects(make().verify(id,m),{code:'ENOENT'});
+});
+
+test('live group files cross two TLS connections without copying into owner storage',{timeout:240000},async t=>{
+  const {base,owner,member,outsider,act,id,channel,fileAction}=await groupFileFixture(t);
+  const source=process.env.LINK_QA_LOCAL_ARCHIVE||path.join(base,'large.bin');
+  if(!process.env.LINK_QA_LOCAL_ARCHIVE){
+    await fs.writeFile(source,randomBytes(1024));await fs.truncate(source,MAX+97);
+  }
+  member.selected=source;
+  await until(()=>member.groups.records.get(id)?.view);
+  await fileAction(member,'offer');
+  const [offer]=await fileAction(owner,'list'),ref={file:offer.id};
+  assert(offer.canAccept);
+  await fileAction(owner,'accept',ref);
+  assert.equal(owner.groups.authority(id).messages[channel]?.length||0,0);
+  await assert.rejects(fileAction(outsider,'list'));
+  await act(owner,'invite',{id,person:outsider.me.id});await until(()=>outsider.groups.snapshot().invites.length);
+  await act(outsider,'answer',{id,accept:true});await until(()=>outsider.groups.records.get(id)?.view);
+  const [f]=await fileAction(outsider,'list');assert(f.live&&f.canDownload);
+  await fileAction(outsider,'download',ref);await fileAction(outsider,'reveal',ref);
+  const hash=async filename=>{
+    const h=createHash('sha256');for await(const chunk of require('node:fs').createReadStream(filename))h.update(chunk);
+    return h.digest('hex');
+  };
+  assert.equal(await hash(source),await hash(outsider.revealed));
+  await fileAction(member,'withdraw',ref);await until(()=>!owner.groups.files.live.size);
+  assert.equal((await fileAction(outsider,'list')).length,0);
+});
+
+test('live offers respect host consent, source disconnect and legacy hosts',async t=>{
+  const {base,owner,member,id,fileAction}=await groupFileFixture(t);
+  member.selected=path.join(base,'large.bin');await fs.writeFile(member.selected,'sample');await fs.truncate(member.selected,MAX+1);
+  await until(()=>member.groups.records.get(id)?.view);
+  const link=member.groups.files.ownerLink(id);
+  link.largeGroupFiles=false;await assert.rejects(fileAction(member,'offer'),/LINK/);
+  link.largeGroupFiles=true;await fileAction(member,'offer');
+  const [pending]=await fileAction(owner,'list');
+  assert(!pending.canDownload&&pending.canAccept);
+  await fileAction(owner,'decline',{file:pending.id});
+  await until(()=>!member.groups.files.live.size);
+  await fileAction(member,'offer');
+  const [second]=await fileAction(owner,'list');await fileAction(owner,'accept',{file:second.id});
+  assert.equal(owner.groups.files.live.size,1);
+  link.socket.destroy();
+  await until(()=>!member.groups.files.live.size&&!owner.groups.files.live.size);
+});
+
+async function liveFixture(t){
+  const lab=await groupFileFixture(t,true);
+  const {base,owner,member,outsider,act,id,fileAction}=lab;
+  await act(owner,'invite',{id,person:outsider.me.id});await until(()=>outsider.groups.snapshot().invites.length);
+  await act(outsider,'answer',{id,accept:true});await until(()=>outsider.groups.records.get(id)?.view);
+  const source=path.join(base,'large-fixture.bin');
+  const handle=await fs.open(source,'wx');
+  try{
+    for(let i=0;i<33;i++)await handle.writeFile(randomBytes(1024**2));
+    await handle.writeFile(randomBytes(71));
+  }finally{await handle.close();}
+  member.selected=source;await fileAction(member,'offer');
+  const [offer]=await fileAction(owner,'list'),ref={file:offer.id};
+  await fileAction(owner,'accept',ref);
+  const hash=async filename=>{
+    const h=createHash('sha256');for await(const chunk of require('node:fs').createReadStream(filename))h.update(chunk);
+    return h.digest('hex');
+  };
+  return {...lab,source,ref,hash};
+}
+test('three-device group resume restores approved source, preserves pause and recovers after a second outage',{timeout:180000},async t=>{
+  let {owner,member,outsider,source,ref,fileAction,connect,client,hash,id,channel}=await liveFixture(t);
+  const rows=()=>outsider.groups.files.transferSnapshot();
+  const claim=()=>outsider.groups.files.recovery.get('download',ref.file);
+  const task=()=>outsider.groups.files.tasks.get(ref.file);
+  const journal=()=>outsider.groups.files.io.journal();
+  const download=fileAction(outsider,'download',ref);
+  await until(()=>task()?.done>=1024*1024);
+  await fileAction(outsider,'pause',ref);await download;
+  const offset=claim().claim.offset;
+  assert(offset>=1024*1024);assert(claim().paused);assert.equal(rows()[0].status,'paused');
+  assert.equal((await journal().pendingSummary()).pendingDownloads,1);
+  assert(!JSON.stringify(rows()).includes(source));
+  assert(!(await fs.readFile(member.groups.store.file)).includes(Buffer.from(source)));
+  assert(!(await fs.readFile(owner.groups.store.file)).includes(Buffer.from(source)));
+  assert.equal(owner.groups.files.recovery.get('share',ref.file).path,undefined);
+  await Promise.all([owner.stop(),member.stop(),outsider.stop()]);
+  owner=await client('Host');member=await client('Member');outsider=await client('Other');
+  assert.equal(claim().claim.offset,offset);
+  assert.equal((await journal().pendingSummary()).pendingDownloads,1);
+  const reads=[],peer=outsider.groups.files,original=peer.wire.request.bind(peer.wire);
+  peer.wire.request=(link,op,a,signal)=>{if(op==='read')reads.push(a.pos);return original(link,op,a,signal);};
+  await connect(owner,outsider);
+  const [offline]=await fileAction(outsider,'list');
+  assert.equal(offline.sourceOnline,false);assert.equal(offline.canDownload,false);
+  await connect(owner,member);await until(()=>owner.groups.files.live.has(ref.file));
+  assert(!task());assert.deepEqual(reads,[]);assert.equal(rows()[0].status,'paused');
+  const resumed=fileAction(outsider,'resume',ref);
+  await until(()=>task()?.done>=offset+1024*1024);
+  assert.equal(reads[0],offset);
+  member.groups.files.ownerLink(id).socket.destroy();
+  await resumed;
+  assert.equal(rows()[0].status,'reconnecting');
+  const second=claim().claim.offset;assert(second>offset);reads.length=0;
+  await connect(owner,member);await until(()=>owner.groups.files.live.has(ref.file));
+  await until(()=>reads.length);assert.equal(reads[0],second);
+  await until(()=>peer.saved.has([id,channel,ref.file].join('/')));
+  await fileAction(outsider,'reveal',ref);
+  assert.equal(await hash(source),await hash(outsider.revealed));
+  assert.equal((await journal().pendingSummary()).pendingDownloads,0);
+  assert(!claim());
+});
+test('paused live downloads release partial files on cancellation, revocation, block, corruption or withdrawal',{timeout:240000},async t=>{
+  for(const reason of ['cancel','channel','tampered','withdraw','block','withdraw-offline'])await t.test(reason,async t=>{
+    const {owner,member,outsider,ref,fileAction,id,act,channel,connect}=await liveFixture(t);
+    const peer=outsider.groups.files,journal=peer.io.journal();
+    const started=fileAction(outsider,'download',ref);
+    await until(()=>peer.tasks.get(ref.file)?.done>512*1024);
+    await fileAction(outsider,'pause',ref);await started;
+    const {claim}=peer.recovery.get('download',ref.file);
+    const {filename}=await journal.part(peer.io.downloads(),claim.token,claim.room);
+    if(reason==='cancel')await fileAction(outsider,'cancel',ref);
+    if(reason==='channel')await act(owner,'channel-access',{id,channel,access:'staff',allow:[member.me.id]});
+    if(reason==='withdraw')await fileAction(member,'withdraw',ref);
+    if(reason==='block'){
+      outsider.setFriend(friend(member.me,'friend'));outsider.forget(member.me.id,true);
+      assert(!(await fileAction(outsider,'list')).some(m=>m.id===ref.file));
+    }
+    if(reason==='withdraw-offline'){
+      const link=outsider.groups.link(owner.me.id,owner.me.device);
+      link.socket.destroy();
+      await until(()=>!owner.groups.link(outsider.me.id,outsider.me.device));
+      await fileAction(member,'withdraw',ref);
+      await until(()=>!owner.groups.files.live.has(ref.file));
+      await connect(owner,outsider);
+    }
+    if(reason==='tampered'){
+      const h=await fs.open(filename,'r+');
+      try{await h.write(Buffer.alloc(1024),0,1024,0);}finally{await h.close();}
+      await assert.rejects(fileAction(outsider,'resume',ref));
+    }
+    await until(async()=>!(await journal.pendingSummary()).pendingDownloads);
+    assert(!peer.recovery.get('download',ref.file));
+    await assert.rejects(fs.stat(filename),{code:'ENOENT'});
+    await assert.rejects(fileAction(outsider,'resume',ref));
+  });
+});
+
+
+test('pause during final group disk hash retains the last synchronized prefix',{timeout:120000},async t=>{
+  const {outsider,source,ref,fileAction,hash}=await liveFixture(t);
+  const peer=outsider.groups.files;
+  const started=fileAction(outsider,'download',ref);
+  const transfer=await until(()=>peer.tasks.get(ref.file)?.resume&&peer.tasks.get(ref.file));
+  const handle=transfer.shelf.incoming.get(transfer.file).file;
+  const stream=handle.createReadStream.bind(handle);
+  let paused;
+  handle.createReadStream=opts=>{
+    assert(transfer.finalizing);
+    paused=fileAction(outsider,'pause',ref);
+    return stream(opts);
+  };
+  await started;assert(paused);await paused;
+  const row=peer.recovery.get('download',ref.file);
+  assert(row.paused&&row.claim.offset>=28*1024**2);
+  assert.equal((await peer.io.journal().pendingSummary()).pendingDownloads,1);
+  await fileAction(outsider,'resume',ref);await fileAction(outsider,'reveal',ref);
+  assert.equal(await hash(source),await hash(outsider.revealed));
+});
+
+// Optional multi-process stress run. The caller creates a dedicated mkdtemp
+// directory containing only a random large-fixture.bin, reuses the same
+// disposable test key on each restart and removes its directory afterwards.
+if(process.env.LINK_QA_GROUP_SEGMENT)test('group payload survives process termination',{timeout:6*3600000},async t=>{
+  const base=await fs.realpath(process.env.LINK_QA_GROUP_SEGMENT);
+  const source=path.join(base,'large-fixture.bin'),stat=await fs.lstat(source);
+  assert(stat.isFile()&&stat.size>MAX);
+  const key=Buffer.from(process.env.LINK_QA_GROUP_TEST_KEY,'hex');assert.equal(key.length,32);
+  const restore=(await fs.readdir(base)).includes('Host');
+  const {owner,member,outsider,act,id,fileAction,channel}=await groupFileFixture(t,true,path.dirname(base),{base,key,restore});
+  const peer=outsider.groups.files;
+  if(!restore){
+    await act(owner,'invite',{id,person:outsider.me.id});await until(()=>outsider.groups.snapshot().invites.length);
+    await act(outsider,'answer',{id,accept:true});await until(()=>outsider.groups.records.get(id)?.view);
+    member.selected=source;await fileAction(member,'offer');
+    const [offer]=await fileAction(owner,'list');assert.equal(offer.size,stat.size);
+    await fileAction(owner,'accept',{file:offer.id});
+  }
+  const [offer]=await fileAction(owner,'list'),ref={file:offer.id};
+  assert.equal(offer.size,stat.size);
+  assert.equal(owner.groups.files.recovery.get('share',offer.id).path,undefined);
+  const started=Date.now();let peak=0,last=0;
+  const original=peer.recovery.get('download',ref.file);
+  console.log('Initial checkpoint: '+(original?.claim.offset||0));
+  const index=[id,channel,ref.file].join('/');
+  const timer=setInterval(()=>{
+    const task=peer.tasks.get(ref.file);
+    const n=task?.done||0;peak=Math.max(peak,process.memoryUsage().rss);
+    if(n-last>=256*1024**2){last=n;console.log('Checkpoint run: '+n+' bytes');}
+  },1000);
+  try{
+    if(!original)await fileAction(outsider,'download',ref);
+    while(!peer.saved.has(index)){
+      assert(peer.recovery.get('download',ref.file));
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+  }finally{clearInterval(timer);}
+  await fileAction(outsider,'reveal',ref);
+  assert.equal((await fs.stat(outsider.revealed)).size,stat.size);
+  const actual=createHash('sha256');
+  for await(const chunk of require('node:fs').createReadStream(outsider.revealed,{highWaterMark:1024**2}))actual.update(chunk);
+  assert.equal(actual.digest('hex'),offer.sha);
+  assert.equal((await peer.io.journal().pendingSummary()).pendingDownloads,0);
+  t.diagnostic('Bytes='+stat.size+' elapsedMsSinceRestart='+(Date.now()-started)+' SHA-256='+offer.sha+' peakRSS='+peak);
+});
+
+if(process.env.LINK_QA_GROUP_LARGE_ROOT)test('actual large group payloads cross two TLS connections in sequence',{timeout:6*3600000},async t=>{
+  const root=await fs.realpath(process.env.LINK_QA_GROUP_LARGE_ROOT);
+  for(const gib of [10,20])await t.test(gib+' GiB verified download',{timeout:3*3600000},async t=>{
+    const amount=gib*1024**3,space=await fs.statfs(root);
+    assert(space.bavail*space.bsize>=amount*2+8*1024**3,'Not enough free space for both files and reserve');
+    const {base,owner,member,outsider,act,id,fileAction}=await groupFileFixture(t,true,root);
+    await act(owner,'invite',{id,person:outsider.me.id});await until(()=>outsider.groups.snapshot().invites.length);
+    await act(outsider,'answer',{id,accept:true});await until(()=>outsider.groups.records.get(id)?.view);
+    member.selected=path.join(base,'large-fixture.bin');
+    const handle=await fs.open(member.selected,'wx'),expected=createHash('sha256');
+    try{
+      for(let pos=0;pos<amount;pos+=4*1024**2){
+        const bytes=randomBytes(4*1024**2);expected.update(bytes);
+        await handle.writeFile(bytes);
+      }
+      await handle.sync();
+    }finally{await handle.close();}
+    const sha=expected.digest('hex');
+    await fileAction(member,'offer');
+    const [offer]=await fileAction(owner,'list'),ref={file:offer.id};
+    assert.equal(offer.size,amount);assert.equal(offer.sha,sha);
+    await fileAction(owner,'accept',ref);
+    const start=Date.now();
+    let peak=0,last=0;
+    const timer=setInterval(()=>{
+      peak=Math.max(peak,process.memoryUsage().rss);
+      const n=outsider.groups.files.tasks.get(ref.file)?.done||0;
+      if(n-last>=512*1024**2){last=n;console.log('Group '+gib+' GiB: '+Math.floor(n/1024**2)+' MiB saved');}
+    },1000);
+    try{await fileAction(outsider,'download',ref);}
+    finally{clearInterval(timer);}
+    const elapsed=Date.now()-start;
+    await fileAction(outsider,'reveal',ref);
+    assert.equal((await fs.stat(outsider.revealed)).size,amount);
+    const actual=createHash('sha256');
+    for await(const chunk of require('node:fs').createReadStream(outsider.revealed,{highWaterMark:1024**2}))actual.update(chunk);
+    assert.equal(actual.digest('hex'),sha);
+    assert.equal(owner.groups.files.recovery.get('share',offer.id).path,undefined);
+    assert.equal((await outsider.groups.files.io.journal().pendingSummary()).pendingDownloads,0);
+    t.diagnostic('Bytes='+amount+' elapsedMs='+elapsed+' SHA-256='+sha+' peakRSS='+peak);
+  });
+});
+
+test('live group routing obeys publisher permissions, pending approvals and caption pagination',async t=>{
+  const {owner,member,outsider,ref,act,id,channel,fileAction}=await liveFixture(t);
+  await assert.rejects(act(member,'channel-access',{id,channel,access:'all',largePublish:'staff'}));
+  await act(owner,'role',{id,person:outsider.me.id,role:'admin'});
+  await until(()=>outsider.groups.records.get(id)?.view?.role==='admin');
+  await act(outsider,'channel-access',{id,channel,access:'all',largePublish:'staff'});
+  await until(()=>!member.groups.files.live.has(ref.file));
+  assert.equal((await fileAction(owner,'list')).length,0);
+  await assert.rejects(fileAction(member,'offer'));
+  const link=member.groups.files.ownerLink(id);
+  const spoof={id:randomUUID(),size:MAX+1,name:'pending.bin',sha:'a'.repeat(64)};
+  await assert.rejects(member.groups.files.wire.request(link,'live-offer',{group:id,channel,meta:spoof}));
+  await act(owner,'channel-access',{id,channel,access:'all',largePublish:'all'});
+  await until(()=>!member.groups.records.get(id).view.channels[0].largePublish);
+  await fileAction(member,'offer');
+  const [pending]=await fileAction(owner,'list');assert(pending.canAccept);
+  await act(owner,'channel-access',{id,channel,access:'all',largePublish:'staff'});
+  await assert.rejects(fileAction(owner,'accept',{file:pending.id}));
+  await act(owner,'channel-access',{id,channel,access:'all',largePublish:'all'});
+  const caption='界'.repeat(1024);
+  for(let i=0;i<16;i++){
+    const meta={...spoof,id:randomUUID()};
+    await member.groups.files.wire.request(link,'live-offer',{group:id,channel,meta,caption});
+    await fileAction(owner,'accept',{file:meta.id});
+  }
+  const list=await fileAction(outsider,'list');
+  assert.equal(list.length,16);assert(list.every(r=>r.caption===caption));
+  await act(owner,'clear',{id,channel});assert.equal((await fileAction(outsider,'list')).length,0);
+});
+test('a live download limits bandwidth during streaming and cancels pending pacing on pause',{timeout:120000},async t=>{
+  const {owner,member,outsider,ref,fileAction,hash,source}=await liveFixture(t);
+  const peer=outsider.groups.files;
+  const previous=outsider.library.streaming;
+  outsider.library.streaming=true;
+  const requested=[],call=peer.wire.request.bind(peer.wire);
+  peer.wire.request=(link,op,a,signal)=>{
+    if(op==='read')requested.push(performance.now());
+    return call(link,op,a,signal);
+  };
+  const started=fileAction(outsider,'download',ref);
+  await until(()=>requested.length>=4);
+  const delta=requested[3]-requested[0];
+  assert(delta>=1000,'Four 96 KiB requests must be paced during a stream');
+  await fileAction(outsider,'pause',ref);await started;
+  assert.equal(peer.reader.active,0);assert.equal(peer.wire.pending.size,0);
+  outsider.library.streaming=previous;
+  member.roomInfo=()=>null;owner.roomInfo=()=>null;
+  await fileAction(outsider,'resume',ref);await fileAction(outsider,'reveal',ref);
+  assert.equal(await hash(source),await hash(outsider.revealed));
+  t.diagnostic('First four requests with active stream: '+Math.round(delta)+' ms.');
 });

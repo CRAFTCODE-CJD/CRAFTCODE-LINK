@@ -12,7 +12,7 @@
 
 LINK is a desktop messenger for small, trusted groups of friends. Create a local profile, exchange a contact card once and accept the friend request. The same contact can then receive messages, files, calls and game invitations. There is no mandatory LINK cloud account or central message-history service.
 
-[What's new in 0.7.32](docs/RELEASE_0.7.32.md) · [Measured results and known limitations](QA_REPORT.md)
+[What's new in 0.8.0](docs/RELEASE_0.8.0.md) · [Measured results and known limitations](QA_REPORT.md)
 
 ![Direct chat in CRAFTCODE LINK with a demonstration conversation](docs/media/readme/chat.webp)
 
@@ -42,6 +42,22 @@ Use **? → Help** for the searchable Russian and English guide and four short, 
 | Voice room and screen sharing | Group text channels |
 | --- | --- |
 | [![A live voice room and shared screen on demonstration profiles](docs/media/readme/call.webp)](docs/media/readme/call.webp) | [![Group channels and the persistent friends sidebar](docs/media/readme/group.webp)](docs/media/readme/group.webp) |
+
+### Games and private playtests
+
+Open **Games** to browse the library, choose a drive or switch to **Big screen**. Both screenshots use demo profiles and games.
+
+![Game library and filters](docs/media/readme/library-desktop.webp)
+
+![Big screen mode](docs/media/readme/library-tv.webp)
+
+1. Choose **Create game**, enter the version and artwork, select a ZIP or standalone game folder, and pick the EXE. Review the files for credentials, saves and source code before publishing.
+2. Select individual friends or a group. Recipients need a confirmed connection to the publisher. Allow disk space for the original, temporary extraction and the publisher’s block cache.
+3. Players choose **Install** and a folder. LINK checks the signed manifest and file contents. **Play** requires separate confirmation. The signature identifies the publisher. Games run with the Windows user’s permissions, so only run games you trust.
+4. Updates reuse verified local blocks. Repacking game assets may still require downloading nearly the entire game. Rolling back does not guarantee save compatibility.
+5. Players can opt in to sharing verified blocks. The publisher must be online to authorize downloads. Revoking access stops new transfers and leaves installed copies on other devices.
+
+Click a local photo thumbnail in chat to open it. Scroll to zoom, use the arrows to browse, and press Esc to close.
 
 ### Example: start a call and keep chatting
 
@@ -85,7 +101,7 @@ Read the [security model](SECURITY.md), [privacy guide (RU)](docs/PRIVACY_RU.md)
 | Item | Current behavior |
 | --- | --- |
 | Files from disk | Up to 64 GiB per attachment in direct chats, media rooms and Game LAN on compatible versions. Keep the sender online while downloading and large source files unchanged. Offline encrypted copies (up to 256 MiB per file) and recordings have separate quotas. |
-| Hosted groups | Up to 32 members and 24 channels; group file storage is limited to 32 MiB per file, 64 files and 256 MiB total. The owner's running LINK hosts the saved group history and files. |
+| Hosted groups | Up to 32 members and 24 channels; group file storage is limited to 32 MiB per file, 64 files and 256 MiB total. Larger files up to 64 GiB are shared separately while the sender and group owner are online. Downloads can be paused and resumed. The owner's running LINK hosts the saved group history and files. |
 | Storage | New installations normally create `CRAFTCODE LINK Data` beside the application; upgrades keep the previous location. In **Settings → Storage** you can choose a different location, open folders, clean cache and explicitly delete verified unfinished downloads. Clearing a private chat can optionally remove its downloaded copies. Ordinary media room and Game LAN chats belong to the current session. Uninstall lets you keep the profile; separately saved downloads remain. If unresolved cleanup records remain, complete profile deletion stops rather than guessing which files to delete. |
 | Another PC | Export/import a password-protected `.cclprofile` to retain your identity and contacts. It creates a new device identity. Live cross-device history synchronization and Android are not released. |
 | Updates | **Open updates** appears above Help when a new release is available and is also always accessible from Help. The manager shows progress and speed, resumes interrupted downloads and verifies SHA-256. From 0.7.32, online update checks also authenticate the publisher's signed metadata from the official `.linkupdate` header before offering a newer official release. Installation is a separate confirmed action. |

@@ -43,6 +43,7 @@ FILE_GLOBS = [
     "link-test-reports*", "diagnosis_*.md", "diagnostics-*.json", "codex-clipboard-*",
 ]
 CONTENT = [
+    ("private game invitation", re.compile(rb"(?i)link-game(?:-request)?://[a-f0-9]{64}/")),
     ("private key", re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{8,}")),
     ("credential", re.compile(rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,}|AKIA[A-Z0-9]{16}|npm_[a-zA-Z0-9]{32,}|xox[baprs]-[a-zA-Z0-9-]{16,}|sk-(?:proj-|svcacct-)?[a-zA-Z0-9_-]{32,})\b")),
     ("credential in URL", re.compile(rb"https?://[A-Za-z0-9_.%-]{1,80}:[A-Za-z0-9_.%+-]{6,}@")),

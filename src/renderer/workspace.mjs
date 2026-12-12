@@ -1,4 +1,5 @@
 import {connectionStatus,paintConnectionStatus} from './connection-status.mjs';
+import {libraryPanel} from './library-panel.mjs';
 import {gamePanel} from './game-panel.mjs';
 import {privateChats} from './private-chat.mjs';
 import {groupPanel} from './groups.mjs';
@@ -19,9 +20,11 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       layout.closeDrawer();
       return state.session?.groupVoice?.group===group && state.session.groupVoice.channel===channel ? navigate('room') : openGroupVoice(group,channel);
     }});
-  const sections = {groups:'Группы',chats:'Чаты',game:'Игровая LAN',friends: 'Друзья', requests: 'Заявки', room: 'Комната',rooms:'Комнаты друзей'};
+  const library=libraryPanel({$,api:window.craftlink,openChat,openGroup,openGame:()=>navigate('game'),openRoom:()=>navigate('room')});
+  $('groupGames').onclick=()=>{library.forGroup(groups.selected);navigate('library');};
+  const sections = {library:'Игры',groups:'Группы',chats:'Чаты',game:'Игровая LAN',friends: 'Друзья', requests: 'Заявки', room: 'Комната',rooms:'Комнаты друзей'};
   $('openRoomWorkspace').onclick=()=>navigate('room');
-  const navigation = {groups:$('navGroups'),chats:$('navChats'),game:$('navGame'),friends: $('navFriends'), requests: $('navRequests'), room: $('navRoom'),rooms:$('navRooms')};
+  const navigation = {library:$('navLibrary'),groups:$('navGroups'),chats:$('navChats'),game:$('navGame'),friends: $('navFriends'), requests: $('navRequests'), room: $('navRoom'),rooms:$('navRooms')};
   let view = 'friends', filter = 'all', session, cinema = false, lastBook, lastRail;
   let queued = false, identity, clockTimer;
   const refreshingRequests=new Map();
@@ -54,6 +57,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
     refresh();
     if (focus) {
       let heading=$('directoryTitle');
+      if(view==='library')heading=$('libraryTitle');
       if(view==='room')heading=$('roomLabel');
       if(view==='chats')heading=$('dmConversation').hidden?$('dmListTitle'):$('dmTitle');
       if(view==='groups')heading=$('groupContent').hidden?$('groupWelcomeTitle'):$('groupChannelName');
@@ -232,7 +236,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
     $('cinemaBtn').textContent = cinema ? tr('Показать панели') : tr('Кинорежим');
     $('cinemaBtn').title=$('cinemaBtn').textContent;$('cinemaBtn').setAttribute('aria-label',$('cinemaBtn').title);
     $('roomPage').hidden = !inRoom;
-    $('directoryPage').hidden = inRoom || view==='chats' || view==='groups';
+    $('directoryPage').hidden = inRoom || view==='library' || view==='chats' || view==='groups';
     $('groupsPage').hidden = view!=='groups';
     groups.sync(view==='groups'||!!(inRoom && session?.groupVoice),inRoom?session?.groupVoice:null);
     $('messagesPage').hidden = view!=='chats';
@@ -312,8 +316,13 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       fill($('lobbyRoomList'),rooms.slice(0,3).map(r=>row(r)),'');
     }
     $('copyInviteBtn').textContent=tr(view==='game'?'Пригласить в звонок':'Пригласить');
+    library.sync(view==='library',data.local?direct.raw().me?.id:null,!!session);
+    if(view!=='library'){
+      const updates=data.local?direct.raw().libraryUpdates||0:0;
+      $('libraryBadge').hidden=!updates;$('libraryBadge').textContent=updates||'';
+    }
     game.draw(view==='game');
-    if (!inRoom && view!=='chats' && view!=='groups') drawBook(data);
+    if (!inRoom && view!=='chats' && view!=='groups' && view!=='library') drawBook(data);
   }
   function schedule() {
     if (queued) return;
@@ -325,6 +334,10 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
     for(const b of $('bookFilters').querySelectorAll('button')) b.setAttribute('aria-pressed',String(b.dataset.filter===value));
   }
   for(const [key,button] of Object.entries(navigation)) button.onclick = () => navigate(key);
+  window.addEventListener('link-game-invite',event=>{
+    library.forGroup(null);navigate('library');void library.invitation(event.detail);
+  });
+  $('navLibrary').onclick=()=>{library.forGroup(null);navigate('library');};
   $('navGroups').onclick=()=>{openGroup(groups.selected);if(layout.compact())layout.openDrawer();};
   $('homeDirectory').onclick=()=>navigate('friends');
   $('backToCall').onclick = () => navigate('room');

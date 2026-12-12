@@ -124,7 +124,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const id=selected,profileId=owner;
     const current=()=>selected===id && owner===profileId && !!friend() && visible;
     const doFile=(action,fields={})=>api.direct({op:'chat-attachment',id,profileId,action,...fields});
-    return {context:'dm',current,doFile,
+    return {context:'dm',name:friend()?.name,current,doFile,
       api:({op,id:messageId,requestId})=>doFile(op,messageId?{messageId}:{requestId}),
       async sendClip(kind,bytes){
         if(!current() || $('strictProxy').checked)throw Error(tr('Профиль LINK изменился. Откройте диалог снова.'));

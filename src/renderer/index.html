@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="help-center.css">
   <link rel="stylesheet" href="storage-controls.css">
   <link rel="stylesheet" href="game-launcher.css">
+  <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="invite-card.css">
 </head>
 <body>
@@ -58,6 +59,7 @@
     <button type="button" class="nav-item" id="navRequests" title="Заявки" aria-label="Заявки"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v13H3z M3 7l9 6 9-6"/></svg><span>Заявки</span><b id="requestBadge" class="request-count" aria-live="polite" hidden></b></button>
     <button type="button" class="nav-item" id="navRoom" title="Комната" aria-label="Комната"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H3z M8 21h8m-4-4v4"/></svg><span>Комната</span></button>
     <button type="button" class="nav-item" id="navRooms" title="Комнаты друзей" aria-label="Комнаты друзей"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="13" height="12" rx="3"/><path d="M8 16v3l4-3m6-8h1a2 2 0 0 1 2 2v9l-3-2"/></svg><span>Комнаты друзей</span></button>
+    <button type="button" class="nav-item" id="navLibrary" title="Игры" aria-label="Игры"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="4" height="16" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><path d="M17 5l4 14M3 9h4m3 0h4"/></svg><span>Игры</span><b id="libraryBadge" class="request-count" hidden></b></button>
     <button type="button" class="nav-item" id="navGame" title="Игровая LAN" aria-label="Игровая LAN"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l2 9-3 2-4-4H9l-4 4-3-2z M6 11h4m-2-2v4m7-2h1m2 2h1"/></svg><span>Игровая LAN</span><b id="gameBadge" class="request-count" hidden></b></button>
   </nav>
 </aside>
@@ -82,6 +84,7 @@
   <strong id="crumb">Друзья</strong>
 </header>
 <button type="button" id="contextScrim" aria-label="Закрыть список" tabindex="-1" hidden></button>
+<main id="libraryPage" aria-labelledby="libraryTitle" hidden></main>
 <section id="directoryPage" aria-labelledby="directoryTitle">
   <header class="directory-heading"><div><h1 id="directoryTitle" tabindex="-1">Друзья</h1><span id="directoryCount" class="field-help"></span></div><div id="bookFilters" role="group" aria-label="Показать"><button data-filter="all" aria-pressed="true">Все</button><button data-filter="online">В сети</button><button data-filter="favorite">Избранные</button><button data-filter="blocked">Заблокированные</button></div><button id="linkFriends" class="button button-primary">Добавить друга</button></header>
   <section id="gamePage" class="game-page" hidden>
@@ -135,7 +138,30 @@
     <div class="group-welcome" id="groupWelcome"><h2 id="groupWelcomeTitle">Пока нет групп</h2><p id="groupWelcomeText"></p><button type="button" id="groupBegin" class="button button-primary"></button></div>
     <div id="groupContent" hidden>
       <header class="group-head"><div class="group-head-text"><h2 id="groupChannelName" tabindex="-1"></h2><p id="groupConnection" class="group-connection" role="status"></p></div>
-        <details id="groupShelf" hidden><summary title="Файлы канала" aria-label="Файлы канала"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg><b id="groupFileRequests" hidden></b></summary><div class="group-file-pop"><h3>Файлы канала</h3><div id="groupFiles"></div></div></details>
+        <button id="groupGames" type="button" class="button button-ghost" title="Игры группы" aria-label="Игры группы"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l2 9-3 2-4-4H9l-4 4-3-2z M6 11h4m-2-2v4m7-2h1m2 2h1"/></svg><span>Игры</span></button>
+        <details id="groupShelf" hidden>
+          <summary title="Файлы канала" aria-label="Файлы канала"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg><span>Файлы</span><b id="groupFileRequests" hidden></b></summary>
+          <section class="group-file-pop" aria-labelledby="groupFilesTitle">
+            <div class="group-file-heading">
+              <h3 id="groupFilesTitle">Файлы канала</h3><span id="groupFileCount" class="group-meta" role="status"></span>
+              <button type="button" class="icon-button" id="groupFilesClose" title="Закрыть" aria-label="Закрыть"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg></button>
+            </div>
+            <div class="group-file-filters">
+              <input id="groupFileSearch" type="search" maxlength="160" placeholder="Имя файла, автор, подпись" aria-label="Поиск файлов" autocomplete="off">
+              <select id="groupFileFilter" aria-label="Фильтр файлов">
+                <option value="all">Все файлы</option>
+                <option value="archive">Архивы</option>
+                <option value="build">Сборки и установщики</option>
+                <option value="media">Фото, видео и аудио</option>
+                <option value="large">Больше 32 МиБ</option>
+                <option value="saved">Сохранённые</option>
+                <option value="pending">Ожидают принятия</option>
+                <option value="active">В процессе</option>
+              </select>
+            </div>
+            <div id="groupFiles"></div>
+          </section>
+        </details>
         <button type="button" class="icon-button" id="groupRosterToggle" title="Список участников" aria-label="Список участников" aria-controls="groupRoster" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/></svg></button>
       </header>
       <div id="groupText" class="link-chat">

@@ -17,7 +17,7 @@ class Groups {
     this.viewVersions=new Map();this.fileVersions=new Map();this.routes=new WeakMap();this.routeSerial=0;
   }
   start(){
-    try{this.store.start(this.s.me);this.active=true;}
+    try{this.store.start(this.s.me);this.active=true;this.files?.start?.();}
     catch(error){this.active=false;this.s.issue=error.message;}
   }
   changed(id){
@@ -103,6 +103,7 @@ class Groups {
   }
   announce(l){
     if(!this.fileAllowed(l))return;
+    this.files?.wake?.();
     this.memberConnectionChanged(l.card.id);
     for(const r of this.records.values()){
       if(this.mine(r)){
@@ -178,7 +179,9 @@ class Groups {
       if(!M.member(r.group,person))throw M.denied();
       return this.handlers.get(action)({group:r.group,person,device,args,link});
     }
-    return this.modify(r.id,g=>M.change(g,person,action,args,id=>this.friend(id)));
+    const result=this.modify(r.id,g=>M.change(g,person,action,args,id=>this.friend(id)));
+    if(action==='clear')this.files?.clearChannel?.(r.id,args.channel);
+    return result;
   }
   async request(id,action,args={}){
     const r=this.records.get(id);if(!r||!this.active || this.s.strict || this.s.paused)throw M.denied();
@@ -359,17 +362,17 @@ class Groups {
         }
       }else if(r.owner===person && !r.move){
         this.store.remove(r.id);this.changed(r.id);
-      }
+      }else if(this.s.blocked(person))this.files?.permissionsChanged?.(r.id);
     }
   }
-  tick(){this.handoff.tick();}
-  async close(){
+  tick(){this.handoff.tick();this.files?.wake?.();}
+  async close(preserveDownloads=true){
     this.avatarReads.clear();
     this.viewVersions.clear();this.fileVersions.clear();
     this.inviteRates.clear();
     this.directory.close();
     this.active=false;for(const p of [...this.pending.values()])p.done(offline());
-    this.handoff.close();try{await this.files?.close();}finally{this.store.close();}
+    this.handoff.close();try{await this.files?.close(preserveDownloads);}finally{this.store.close();}
   }
 }
 module.exports={Groups};

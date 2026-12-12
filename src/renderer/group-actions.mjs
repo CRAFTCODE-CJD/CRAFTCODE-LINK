@@ -104,7 +104,9 @@ export function groupActions({$,context,command,confirmAction,selectGroup,showPa
   function channelFields(group,channel) {
     return [{key:'access',label:'Кому доступен канал',value:channel?.access||'all',
       options:[['all',tr('Всем участникам')],['staff',tr('Администраторам и выбранным участникам')]]},
-      {key:'allow',label:'Дополнительные участники',checks:group.members.filter(m=>m.role==='member'),value:channel?.allow||[]}];
+      {key:'allow',label:'Дополнительные участники',checks:group.members.filter(m=>m.role==='member'),value:channel?.allow||[]},
+      ...(channel?.type==='text'?[{key:'largePublish',label:'Кто может публиковать файлы больше 32 МиБ',value:channel.largePublish||'all',
+        options:[['all',tr('Все участники канала')],['staff',tr('Владелец и администраторы')]]}]:[])];
   }
   function create(){
     editorFor('Создать группу','Создать',[{key:'name',label:'Название группы',max:60,validate:groupNameError,hint:'До 60 символов. Название видно всем участникам.'}],async ({name})=>{
@@ -224,7 +226,8 @@ export function groupActions({$,context,command,confirmAction,selectGroup,showPa
         item('Переименовать канал',()=>editorFor('Переименовать канал','Сохранить',[{key:'name',label:'Название канала',value:channel.name}],
           ({name})=>command('group-channel-rename',{id,channel:channel.id,name})));
         item('Доступ к каналу',()=>editorFor('Доступ к каналу','Сохранить',channelFields(group,channel),
-          ({access,allow})=>command('group-channel-access',{id,channel:channel.id,access,allow:access==='staff'?allow:[]})));
+          ({access,allow,largePublish})=>command('group-channel-access',{id,channel:channel.id,access,allow:access==='staff'?allow:[],
+            ...(largePublish?{largePublish}:{})})));
         if(channel.type==='text')item('Очистить историю канала',()=>confirm('Очистить историю у всех участников?',channel.name,'Очистить историю канала',()=>command('group-clear',{id,channel:channel.id}),true),locked,true);
         item('Удалить канал',()=>confirm('Удалить канал?',channel.name,'Удалить канал',()=>command('group-channel-delete',{id,channel:channel.id}),true),locked,true);
       }

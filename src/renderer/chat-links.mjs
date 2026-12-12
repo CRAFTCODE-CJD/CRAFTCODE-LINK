@@ -22,6 +22,14 @@ export function chatLinks(log,onError,options){
     }
   }
   function render(body,text){
+    const invitation=/^link-game(?:-request)?:\/\/([0-9a-f]{64}\/[0-9a-f-]{36}\/(?:playtest|release))\/([0-9a-f]{64})$/.exec(text.trim());
+    if(invitation){
+      const open=document.createElement('button');open.type='button';open.className='button button-secondary';
+      open.textContent=text.trim().startsWith('link-game-request:')?tr('Запрос доступа к игре'):tr('Открыть приглашение в игру');
+      open.textContent+=' · '+invitation[2].slice(0,8);
+      open.onclick=()=>window.dispatchEvent(new CustomEvent('link-game-invite',{detail:{key:invitation[1],buildId:invitation[2]}}));
+      return open;
+    }
     const parts=splitAddresses(text),first=parts.find(p=>p.href);
     if(!first){appendChatText(body,text);return;}
     for(const part of parts){if(part.href)body.append(anchor(part));else appendChatText(body,part.text);}
