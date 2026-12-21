@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      release_assets:
+        description: 'Optional JSON mapping of all release filenames to [numeric asset ID, SHA-256]. Requires both installer inputs.'
+        required: false
+        type: string
       setup_asset:
         description: 'Optional GitHub release asset ID to test instead of building the installer'
         required: false
@@ -24,6 +28,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify-assets:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_assets != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download and independently hash all six release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ASSETS: ${{ inputs.release_assets }}
+          SETUP_ID: ${{ inputs.setup_asset }}
+          SETUP_SHA: ${{ inputs.setup_sha256 }}
+        shell: python
+        run: |
+          import hashlib, json, os, re, subprocess
+          expected = json.loads(os.environ["RELEASE_ASSETS"])
+          suffixes = {"Setup-x64.exe", "Portable-x64.zip", "Offline-x64.linkupdate",
+                      "Source.zip", "SHA256SUMS.txt", "Update-Code.txt"}
+          setup, = [name for name in expected if name.endswith("Setup-x64.exe")]
+          prefix = setup.removesuffix("Setup-x64.exe")
+          if not re.fullmatch(r"CRAFTCODE-LINK-[0-9]+\.[0-9]+\.[0-9]+-", prefix):
+              raise ValueError("Invalid version")
+          if set(expected) != {prefix + s for s in suffixes}:
+              raise ValueError("Unexpected release file set")
+          if expected[setup] != [int(os.environ["SETUP_ID"]), os.environ["SETUP_SHA"]]:
+              raise ValueError("Installer does not match the Windows test")
+          root = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/releases/assets/"
+          for name, (asset, sha) in sorted(expected.items()):
+              if type(asset) is not int or asset <= 0 or not re.fullmatch("[0-9a-f]{64}", sha):
+                  raise ValueError("Invalid asset ID or digest")
+              url = root + str(asset)
+              meta = json.loads(subprocess.check_output(["gh", "api", url]))
+              if meta["name"] != name or meta["state"] != "uploaded" or meta["digest"] != "sha256:" + sha:
+                  raise ValueError("Asset metadata mismatch for " + name)
+              with subprocess.Popen(["gh", "api", url, "-H", "Accept: application/octet-stream"],
+                                    stdout=subprocess.PIPE) as stream:
+                  total, digest = 0, hashlib.sha256()
+                  while chunk := stream.stdout.read(262144):
+                      total += len(chunk)
+                      digest.update(chunk)
+                  if stream.wait() or total != meta["size"] or digest.hexdigest() != sha:
+                      raise ValueError("Downloaded bytes mismatch for " + name)
+              print(name, asset, total, sha, flush=True)
+
   check:
     runs-on: windows-2025
     timeout-minutes: 40

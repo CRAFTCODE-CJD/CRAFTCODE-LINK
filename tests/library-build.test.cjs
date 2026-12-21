@@ -8,7 +8,9 @@ const {plan,install,verifyInstallation}=require('../src/library/install.cjs');
 
 const card={title:'Demo',description:'Closed test',version:'1',changes:'',requirements:'Windows',art:[]};
 async function fixture(t){
-  const base=await fs.mkdtemp(path.join(os.tmpdir(),'link-build-'));
+  // Windows CI can expose TEMP through its 8.3 alias. Resolve the parent
+  // once, just as Library.addRoot does, before making the isolated tree.
+  const base=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'link-build-'));
   t.after(()=>fs.rm(base,{recursive:true,force:true,maxRetries:5}));
   const [folder,cache,destination,versions]=await Promise.all(['game','author','reader','versions'].map(async name=>{
     const p=path.join(base,name);await fs.mkdir(p);return p;

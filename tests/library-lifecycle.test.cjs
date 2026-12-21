@@ -18,7 +18,9 @@ test('launch consent is bound to the displayed installed version and build',asyn
 });
 
 async function setup(t,program=Buffer.from('fixture')){
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-game-'));
+  // Windows CI can expose TEMP through its 8.3 alias. Resolve the parent
+  // once, just as Library.addRoot does, before making the isolated tree.
+  const root=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'link-game-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const project=path.join(root,'One'),target=path.join(root,'Two'),staging=path.join(root,'Staging');
   const blocks=path.join(project,'blocks'),versions=path.join(project,'versions');
