@@ -81,6 +81,7 @@ async function runDesktop(){
     assert.ok(await js('document.querySelector("#releaseRail").checkVisibility() && document.querySelector("#releaseRail").getBoundingClientRect().bottom <= document.querySelector("#networkHelpBtn").getBoundingClientRect().top'));
     await js('document.querySelector("#releaseRail").click()');
     await until('document.querySelector("#updatesDialog").open');
+    assert.match(await js('document.querySelector("#releaseVersions").textContent'),/→\s+99\.1\.0/);
     await js('document.querySelector("#releaseAutomatic").click()');
     await until('(async()=>!(await window.craftlink.releases({op:"state"})).automatic)()');
     errorResponse=true;await js('document.querySelector("#githubCheck").click()');

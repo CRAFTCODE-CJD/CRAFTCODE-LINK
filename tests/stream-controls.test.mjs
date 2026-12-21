@@ -88,3 +88,21 @@ test('economy preview policy is local-only, respects visibility and keeps remote
   assert(!visualSinkAllowed({...screen,own:false,mode:'always',visible:false}));
   assert.equal(localPreviewMode('other'),'auto');assert.equal(localPreviewMode('off'),'off');
 });
+
+test('steady game capture is opt-in, keeps source size and tolerates a rejected minimum',async()=>{
+  const {gameCadence}=await import('../src/renderer/stream-profile.mjs');
+  const profile=streamProfile('1440p60','motion',4);
+  const old={width:{max:2560},height:{max:1440},frameRate:{ideal:60,max:60}};
+  let calls=0;
+  const track={readyState:'live',getConstraints:()=>old,applyConstraints:async c=>{
+    calls++;assert.deepEqual(c,{...old,frameRate:{ideal:60,max:60,min:60}});
+    if(calls>1)throw Error('overconstrained');
+  }};
+  assert.equal(await gameCadence(track,{...profile,content:'detail'}),false);
+  assert.equal(await gameCadence(track,{...profile,fps:30}),false);
+  assert.equal(calls,0);
+  assert.equal(await gameCadence(track,profile),true);
+  assert.equal(await gameCadence(track,profile),false);
+  assert.equal(old.frameRate.min,undefined);
+  assert.equal(calls,2);assert.equal(profile.bitrate,4000000);
+});

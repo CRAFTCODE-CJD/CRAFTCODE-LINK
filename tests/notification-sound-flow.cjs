@@ -123,14 +123,30 @@ module.exports=async function checkSounds(page,ids){
   assert.deepEqual(await played(),['message','ring','ring'],'blocked contact remains silent after hangup');
   await page.evaluate(()=>{cues.blocked=false;roomFixture.refresh();});
   await page.click('#settingsBtn');await page.click('[data-pane="connection"]');
+  await page.locator('#cuePanel').scrollIntoViewIfNeeded();
+  await capture('sound-settings');
+  await page.locator('#cueVolume').focus();await page.keyboard.press('Home');
+  assert.equal(await page.locator('#cuePercent').innerText(),'0%');
+  await page.click('#previewEndedCue');
+  assert(await page.locator('#cueFeedback').innerText());
+  await page.locator('#cueVolume').focus();
+  for(let n=0;n<7;n++)await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('#cuePercent').innerText(),'35%');
+  await page.uncheck('#cueJoined');
+  await page.click('#previewJoinedCue');await page.click('#previewEndedCue');
+  await page.waitForFunction(()=>cues.played.at(-1)==='ended');
+  assert.deepEqual((await played()).slice(-2),['joined','ended']);
+  await page.waitForSelector('#previewEndedCue[aria-pressed=false]');
+  assert.equal(await page.isChecked('#cueJoined'),false);
+  await page.check('#cueJoined');
   await page.uncheck('#cueMessages');
   await page.evaluate(()=>cues.message());
-  assert.deepEqual(await played(),['message','ring','ring']);
+  assert.deepEqual(await played(),['message','ring','ring','joined','ended']);
   await page.click('#previewMessageCue');
-  await page.waitForFunction(()=>cues.played.length===4);
+  await page.waitForFunction(()=>cues.played.length===6);
   await page.check('#cueMessages');await page.check('#dnd');
   await page.evaluate(()=>cues.message());
-  assert.deepEqual(await played(),['message','ring','ring','message'],'explicit preview and DND');
+  assert.deepEqual(await played(),['message','ring','ring','joined','ended','message'],'explicit preview and DND');
   await page.uncheck('#dnd');await page.uncheck('#cueEnabled');
   await page.click('#closeSettingsDialog');await page.evaluate(()=>cues.call());
   await page.waitForSelector('#peerCallDialog[open]');await page.click('#peerReject');
@@ -145,7 +161,7 @@ module.exports=async function checkSounds(page,ids){
   assert.equal(await page.locator('#peerCallTitle').textContent(),process.env.LINK_QA_LANG==='en'?'Connecting…':'Подключаемся…');
   const measures=await page.evaluate(async()=>{
     const ctx=new OfflineAudioContext(1,1,32000);
-    return Promise.all(['message','ring'].map(async name=>{
+    return Promise.all(['message','ring','joined','ended'].map(async name=>{
       const data=await (await fetch('assets/'+name+'.wav')).arrayBuffer();
       const decoded=await ctx.decodeAudioData(data);
       const frames=decoded.getChannelData(0);
@@ -161,7 +177,7 @@ module.exports=async function checkSounds(page,ids){
   }
   // The call is still negotiating, but taking it must stop every ring.
   await new Promise(resolve=>setTimeout(resolve,4300));
-  assert.deepEqual(await played(),['message','ring','ring','message','ring']);
+  assert.deepEqual(await played(),['message','ring','ring','joined','ended','message','ring']);
   await page.click('#peerReject');
   await page.waitForSelector('#peerCallDialog',{state:'hidden'});
   await page.evaluate(()=>roomFixture.enter());
@@ -177,5 +193,17 @@ module.exports=async function checkSounds(page,ids){
   await page.keyboard.press('Escape');
   await page.waitForSelector('#peerCallDialog',{state:'hidden'});
   assert(await page.locator('#leaveBtn').isVisible());
+  await page.evaluate(()=>{
+    const key='craftlink.settings.v1',saved=JSON.parse(localStorage.getItem(key));
+    saved.cueEnabled=false;saved.cueMessages=true;delete saved.cueJoined;delete saved.cueEnded;
+    localStorage.setItem(key,JSON.stringify(saved));
+  });
+  await page.reload();
+  await page.click('#settingsBtn');await page.click('[data-pane="connection"]');
+  assert.equal(await page.isChecked('#cueEnabled'),false);
+  assert.equal(await page.isChecked('#cueMessages'),true);
+  assert.equal(await page.isChecked('#cueJoined'),false);
+  assert.equal(await page.isChecked('#cueEnded'),false);
+  assert((await page.locator('#cueVolume').boundingBox()).height>=24);
   console.log('PASS notification cues: foreground DM, unknown and blocked senders, profile change, bursts, incoming ring repeats and stops, settings, DND, real decoded WAV.',JSON.stringify(measures));
 };

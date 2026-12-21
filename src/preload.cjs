@@ -1,9 +1,37 @@
 'use strict';
 
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils, sharedTexture } = require('electron');
 
 const invoke = (name, value) => ipcRenderer.invoke(`craftlink:${name}`, value);
+// The sandbox receives a transferable VideoFrame, never a Windows handle.
+const gameTokens=new Set();
+const nativeFrames=typeof sharedTexture?.setSharedTextureReceiver==='function';
+if(nativeFrames){
+  sharedTexture.setSharedTextureReceiver(async({importedSharedTexture:texture},token)=>{
+    let frame;
+    try{
+      if(!gameTokens.has(token))return;
+      frame=texture.getVideoFrame();
+      window.postMessage({kind:'link-wgc',token,frame},'*',[frame]);
+      frame=null;
+    }catch{
+      window.postMessage({kind:'link-wgc',token,ended:true},'*');
+    }finally{frame?.close();texture.release();}
+  });
+  ipcRenderer.on('craftlink:wgc-ended',(_,token)=>{
+    if(gameTokens.delete(token))window.postMessage({kind:'link-wgc',token,ended:true},'*');
+  });
+}
 const api = {
+  async gameCapture(options){
+    if(!nativeFrames)return false;
+    const {op,token}=options;
+    if(op==='stop')gameTokens.delete(token);
+    if(op==='start')gameTokens.add(token);
+    let ok=false;
+    try{return ok=await invoke('game-capture',options);}
+    finally{if(op==='start'&&!ok)gameTokens.delete(token);}
+  },
   // Obtain disk paths only from actual File objects supplied by Chromium.
   // A pasted bitmap has no path and is sent as a bounded in-memory attachment.
   async offerSelectedFile(target,file,caption='') {
@@ -26,6 +54,7 @@ const api = {
   graphicsStatus: () => invoke('graphics-status'),
   saveGraphics: value => invoke('graphics-save',value),
   restartGraphics: () => invoke('graphics-restart'),
+  restartPlayback: enable => invoke('graphics-playback',enable),
   openBorderSettings: () => invoke('capture-border-settings'),
   recordingPrivacy: action => invoke('recording-privacy',action),
   lanCamera: (action,{room,requestId}) => invoke('lan-camera',{action,room,requestId}),
@@ -36,6 +65,7 @@ const api = {
   sendSignal: (options) => invoke('send-signal', options),
   sendChat: (options) => invoke('send-chat', options),
   setPresence: (options) => invoke('set-presence', options),
+  play: options=>invoke('play',options),
   streamAudio: (op,token) => invoke('stream-audio',{op,token}),
   sources: type => invoke('sources', type),
   selectSource: (options) => invoke('select-source', options),

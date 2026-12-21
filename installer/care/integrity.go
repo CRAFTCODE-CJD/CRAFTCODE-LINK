@@ -33,7 +33,7 @@ func verifyBuildInventory(root string) error {
 	if len(inventory) == 0 {
 		return nil
 	}
-	if len(inventory) > 64 {
+	if len(inventory) > 128 { // src/install-integrity.cjs
 		return inconsistentPayload
 	}
 	names, err := paths()
@@ -44,7 +44,7 @@ func verifyBuildInventory(root string) error {
 	for _, name := range names {
 		allowed[name] = true
 	}
-	for _, name := range []string{"BUILD-INFO.json", "CRAFTCODE-LINK.exe", "resources/app/package.json", "resources/app/bin/link-peer-turn.exe", "resources/app/bin/link-audio.exe", "resources/app/bin/link-game.exe", "resources/app/bin/wintun.dll", "resources/app/bin/link-route-watch.exe"} {
+	for _, name := range []string{"BUILD-INFO.json", "CRAFTCODE-LINK.exe", "resources/app/package.json", "resources/app/bin/link-peer-turn.exe", "resources/app/bin/link-audio.exe", "resources/app/bin/link-play.exe", "resources/app/bin/link-game.exe", "resources/app/bin/wintun.dll", "resources/app/bin/link-route-watch.exe"} {
 		if _, present := inventory[name]; !present {
 			return inconsistentPayload
 		}

@@ -1,13 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:02.750
+00:00.000 --> 00:03.000
 Open Game LAN and create a session.
 
-00:02.750 --> 00:05.750
+00:03.000 --> 00:06.000
 Invite a friend to the game room.
 
-00:05.750 --> 00:09.750
+00:06.000 --> 00:10.000
 Your friend accepts the invitation themselves.
 
-00:09.750 --> 00:14.000
+00:10.000 --> 00:14.500
 Arrange the match in chat. The game network is still off.
+
+00:14.500 --> 00:18.750
+Choose Chat only to check network status. To play, enable the game network separately on each PC.

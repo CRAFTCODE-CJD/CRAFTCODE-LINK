@@ -10,6 +10,7 @@ const invalid=()=>{throw Error('LIBRARY_INVALID_BUILD');};
 const busy=()=>{throw Error('LIBRARY_BUSY');};
 const versions=row=>[row.current,row.previous,...(row.archive||[])].filter(Boolean);
 
+const assets=row=>[...row.envelope.header.card.art,...(row.trailer?.media.blocks||[])];
 function references(installed,publication){
   const documents=new Map(),blocks=new Map();
   for(const record of installed.concat(publication?[publication]:[])){
@@ -25,7 +26,7 @@ async function published(lib,row){
   if(!row.own)return null;
   const header=row.envelope.header;
   const {build}=await lib.edition(row);
-  return {build,buildId:header.buildId,art:header.card.art};
+  return {build,buildId:header.buildId,art:assets(row)};
 }
 function location(project,sha,doc){
   if(typeof sha!=='string'||!/^[a-f0-9]{64}$/.test(sha))invalid();
@@ -230,7 +231,7 @@ async function afterPublish(lib,key,old,row){
     const stale=references([]);
     const h=old.envelope.header;
     await includePartial(stale,project,h);
-    for(const sha of h.card.art)stale.blocks.set(sha,undefined);
+    for(const sha of assets(old))stale.blocks.set(sha,undefined);
     const keep=references(versions(row),await published(lib,row));
     ensureCurrent(lib,key,row,job);
     await collect(project,stale,keep);
@@ -241,7 +242,7 @@ async function discardPublication(project,created,old){
   if(old){
     const header=old.envelope.header;
     await includePartial(keep,project,header);
-    for(const sha of header.card.art)keep.blocks.set(sha,undefined);
+    for(const sha of assets(old))keep.blocks.set(sha,undefined);
   }
   await collect(project,created,keep);
 }

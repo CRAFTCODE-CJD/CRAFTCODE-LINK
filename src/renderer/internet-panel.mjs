@@ -26,7 +26,22 @@ export function internetPanel({routeCue,localActive,showRequests,switchFromLink,
   const name=()=>profileName(account.status!=='signed-out' ? account.id : '', settings.profileNames, settings.name);
   const busy=()=>Boolean(state.session || state.starting || entry?.changing());
   const err=e=>{ const msg=(e?.message || String(e)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''); $('onlineError').hidden=false; $('onlineError').textContent=msg; };
-  const {play,hush,refresh:refreshSounds}=notificationSounds({state,settings,routeCue});
+  const previews=[...$('cuePanel').querySelectorAll('[data-cue]')];
+  const {play,hush,refresh:refreshSounds,stopPreview}=notificationSounds({state,settings,routeCue,
+    onPreview(kind,reason){
+      for(const button of previews){
+        const selected=button.dataset.cue===kind;
+        button.setAttribute('aria-pressed',String(selected));
+        button.title=selected?tr('Остановить предпросмотр'):button.getAttribute('aria-label');
+      }
+      $('cueFeedback').textContent=reason?tr({
+        volume:'Увеличьте громкость сигналов, чтобы услышать пример.',
+        muted:'Сначала включите входящий звук.',
+        sharing:'Прослушивание недоступно во время трансляции.',
+        unavailable:'Не удалось воспроизвести сигнал. Проверьте устройство вывода.'
+      }[reason]):'';
+    }
+  });
   let ringingToken;
   function ringFor(prompt,kind){
     if(settings.dnd || !prompt || ringingToken===prompt.token)return;
@@ -189,11 +204,25 @@ export function internetPanel({routeCue,localActive,showRequests,switchFromLink,
     if(account.mutual(target)) {err(tr('Этот друг уже есть в ваших контактах.'));return;}
     if(account.contacts.get(target)?.asked) {err(tr('Заявка уже отправлена. Ждём ответа друга.'));return;}
     account.add(target).then(()=>{$('contactJid').value='';if($('internetDialog').dataset.mode==='add'){closeDialog('internetDialog');showRequests();}toast(tr('Запрос отправлен.'));}).catch(err);});
-  for(const [id,setting] of [['cueEnabled','cueEnabled'],['cueMessages','cueMessages'],['strictProxy','proxyOnly']]){
+  for(const [id,setting] of [['cueEnabled','cueEnabled'],['cueMessages','cueMessages'],['cueJoined','cueJoined'],['cueEnded','cueEnded'],['strictProxy','proxyOnly']]){
     $(id).checked=settings[setting];$(id).addEventListener('change',()=>{settings[setting]=$(id).checked;saveSettings();refreshSounds();});}
-  $('cueVolume').value=String(settings.cueVolume);$('cueVolume').addEventListener('input',()=>{settings.cueVolume=Number($('cueVolume').value);saveSettings();refreshSounds();});
-  action('previewCue',()=>play('ring',true));
-  action('previewMessageCue',()=>play('message',true));
+  const level=$('cueVolume');
+  level.value=String(settings.cueVolume);
+  function showLevel(){
+    level.style.setProperty('--filled',level.value+'%');
+    $('cuePercent').value=level.value+'%';
+    level.setAttribute('aria-valuetext',level.value+'%');
+    $('cueFeedback').textContent='';
+  }
+  showLevel();
+  level.addEventListener('input',()=>{settings.cueVolume=Number(level.value);showLevel();saveSettings();refreshSounds();});
+  for(const b of previews){
+    b.title=b.getAttribute('aria-label');
+    b.setAttribute('aria-pressed','false');
+    action(b.id,()=>play(b.dataset.cue,true));
+  }
+  $('settingsDialog').addEventListener('close',()=>{stopPreview();showLevel();});
+  $('settingsDialog').addEventListener('click',e=>{if(e.target.closest('[data-pane]'))stopPreview();});
   setInterval(()=>{try{room.monitor();}catch{}},6000);
   render();
   

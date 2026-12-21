@@ -1,0 +1,230 @@
+#playDialog {
+  width:min(494px,calc(100vw - 32px));max-height:calc(100dvh - 28px);overflow:auto;
+  color:var(--text);border-color:var(--border);padding:21px 23px;
+  background:radial-gradient(ellipse 380px 172px at 3% 0,color-mix(in srgb,var(--accent) 8%,transparent),transparent),var(--panel);
+}
+#playDialog .modal-header,.play-selection,.play-grant,.play-offer-row,.play-buttons,.play-keys,.play-keys div:not([hidden]),
+#playShortcuts>div:not([hidden]) {display:flex;align-items:center;gap:12px}
+#playDialog .modal-header {margin:0 0 18px;justify-content:flex-start}
+#playDialog .icon,#playBar .icon {fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.play-mark,#playInitial,.play-grant b,#playSeat {display:grid;place-items:center;flex:none;color:var(--accent);background:var(--soft);font-weight:680}
+.play-mark {width:43px;height:43px;border-radius:14px}
+.play-mark svg {width:27px;height:27px}
+.play-heading {min-width:0;flex:1}
+#playDialog .modal-header h2 {font-size:20px;letter-spacing:-.4px;line-height:1.25;margin:0 0 2px}
+#playContext,#playDialog .field span,#playMode legend,#playSourceLabel,.play-grant span,#playDevice,#playShortcuts,.play-keys {font-size:12px;color:var(--muted);line-height:1.45}
+#playClose {align-self:flex-start;display:grid;place-items:center;flex:none}
+#playClose svg {width:18px;height:18px}
+#playDialog p {font-size:13px;color:var(--muted);line-height:1.5;margin:12px 0}
+#playDialog .button {font-size:13px;min-height:36px;border-radius:9px;justify-content:center}
+#playDialog :is(button,select):focus-visible,#playBtn:focus-visible,#playBar button:focus-visible,#playEnded button:focus-visible,.play-modes label:has(:focus-visible) {outline:2px solid var(--accent);outline-offset:3px}
+.play-selection,.play-offer-row {padding:12px;background:var(--nav);border:1px solid var(--border);border-radius:13px}
+.play-selection>svg {width:22px;height:22px;color:var(--muted)}
+.play-selection>div,.play-grant>div,.play-offer-row>div {flex:1;min-width:0}
+#playTarget,.play-grant strong,#playOffer {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;line-height:1.5;text-align:start}
+#playSourceLabel {display:flex;align-items:center;gap:6px}
+.game-selected #playSourceLabel {color:var(--accent)}
+.game-selected #playSourceLabel::before,.play-grant[data-phase=active] span::before {content:"";display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%}
+.play-grant[data-phase=active] span::before {margin-right:5px;color:var(--accent)}
+#playChoose {flex:none}
+#playDialog #playInvite {width:100%;margin-top:12px;gap:7px}
+#playInvite svg {width:16px;height:16px}
+#playDialog.game-selected #playInvite {border:0;background:transparent;color:var(--accent);min-height:30px;margin-top:6px}
+#playDialog.game-selected #playInvite:hover {background:var(--soft)}
+#playShortcuts:not([hidden]) {margin-top:11px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:7px}
+#playShortcuts>div {justify-content:space-between}
+#playDialog kbd,#playBar kbd {font-family:inherit;font-weight:600;font-size:11px;line-height:1.35;border-radius:5px;white-space:nowrap;padding:2px 6px}
+#playDialog kbd {background:var(--nav);color:var(--text);border:1px solid var(--border)}
+#playGrant:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr) 100px;gap:13px;margin:15px 0 0}
+#playGrant .play-wide {grid-column:1/-1}
+#playDialog .field {gap:5px;min-width:0;margin:0}
+#playDialog select {min-width:0;max-width:100%;height:37px;border-radius:8px;color:var(--text);background:var(--nav);border:1px solid var(--border);padding:0 10px}
+#playMode {min-width:0;border:0;padding:0;margin:0}
+#playMode legend {padding:0;margin-bottom:6px}
+.play-modes {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:7px}
+.play-modes label:not([hidden]) {position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:68px;border:1px solid var(--border);border-radius:10px;font-size:12px;text-align:center;line-height:1.25;background:var(--nav);padding:7px 3px;color:var(--text)}
+.play-modes label svg {width:22px;height:22px;color:var(--muted)}
+.play-modes input {appearance:none;position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;margin:0}
+.play-modes label:has(:checked:enabled),.play-modes label:has(:enabled):hover {background:var(--soft);color:var(--accent);border-color:var(--accent)}
+.play-modes label:has(:checked:enabled) svg {color:inherit}
+.play-modes label:has(:checked:enabled)::after {content:"";position:absolute;right:9px;top:8px;width:5px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(42deg);pointer-events:none}
+.play-modes label:has(:disabled) {opacity:.55}
+.play-modes input:disabled {cursor:default}
+#playDialog #playPadHint {font-size:12px;line-height:1.4;margin:-5px 0 0}
+.play-grant {margin-top:10px;padding-block:6px;border-bottom:1px solid var(--border)}
+.play-grant b,#playSeat {font-size:13px;width:36px;height:32px;border-radius:9px}
+.play-grant span {display:block}
+#playDialog #playStatus:not(:empty),#playDialog #playSupport:not([hidden]) {color:var(--text);padding:10px 12px;background:var(--soft);border-radius:10px}
+#playDialog #playStatus:empty {display:none}
+#playInitial {width:40px;height:40px;border-radius:50%;font-size:17px}
+#playOffer {font-size:16px}
+#playPreview:not([hidden]) {display:block;width:100%;height:clamp(112px,calc(100dvh - 412px),208px);object-fit:contain;background:#090e14;border-radius:11px;margin-top:12px}
+#playStartLarge:not([hidden]) {display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;border-top:1px solid var(--border);padding-top:12px;margin-top:12px}
+#playLarge {accent-color:var(--accent);height:16px;width:16px;margin:0}
+#playLarge:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+#playGuest:has(#playPreview[hidden]) .play-keys {display:none}
+#playPadBox:not([hidden]) {margin-top:12px}
+#playTestPad:not([hidden]) {margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--nav)}
+.play-pad-options:not([hidden]) {display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.play-pad-options .field {min-width:0;margin:0}
+#playPadBox select,.play-pad-options select {width:100%;min-width:0;font-size:13px}
+#playPadLights {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.play-pad-options:not([hidden]) + #playPadLights {margin-top:12px}
+#playPadLights kbd {display:grid;place-items:center;min-height:26px;white-space:normal;text-align:center;padding:3px;overflow-wrap:anywhere}
+#playPadLights kbd[data-on] {background:var(--accent);border-color:var(--accent);color:var(--on-accent,#102222)}
+#playDialog #playMapHelp {margin:8px 0 0;font-size:12px}
+#playGuest:has(#playTestPad:not([hidden])) #playPreview {height:112px}
+.play-keys {justify-content:space-between;flex-wrap:wrap;gap:8px;padding-block:4px}
+.play-keys div:not([hidden]) {gap:6px}
+.play-buttons {margin-top:18px}
+.play-buttons .button-primary {flex:1}
+#playBtn {gap:6px;min-width:32px;padding:0 7px}
+#playBtn .icon {width:18px;height:18px;stroke-linecap:round;stroke-linejoin:round}
+.room-toolbar #playBtn.has-play {background:var(--soft);color:var(--accent)}
+@media(max-height:630px){
+  #playDialog {padding:14px 18px}
+  #playDialog .modal-header {margin-bottom:10px}
+  #playGrant:not([hidden]) {gap:10px;margin-top:10px}
+  .play-modes label:not([hidden]) {min-height:54px}
+  .play-selection {padding:8px 10px}
+}
+@media(max-width:460px){
+  #playDialog {padding:16px}
+  .play-selection>svg {display:none}
+  .play-modes {grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .play-modes label:last-child[hidden] {display:none}
+}
+
+/* A timed offer keeps its decision buttons visible while testing a pad. */
+#playGuest .play-buttons {position:sticky;bottom:-1px;background:var(--panel);padding:8px 0;z-index:1}
+@media(min-width:760px){
+  #playDialog:has(#playGuest:not([hidden]) #playTestPad:not([hidden])) {width:min(824px,calc(100vw - 32px))}
+  #playGuest:not([hidden]):has(#playTestPad:not([hidden])) {
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);column-gap:18px;align-items:start;
+    grid-template-areas:"who who" "video pad" "video test" "consent test" "keys test" "full test" "buttons buttons";
+  }
+  #playGuest .play-offer-row {grid-area:who}
+  #playPadBox {grid-area:pad}
+  #playTestPad {grid-area:test}
+  #playGuest:has(#playTestPad:not([hidden])) #playPreview {grid-area:video;height:clamp(112px,calc(100dvh - 435px),182px)}
+  #playConsent {grid-area:consent}
+  #playGuest .play-keys {grid-area:keys;gap:6px;flex-wrap:wrap}
+  #playGuest .play-keys div {gap:4px}
+  #playStartLarge {grid-area:full}
+  #playGuest .play-buttons {grid-area:buttons;margin-top:12px}
+  #playGuest:has(#playTestPad:not([hidden])) .play-buttons {justify-content:flex-end;border-top:1px solid var(--border);padding:12px 0 0;background:none}
+  #playGuest:has(#playTestPad:not([hidden])) .button-primary {flex:0 1 246px}
+}
+@media(min-width:760px) and (max-height:630px){
+  #playGuest #playTestPad {padding:8px}
+  #playDialog #playMapHelp {line-height:1.35}
+  #playGuest #playPadBox,#playGuest #playTestPad {margin-top:7px}
+  #playDialog #playConsent {margin:8px 0}
+  #playGuest #playStartLarge {padding-top:6px;margin-top:6px}
+  #playGuest .play-offer-row {padding:7px 10px}
+}
+
+/* Keep controls legible on bright and dark games, independently of the app theme. */
+#playBar:not([hidden]),#playEnded:not([hidden]) {
+  position:absolute;z-index:12;top:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);
+  display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;
+  padding:6px 7px 6px 13px;border:1px solid #ffffff36;border-radius:14px;cursor:default;
+  background:#101a25f5;color:#f4f9ff;box-shadow:0 6px 22px #0005;font-size:13px;
+}
+.play-bar-copy {max-width:40ch;min-width:0;margin-right:5px;display:grid;grid-template-columns:9px minmax(0,1fr);align-items:center;gap:2px 8px}
+.play-bar-copy::before {content:"";width:8px;height:8px;border-radius:50%;background:#90caff}
+#playState {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.45;font-weight:600}
+#playDetail {font-size:12px;color:#cddeeb;grid-column:2;line-height:1.4;overflow-wrap:anywhere}
+#playBar[data-state=paused] .play-bar-copy::before {border-radius:1px;width:3px;height:11px;background:#ffda8b;box-shadow:5px 0 #ffda8b}
+#playBar[data-state=paused] #playState {color:#ffda8b}
+#playBar.is-playing .play-bar-copy {color:#a7ffd5}
+#playBar.is-playing .play-bar-copy::before {background:#52efaa;box-shadow:0 0 0 3px #52efaa18}
+#playBar button:not([hidden]),#playEnded button:not([hidden]) {display:flex;align-items:center;gap:6px;font:inherit;font-weight:550;min-height:32px;padding:6px 9px;white-space:nowrap;border:0;border-radius:8px;cursor:pointer;background:#233446;color:#f4f9ff}
+#playBar kbd {background:#0002;border:1px solid #ffffff40;color:inherit;padding:1px 5px}
+#playBar #playResume,#playBar #playReview {background:#91e7cf;color:#102420}
+#playBar #playStop {background:#472932;color:#ffc1bf}
+#playBar .icon {width:15px;height:15px}
+#playBar #playPause .icon {stroke-width:3}
+#playBar button:hover,#playEnded button:hover {filter:brightness(1.24)}
+#playBar.play-quiet.is-playing:not(:hover):not(:focus-within) {opacity:0;pointer-events:none}
+#playSurface:not([hidden]) {position:absolute;inset:0;z-index:9;cursor:crosshair;outline:none;touch-action:none;border-radius:inherit;box-shadow:inset 0 0 0 2px #52efaa,inset 0 0 0 3px #03191399}
+#streamStage:has(#playSurface:not([hidden])) #playerBar {z-index:10}
+#playEnded:not([hidden]) {padding:10px 12px 10px 16px;gap:12px}
+#playEnded span {display:block;margin-top:3px;color:#c1d0df;font-size:12px;line-height:1.4;max-width:52ch}
+#playEnded #playDismiss {font-size:20px;line-height:1;padding:5px 9px}
+#roomPage.compact-room #playBtn span {display:none}
+@media (max-width:1180px){#playBtn span {display:none}}
+@media (max-width:850px){#playBtn {width:32px;padding:0}}
+@container (max-width:590px) {
+  #playBar:not([hidden]) {gap:5px;font-size:12px}
+  #playBar button kbd {display:none}
+  #playBar:not(.is-playing) .play-bar-copy {max-width:24ch}
+}
+@media(prefers-reduced-motion:no-preference){
+  #playBar:not([hidden]),#playEnded:not([hidden]) {animation:play-reveal 150ms ease-out}
+  #playBar.is-playing {transition:opacity .18s ease}
+  .play-modes label {transition:color .12s,background .12s,border-color .12s}
+  @keyframes play-reveal {from{opacity:0;translate:0 -4px}to{opacity:1;translate:0 0}}
+}
+.reduce-motion :is(#playBar,#playEnded):not([hidden]),.reduce-motion .play-modes label {animation:none;transition:none}
+/* Only the game picker has a fixed window source. Leave regular screen and camera capture alone. */
+#sourceDialog:has(#gameSpeedRow:not([hidden])) {
+  width:min(610px,calc(100vw - 32px));max-height:calc(100dvh - 28px);
+  padding:20px 23px;color:var(--text);background:var(--panel);border-color:var(--border);
+  & .modal-header {margin-bottom:10px}
+  & .modal-header h2 {font-size:21px;margin:0}
+  & .eyebrow {display:none}
+  & .source-toolbar {align-items:center;margin-bottom:8px}
+  & #playWindowHint {color:var(--muted);font-size:13px}
+  & #refreshSourcesBtn {min-height:32px;font-size:12px}
+  & #sourcesGrid {grid-template-columns:repeat(2,minmax(0,1fr));min-height:90px;max-height:clamp(124px,36vh,340px);padding:4px;margin:0 -4px 8px;gap:8px}
+  & .source-card {position:relative;background:var(--nav);border:1px solid var(--border);border-radius:11px;color:var(--text);padding:8px}
+  & .source-card:only-child {display:flex;grid-column:1/-1;align-items:center;gap:14px}
+  & .source-card:only-child .source-thumbnail {width:44%;flex:none;max-height:clamp(80px,21vh,144px)}
+  & .source-thumbnail {aspect-ratio:16/9}
+  & .source-name {color:var(--text);padding:8px 3px 1px;min-width:0}
+  & .source-card:only-child .source-name {padding:0 20px 0 0;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;font-weight:600}
+  & .source-card:enabled:hover {border-color:var(--accent)}
+  & .source-card[aria-pressed=true] {border-color:var(--accent);background:var(--soft)}
+  & .source-card[aria-pressed=true]::after {content:"✓";position:absolute;right:11px;top:11px;color:var(--accent-ink);background:var(--accent);border-radius:50%;width:20px;height:20px;display:grid;place-items:center;font-size:13px;font-weight:bold}
+  & .window-unavailable {display:block;font-size:12px;color:var(--muted)}
+  & .switch-row strong {color:var(--text)}
+  & .switch-row small {margin-top:2px;color:var(--muted)}
+  & .switch-row input:checked {background:var(--soft);border-color:var(--accent)}
+  & .switch-row input:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+  & #gameSpeedRow {padding:10px 0}
+  & .system-audio-toggle {padding-top:10px}
+  & .picker-footer {margin-top:12px;padding-top:12px}
+  & .picker-footer p {line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  @media(max-height:630px){
+    padding:14px 18px;
+    & #sourcesGrid {max-height:130px}
+    & .source-card:only-child .source-thumbnail {max-height:90px}
+    & .source-name {padding-top:4px}
+    & .source-thumbnail {max-height:78px}
+  }
+}
+
+#playClock {font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap;align-self:center}
+#playClock.urgent {color:var(--text);font-weight:650}
+#playReview {font-variant-numeric:tabular-nums}
+
+/* Show the actual incoming format only while the guest controls are open. */
+#playSignal{display:none}
+#playBar.is-playing{background:linear-gradient(112deg,#123335f7,#111d2bf7 48%);border-color:#9cddcf52}
+#playBar.is-playing .play-bar-copy{padding:1px 5px 1px 1px}
+#playBar.is-playing button:not([hidden]){background:#ffffff0d;box-shadow:inset 0 0 0 1px #ffffff12}
+#playBar.is-playing #playStop:not([hidden]){background:#492b37;color:#ffd2d4}
+#playBar.is-playing button:hover{background:#344758}
+@container(min-width:600px){
+  #playBar.is-playing #playSignal:not([hidden]){display:flex;align-items:center;gap:6px;grid-column:2;font-variant-numeric:tabular-nums;font-size:11px;color:#c2d5dd}
+  #playSignal svg{height:12px;width:12px;stroke:#81ebd1;stroke-width:2;stroke-linecap:round;fill:none}
+  #playSignal.slow svg{stroke:#f6cb83}
+}
+#playBar[data-state=paused]{border-color:#ffd26e61;background:linear-gradient(112deg,#2c2823fa,#141d2afa 55%)}
+#playBar[data-state=paused] .play-bar-copy{margin:2px 6px 2px 0}
+#playMode label:has(input:checked){box-shadow:inset 0 0 0 1px var(--accent)}
+#playDialog .play-mark{background:linear-gradient(140deg,color-mix(in srgb,var(--accent) 23%,var(--nav)),var(--soft))}
+#playPreview:not([hidden]){border:1px solid var(--border);box-shadow:0 6px 16px #0001}
+#playSeat{font-variant-numeric:tabular-nums}
+#playInitial{border-radius:50%}

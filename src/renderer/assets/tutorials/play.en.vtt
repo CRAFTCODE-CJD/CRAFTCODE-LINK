@@ -1,0 +1,43 @@
+WEBVTT
+
+00:00.000 --> 00:03.500
+Choose Play together in your LINK room.
+
+00:03.500 --> 00:07.000
+Choose a game. Your friend does not need to install it.
+
+00:07.000 --> 00:11.750
+Choose the window and audio. Low latency requests up to 60 fps.
+
+00:11.750 --> 00:16.500
+Choose a friend, seat and controls. Select Offer a turn. In game, press Shift + Backquote to open the panel.
+
+00:16.500 --> 00:21.250
+Your friend opens the invitation and selects Watch game. This does not grant control.
+
+00:21.250 --> 00:24.750
+Open Button layout. Check highlighted buttons, sticks and trigger pressure.
+
+00:24.750 --> 00:28.250
+Click a button on the diagram and choose an action. Profiles keep their own bindings, dead zones and overlay.
+
+00:28.250 --> 00:31.750
+Test several keys at once. No test input reaches the game. Press Esc to close.
+
+00:31.750 --> 00:35.250
+For keyboard controls, optionally choose a controller. Check the buttons, layout and stick threshold.
+
+00:35.250 --> 00:38.750
+Check the preview and controls. Optionally select Start in full screen. Choose Take control to begin.
+
+00:38.750 --> 00:43.500
+The host switches back to the game. A green border means it is the guest’s turn.
+
+00:43.500 --> 00:48.250
+F toggles full screen. Esc returns the turn. Check the incoming format at the top and adjust volume at the bottom.
+
+00:48.250 --> 00:53.000
+P pauses input. Select Resume. Minimizing the game also keeps your seat.
+
+00:53.000 --> 00:57.750
+The host can stop control with Ctrl + Shift + F9. Sharing continues.

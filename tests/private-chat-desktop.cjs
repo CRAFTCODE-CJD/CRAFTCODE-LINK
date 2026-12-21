@@ -56,6 +56,12 @@ async function run(){
     net=await require('hyperdht/testnet')(6);
     if(process.env.LINK_QA_TURN==='1')turn=await require('./turn-tcp-fixture.cjs')();
     await fs.writeFile(launcher,`
+      // A test bootstrap failure must fail the runner instead of opening
+      // an Electron error box on the user's desktop.
+      process.once('uncaughtExceptionMonitor',error=>{
+        process.stderr.write('Isolated LINK test main process failed: '+error.name+'\\n');
+        process.exit(1);
+      });
       const {app,clipboard,Notification,dialog,Tray,shell}=require('electron');
       const ownRequire=require('node:module').createRequire(${JSON.stringify(path.join(root,'package.json'))});
       if(process.env.LINK_QA_TURN==='1'){
@@ -97,7 +103,64 @@ async function run(){
       app.setPath('appData',process.env.LINK_CHAT_TEST_DATA);
       const privateDownloads=require('node:path').join(process.env.LINK_CHAT_TEST_DATA,'Downloads');
       require('node:fs').mkdirSync(privateDownloads,{recursive:true});app.setPath('downloads',privateDownloads);
-      app.on('browser-window-created',(_,win)=>{win.show=()=>{};win.showInactive=()=>{};win.focus=()=>{};});
+      app.on('browser-window-created',(_,win)=>{
+        if(process.env.LINK_QA_PLAY_OVERLAY==='1'&&!win.isFocusable()&&win.getTitle()==='LINK · Play')return;
+        win.show=()=>{};win.showInactive=()=>{};win.focus=()=>{};
+      });
+      if(process.env.LINK_QA_PLAY_DESKTOP==='1'){
+        if(process.env.LINK_QA_WGC){
+          const native=ownRequire('./bin/link-wgc.node'),{start,release,stop}=native;
+          const stats=globalThis.wgcMetrics={frames:0,stops:0,starts:0,leased:0};
+          native.start=(...args)=>{
+            const cb=args.pop();
+            stats.starts++;
+            if(process.env.LINK_QA_WGC==='off')return 0;
+            return start(...args,(id,w,h,nt,us)=>{
+              if(!id){stats.error=w;stats.location=h;}
+              else{stats.frames++;stats.size=[w,h];stats.leased++;}
+              cb(id,w,h,nt,us);
+            });
+          };
+          native.release=id=>{stats.leased--;return release(id);};
+          native.stop=()=>{stats.stops++;return stop();};
+        }
+        // Deliver only the toggle event in-process. The real helper must
+        // first confirm the fixture is foreground and its hotkey is bound.
+        const devices=ownRequire('./src/play/device.cjs'),watch=devices.watchGame;
+        devices.watchGame=(owner,receive)=>watch(owner,(kind,data)=>{
+          const events=globalThis.qaPanelHistory??=[];
+          events.push([Math.round(performance.now()),kind]);
+          if(events.length>16)events.shift();
+          globalThis.qaPanelState=kind;
+          globalThis.qaToggle=kind==='active'?()=>receive('toggle'):null;
+          receive(kind,data);
+        });
+        const main=ownRequire('./src/main-window.cjs');
+        const {BrowserWindow}=require('electron');
+        const create=main.create;
+        main.create=appSession=>create(appSession,options=>{
+          const win=new BrowserWindow({...options,webPreferences:{...options.webPreferences,offscreen:true}});
+          win.webContents.setFrameRate(60);
+          return win;
+        });
+        const {desktopCapturer}=require('electron'), getSources=desktopCapturer.getSources.bind(desktopCapturer);
+        // Keep both LINK clients off the user's desktop. Emulate the second
+        // PC's app focus only. Native game checks use the real foreground HWND.
+        app.on('browser-window-created',(_,win)=>{
+          if(!win.isFocusable())return;
+          win.webContents.setBackgroundThrottling(false);
+          win.isVisible=win.isFocused=()=>true;win.isMinimized=()=>false;
+        });
+        desktopCapturer.getSources=async options=>{
+          if(!globalThis.gameWindow || options.types.join()!=='window')return [];
+          const windows=await getSources({...options,thumbnailSize:{width:0,height:0}});
+          const {inspectSources,identical}=ownRequire('./src/window-sources.cjs');
+          const selected=windows.filter(s=>s.id.split(':')[1]===String(globalThis.gameWindow.window));
+          const owners=await inspectSources(selected.map(s=>s.id),new Set());
+          if(globalThis.wgcMetrics)Object.assign(globalThis.wgcMetrics,{selected:selected.length,verified:owners.size});
+          return selected.filter(s=>identical(owners.get(s.id),globalThis.gameWindow));
+        };
+      }
       clipboard.writeText=text=>globalThis.testClipboard=text;
       globalThis.testNotifications=[];
       Notification.isSupported=()=>true;
@@ -238,9 +301,10 @@ async function run(){
       assert(address,'unknown isolated test profile');
       const base=path.join(temp,id); await fs.mkdir(base,{recursive:true});
       const app=await _electron.launch({executablePath:testRuntime(),
-        args:[launcher,'--mute-audio','--no-error-dialogs',...(process.env.LINK_QA_LINK_MEDIA==='1'?[]:['--allow-loopback-in-peer-connection']),'--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream']),'--craftlink-profile='+id],
+        args:[launcher,...(id==='boris'&&process.env.LINK_QA_PLAY_EARLY==='1'?require('../src/graphics.cjs').playbackArgs({isPackaged:true},null,true):[]),'--mute-audio','--no-error-dialogs',...(process.env.LINK_QA_LINK_MEDIA==='1'?[]:['--allow-loopback-in-peer-connection']),...(process.env.LINK_QA_PLAY_DESKTOP==='1'?['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']:['--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream'])]),'--craftlink-profile='+id],
         env:{...process.env,...(process.env.LINK_QA_LIBRARY_ZIP||process.env.LINK_QA_GAME_MEDIA==='1'?{APPDATA:base,LOCALAPPDATA:base}:{}),LINK_CHAT_TEST_DATA:base,LINK_CHAT_TEST_IP:address,XDG_CONFIG_HOME:base}});
       apps.add(app);
+      if(process.env.LINK_QA_PLAY_DESKTOP==='1')app.process().stderr?.on('data',data=>{if(String(data).includes('Isolated LINK test main process failed:'))console.error('Isolated play launcher failed');});
       if(process.env.LINK_QA_LIVE_CAMERA==='1')app.process().stderr?.on('data',chunk=>process.stderr.write(chunk));
       const page=await app.firstWindow(); page.setDefaultTimeout(25000);
       page.on('pageerror',err=>errors.push(String(err)));
@@ -329,6 +393,9 @@ async function run(){
       assert.equal(await a.page.locator('#dmList .dm-entry').count(),0);
       assert.deepEqual(errors,[]);console.log('PASS real private network: send, cancel on both PCs, send again, accept; sidebar keyboard, DM list, profile and DM menu, remove confirmed.');return;
     }
+    if(process.env.LINK_QA_PLAY_DESKTOP==='1'){
+      await require('./play-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_LIBRARY_ZIP){
       await require('./library-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
     }
@@ -365,7 +432,7 @@ async function run(){
       await require(suite).run({a,b,open,create,apps});
       assert.deepEqual(errors,[]);return;
     }
-    if(process.env.LINK_QA_ROOM_CONTROLS==='1'){
+    if(process.env.LINK_QA_ROOM_CONTROLS==='1'||process.env.LINK_QA_ROOM_INVITE==='1'){
       await require('./room-controls-desktop.cjs').run({a,b,open,create,apps});
       assert.deepEqual(errors,[]);return;
     }
@@ -544,12 +611,13 @@ async function run(){
     const networking=await Promise.allSettled([bounded(Promise.resolve().then(()=>turn?.close()),8000,'Fixture TURN close'),
       bounded(Promise.resolve().then(()=>net?.destroy()),8000,'Fixture DHT close')]);
     const failures=[...closed,...networking].filter(result=>result.status==='rejected');
-    if(failures.length)throw Error('Fixture teardown incomplete: '+failures.map(result=>result.reason?.message||'unknown cleanup error').join('; '));
+    if(failures.length&&[...apps].some(app=>runningChild(app.process())))throw Error('Fixture teardown incomplete: '+failures.map(result=>result.reason?.message||'unknown cleanup error').join('; '));
     // Remove only this invocation's verified temporary profile root. Do not
     // follow a replacement directory link or infer anything from nearby names.
     const actual=await fs.realpath(temp),stat=await fs.lstat(temp);
     assert(!stat.isSymbolicLink()&&stat.isDirectory()&&path.dirname(actual)===tmpParent&&actual===temp&&path.basename(actual).startsWith('link-chat-ui-'));
     await fs.rm(actual,{recursive:true,force:true,maxRetries:5,retryDelay:180});
+    if(failures.length)throw Error('Fixture teardown incomplete: '+failures.map(result=>result.reason?.message||'unknown cleanup error').join('; '));
     const abnormal=closed.filter(result=>result.status==='fulfilled'&&result.value);
     if(abnormal.length)throw Error('Fixture teardown required recovery: '+abnormal.map(result=>result.value.message).join('; '));
   }

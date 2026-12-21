@@ -1,0 +1,247 @@
+/* Directory and contact sheets */
+#workspaceContacts .contact-card {
+  position:relative;border:1px solid transparent;border-radius:14px;padding:8px;
+  background:transparent;margin:3px 0;gap:6px
+}
+#workspaceContacts .contact-card:is(:hover,:focus-within) {
+  border-color:var(--border-soft);background:linear-gradient(115deg,var(--panel-tint),var(--panel))
+}
+#workspaceContacts .contact-card .open-person-chat {min-width:0;padding:2px;text-align:start}
+#workspaceContacts .contact-card .contact-copy strong {font-size:15px;font-weight:600}
+#workspaceContacts .contact-card .contact-copy small {color:var(--muted)}
+#workspaceContacts [data-online=true]:not([data-status=away],[data-status=busy]) .contact-copy small {color:var(--accent)}
+#workspaceContacts .contact-card>.directory-icon {background:var(--panel);border-radius:11px}
+#workspaceContacts .contact-card>.directory-icon[aria-pressed=true] {background:var(--soft)}
+#workspaceContacts .contact-card>.directory-icon[aria-pressed=true] svg {fill:currentColor}
+#workspaceContacts .open-person-chat+.directory-icon:enabled {color:var(--accent)}
+#workspaceContacts>.collection-empty .entry-link {margin-top:5px}
+#workspaceBook #bookPresence {border-radius:13px;border:1px solid var(--border-soft);padding:12px 15px}
+#workspaceBook #bookPresenceAction {flex-shrink:0;font-weight:550}
+#workspaceRequests {align-content:start;container-type:inline-size}
+#workspaceRequests>section.surface {background:var(--panel);border:1px solid var(--border-soft);padding:16px;border-radius:16px;min-width:0}
+#workspaceRequests .book-search {position:relative;display:block;min-width:0}
+#requestQuery {width:100%;height:40px;padding:0 12px 0 36px;background:var(--layer);border-radius:12px;color:var(--text);border:1px solid var(--border);font:inherit}
+#requestQuery::placeholder {color:var(--muted)}
+#requestQuery:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+#workspaceRequests h2 {display:flex;align-items:center;gap:9px;font-size:17px;margin:0 0 12px}
+#workspaceRequests h2 span,#gameMembers #gameCount {
+  font-size:12px;font-weight:600;padding:4px 9px;background:var(--soft);color:var(--accent);
+  border-radius:20px;line-height:1.2;font-variant-numeric:tabular-nums
+}
+#workspaceRequests :is(.sent-request,.contact-card) {
+  gap:4px 10px;padding:13px 0;border:0;border-top:1px solid var(--border-soft);align-items:center;min-width:0
+}
+#workspaceRequests .contact-card {display:flex;flex-wrap:wrap}
+#workspaceRequests .contact-copy {flex:1;min-width:90px;white-space:normal;overflow-wrap:anywhere}
+#workspaceRequests .sent-request {grid-template-columns:auto minmax(0,1fr) auto}
+#workspaceRequests .sent-request .contact-avatar {grid-column:1;grid-row:1/3}
+#workspaceRequests .sent-request :is(strong,small) {grid-column:2}
+#workspaceRequests .sent-request button {grid-column:3}
+#workspaceRequests .collection-empty {margin:0;padding:20px 10px;border-radius:12px;background:var(--layer);text-align:center;color:var(--muted)}
+#workspaceRequests .contact-avatar {width:39px;height:39px;flex:none;border-radius:50%}
+@container(max-width:480px){
+  #workspaceRequests>section.surface {padding:12px}
+  #workspaceRequests .contact-card {gap:10px 6px}
+  #workspaceRequests .contact-card :is(.contact-copy:has(+button),.contact-avatar+.contact-copy) {flex-basis:calc(100% - 55px)}
+  #workspaceRequests .sent-request button {grid-row:3;grid-column:1/-1;margin-top:8px}
+}
+#contactActions .contact-choices {grid-template-columns:minmax(0,1fr)}
+#contactActions .contact-hero {height:86px;padding:14px 18px;border-radius:15px;display:flex;align-items:center}
+#contactActions .contact-hero .contact-avatar {flex:0 0 54px;border-radius:50%;width:54px;height:54px;box-shadow:0 0 0 3px #ffffff57;font-size:19px}
+#contactActions .contact-hero+.field-help {margin:4px 0 0;color:var(--text);font-weight:550}
+#contactActions .contact-bio {margin:0;line-height:1.45;overflow-wrap:anywhere;color:var(--muted)}
+#contactActions .participant-id {font-size:11px;overflow-wrap:anywhere;color:var(--muted);margin:0 0 8px}
+#contactChoices:has(.contact-hero) button:first-of-type {background:var(--accent);color:var(--accent-ink);border-color:transparent;font-weight:600}
+#contactActionsTitle {overflow-wrap:anywhere}
+#contactChoices button {border-radius:11px;min-height:36px}
+#settingsDialog #directIdentity {container-type:inline-size}
+#settingsDialog #directIdentity #directNick {background:var(--layer);color:var(--text)}
+#pref-profile #identitySummary {background:var(--soft);border-color:var(--border-soft);color:var(--text)}
+#settingsDialog #avatarEditor:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+#avatarEditor .profile-card-preview {background:var(--layer);border-color:var(--border-soft);border-radius:17px}
+#avatarEditor #profileCoverPreview {height:90px}
+#avatarEditor .profile-card-body {padding:0 16px 16px}
+#avatarEditor .profile-card-body .room-avatar {width:66px;height:66px;margin:-33px 0 9px;box-shadow:0 0 0 4px var(--layer)}
+#profileCardName {overflow-wrap:anywhere}
+#avatarEditor .avatar-actions {display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#avatarEditor .cover-editor legend {font-size:14px;color:var(--text);font-weight:560}
+#profileCoverChoices {gap:10px}
+#profileCoverChoices .cover-choice {flex:1;min-width:28px;max-width:60px;height:32px;border-radius:9px}
+#avatarEditor label[for=profileAboutInput]>span {display:flex;justify-content:space-between}
+#profileAboutLength {font-weight:400;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#avatarEditor .profile-card-save {padding-block:0 14px;border-bottom:1px solid var(--border-soft)}
+#avatarEditor .profile-card-save small {line-height:1.5}
+#saveProfileStyle:enabled {background:var(--accent);color:var(--accent-ink);border-color:transparent}
+@container(min-width:570px) {
+  #settingsDialog #avatarEditor:not([hidden]) {grid-template-columns:minmax(195px,.86fr) minmax(0,1.14fr);gap:18px 22px}
+  #avatarEditor .profile-card-preview {grid-row:1/4;align-self:start}
+  #avatarEditor .profile-card-save {grid-column:1/-1}
+}
+
+/* Help search stays within reach while reading longer articles. */
+#networkDialog {width:min(920px,calc(100vw - 32px));padding:0;scrollbar-gutter:auto}
+#networkDialog[open] {display:flex;flex-direction:column;overflow:hidden;max-height:min(920px,calc(100dvh - 32px))}
+#networkDialog .modal-header {flex:none;padding:17px 24px;border-bottom:1px solid var(--border-soft);background:var(--layer)}
+#networkDialog :is(#helpTopics,#helpNetwork) {padding:16px 21px 22px;overflow:auto;min-height:0;scrollbar-gutter:stable;scroll-padding-top:78px}
+#networkDialog #helpNetwork {scroll-padding-top:12px}
+#networkDialog #helpTopics {display:block}
+#networkDialog #helpTopics[hidden] {display:none}
+#networkDialog #helpTopics .help-find::before {content:"";position:absolute;inset:-13px -4px -6px;border-radius:12px;background:var(--panel);z-index:-1;pointer-events:none}
+#networkDialog #helpTopics .help-find::after {content:"";position:absolute;inset:0;background:var(--layer);border-radius:inherit;z-index:-1;pointer-events:none}
+#networkDialog #helpTopics .help-find:focus-within::after {outline:1px solid var(--accent)}
+#networkDialog #helpTopics .help-find:not(:focus-within)::after {outline:1px solid var(--border)}
+#networkDialog .modal-header {margin-bottom:0}
+#networkDialog #networkTitle {margin:0;font-size:21px}
+#networkDialog #helpTopics details>summary {overflow-wrap:anywhere}
+#networkDialog #helpTopics .help-watch {white-space:normal}
+#helpMatches {white-space:nowrap}
+#networkDialog .help-section summary {overflow-wrap:anywhere}
+#networkDialog .help-heading {background:none;border:0;margin:0;padding:0;align-items:center;gap:14px}
+#networkDialog .help-heading #helpIntro {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#networkDialog .help-actions {width:100%;gap:8px}
+#networkDialog .help-actions .button {margin:0;gap:8px;flex:auto;white-space:normal;line-height:1.35;padding:9px 12px}
+#networkDialog .help-actions .icon {width:17px;height:17px}
+#networkDialog .help-find {
+  position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:9px;padding:0 12px;
+  margin:16px 0 12px;border:1px solid var(--border);background:var(--layer);border-radius:13px;
+  box-shadow:0 6px 12px #08112214
+}
+#networkDialog .help-find:focus-within {border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}
+#networkDialog .help-find>.icon {width:18px;height:18px;color:var(--muted)}
+#networkDialog .help-find #helpSearch {
+  background:transparent;padding:12px 0;margin:0;border:0;min-width:0;flex:1;outline:none;box-shadow:none
+}
+#helpSearch::-webkit-search-cancel-button {display:none}
+#helpFindBar:not([hidden]) {display:flex;align-items:center;gap:3px}
+#helpFindBar button {border-radius:9px;border:0;display:grid;place-items:center;padding:6px;color:var(--muted);background:none}
+#helpFindBar button:hover:enabled {background:var(--soft);color:var(--accent)}
+#helpFindBar .icon {width:17px;height:17px}
+#helpPrev .icon {rotate:90deg}
+#helpNext .icon {rotate:-90deg}
+#helpMatches {font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;margin-right:6px}
+#helpNothing {padding:16px;text-align:center;line-height:1.55}
+#networkDialog #helpExamples {border-radius:14px;background:linear-gradient(112deg,var(--soft),var(--layer))}
+#networkDialog #helpExamplesTitle::before {margin-left:4px}
+#networkDialog #helpJumps:not([hidden]) {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#networkDialog #helpJumps button {
+  justify-content:flex-start;background:var(--layer);color:var(--text);border:1px solid var(--border-soft);
+  border-radius:12px;min-height:44px;gap:10px;font-size:14px;white-space:normal;text-align:start
+}
+#helpJumps .icon {width:18px;height:18px;color:var(--accent);flex:none}
+#networkDialog #helpJumps button:is(:hover,:focus-visible) {background:var(--soft);border-color:var(--accent)}
+#helpArticles .help-section-name {font-size:16px;margin:22px 0 9px}
+#networkDialog #helpArticles details,#networkDialog #helpFriendArticle {border-radius:12px;background:var(--panel);margin-block:5px}
+#networkDialog #helpArticles details>summary,#networkDialog #helpFriendArticle>summary {padding:12px 0;font-size:15px}
+#networkDialog #helpTopics details[open] {background:var(--layer);border-color:var(--border)}
+#networkDialog #helpTopics details>p {font-size:14px;max-width:83ch;line-height:1.65;overflow-wrap:anywhere}
+#helpTopics .help-watch {margin-bottom:12px;background:var(--soft);color:var(--accent);border:0}
+#helpTopics mark {color:var(--text);background:color-mix(in srgb,var(--accent) 25%,transparent);border-radius:3px}
+#helpTopics .help-hit mark {background:var(--accent);color:var(--accent-ink)}
+#helpTopics .help-hit {box-shadow:-3px 0 var(--accent);padding-left:12px}
+#helpNetwork .help-section {background:var(--layer);border:1px solid var(--border-soft);border-radius:14px;padding:16px}
+#helpNetwork #helpHome {margin-bottom:14px}
+#helpNetwork #technicalReport summary {color:var(--accent);font-weight:600;cursor:pointer}
+#settingsDialog:modal .pref-nav [data-pane=support] {margin-top:5px}
+.support-brand {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px;color:var(--muted);font-size:14px}
+#supportVersion[data-offered=true] {color:var(--accent)}
+.support-links {display:grid;gap:10px}
+.support-links>div {position:relative;background:linear-gradient(115deg,var(--panel-tint),var(--panel));border:1px solid var(--border-soft);border-radius:16px;padding:18px 38px 18px 65px}
+.support-links>div:is(:hover,:focus-within) {border-color:var(--accent)}
+.support-links button {display:block;text-align:start;color:var(--text);font:inherit;font-weight:600;font-size:16px;line-height:1.45;border:0;background:none;margin:0;padding:0;cursor:pointer}
+.support-links button::before {content:"";position:absolute;inset:0;border-radius:16px}
+.support-links button::after {content:"";position:absolute;right:18px;top:calc(50% - 5px);width:8px;height:8px;border-top:2px solid var(--muted);border-right:2px solid var(--muted);rotate:45deg}
+.support-links button .icon {position:absolute;left:15px;top:17px;width:36px;height:36px;padding:9px;background:var(--soft);color:var(--accent);border-radius:11px}
+.support-links p {font-size:14px;color:var(--muted);line-height:1.5;margin:5px 0 0}
+@media(max-width:760px){
+  #networkDialog #helpJumps:not([hidden]) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #networkDialog .help-actions {display:grid;grid-template-columns:auto auto}
+  #networkDialog .help-actions .button:last-child {grid-column:1/-1}
+  #settingsDialog:modal .pref-nav [data-pane=support] {margin-top:0}
+}
+@media(max-width:540px){
+  #networkDialog .help-find {padding:0 6px;gap:4px}
+  #networkDialog :is(#helpTopics,#helpNetwork) {padding:10px 12px 16px}
+  #networkDialog .modal-header {padding:12px 16px}
+  #networkDialog .help-find>.icon {display:none}
+  #networkDialog .help-actions .icon {display:none}
+  #networkDialog #helpJumps .button {padding:6px;font-size:13px}
+}
+@media(forced-colors:active){
+  #networkDialog .help-find:focus-within,#helpTopics .help-hit {outline:2px solid Highlight}
+}
+
+/* Game LAN is independent of the call and its diagnostics. */
+#gamePage {container-type:inline-size}
+#directoryPage:has(#gamePage:not([hidden])) .directory-heading h1 {font-size:clamp(23px,2vw,30px);letter-spacing:-.03em}
+#gameReturns {padding:16px 21px;border-radius:15px;background:var(--panel);border-color:var(--border-soft)}
+#gameReturns> :is(p,small) {display:block;margin:6px 0 0;font-size:14px;line-height:1.55;color:var(--muted)}
+#gamePreparation {margin-bottom:16px}
+#gameSession #gameNetworkTab[aria-selected=true],#gameSession #gameChatTab[aria-selected=true] {background:var(--soft)}
+#gamePage #gameLobby {
+  background:linear-gradient(125deg,var(--panel-tint),var(--panel) 64%);
+  border:1px solid var(--border-soft);border-radius:19px;
+  padding:clamp(16px,3cqw,38px);gap:14px 20px;align-content:start
+}
+#gameLobby #gameCreate {margin-top:5px}
+#gameLobby #gameTitle {min-width:0;background:var(--layer);border-radius:11px}
+#gameLobby #gameCreate label:last-child {font-size:14px;margin-top:12px;cursor:pointer}
+#gameLobby #gameCreate label:first-child {font-weight:550}
+.lan-steps {grid-column:1/-1;border-radius:16px;background:var(--layer);padding:18px 20px;min-width:0}
+.lan-steps ol {list-style:none;padding:0;counter-reset:lan;margin:14px 0}
+.lan-steps li {display:flex;gap:12px;align-items:start;counter-increment:lan;font-size:14px;line-height:1.55;color:var(--muted)}
+.lan-steps li+li {margin-top:13px}
+.lan-steps li::before {
+  content:counter(lan);display:grid;place-items:center;min-width:25px;height:25px;
+  border-radius:50%;font-weight:600;background:var(--soft);color:var(--accent);font-size:13px
+}
+#gameLearn {display:inline-flex;gap:7px;align-items:center;font-size:14px;text-align:start}
+#gameLearn .icon {width:17px;height:17px}
+@container(min-width:850px){
+  #gamePage #gameLobby {grid-template-columns:54px minmax(0,1.35fr) minmax(0,1fr);grid-template-rows:auto 1fr}
+  #gameLobby .lan-steps {grid-column:3;grid-row:1/3;align-self:stretch;margin-left:10px}
+}
+@container(max-width:520px){
+  #gamePage #gameLobby {grid-template-columns:minmax(0,1fr)}
+  #gameLobby .lan-symbol {display:none}
+  #gameLobby #gameCreate,#gameLobby #gameProfile {grid-column:1}
+}
+#gamePage #gameSession {border:1px solid var(--border-soft);border-radius:16px}
+#gameSession .lan-role-line {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+#gameQuickStatus {display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:550;padding:4px 9px;
+  border-radius:20px;background:var(--layer);border:1px solid var(--border-soft);color:var(--text);cursor:pointer}
+#gameQuickStatus::before {content:"";width:7px;height:7px;border-radius:50%;background:var(--muted)}
+#gameQuickStatus[data-phase=ready]::before {background:var(--accent)}
+#gameQuickStatus[data-phase=error]::before {background:var(--danger)}
+#gameQuickStatus:is([data-phase=waiting],[data-phase=starting])::before {background:#e8ae43}
+#gameQuickStatus:hover {border-color:var(--accent)}
+#gamePage #gameName {margin-top:4px}
+#gameSession .lan-tabs {min-height:50px;padding:5px 12px;background:var(--layer)}
+#gameSession .lan-tabs button {border-radius:10px;border-bottom-width:0;padding:9px 12px}
+#gameSession .lan-tabs [aria-selected=true] {color:var(--accent)}
+#gameSession #gameMembers {background:var(--layer)}
+#gameSession #gameMembers>header {align-items:center}
+#gameSession #gameRoster .roster-row {border-radius:12px;background:var(--panel);border:1px solid var(--border-soft);padding:10px}
+#gameSession #gameRoster .roster-person:hover {background:var(--soft)}
+#gameSession #gameNetworkPane {padding:14px;gap:12px;background:var(--layer)}
+#gameNetworkPane :is(.lan-connection,.lan-guide) {
+  border-radius:14px;border:1px solid var(--border-soft);padding:16px 18px;min-width:0;background:var(--panel)
+}
+#gameNetworkPane .lan-connection {background:linear-gradient(110deg,var(--panel-tint),var(--panel))}
+#gameNetworkPane summary {cursor:pointer;line-height:1.5}
+#gameSession.lan-compact .lan-tabs {padding:3px 5px;min-height:42px}
+#gameSession.lan-compact .lan-tabs button {padding:7px;font-size:13px}
+@container(max-width:535px){
+  #gameSession .lan-summary {gap:8px;padding:10px 12px}
+  #gameSession .lan-summary>div {flex-basis:100%}
+  #gameSession .lan-summary>button {padding:7px 10px;min-height:34px;font-size:12px;flex:0 1 auto;white-space:normal}
+  #gameSession .lan-tabs #gameMembersToggle span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #gameSession #gameNetworkPane {padding:7px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) :is(.support-links>div,#helpJumps .button,#workspaceContacts .contact-card,#gameQuickStatus,#gameSession .lan-tabs button) {
+    transition:background-color .18s,border-color .18s,box-shadow .18s,color .18s
+  }
+  :root:not(.reduce-motion) #profileCoverChoices .cover-choice {transition:translate .18s ease}
+  :root:not(.reduce-motion) #profileCoverChoices .cover-choice:hover {translate:0 -2px}
+  :root:not(.reduce-motion) :is(#gameLobby,#workspaceRequests .surface,#pref-support,.contact-hero) {animation:toast-rise .19s ease-out}
+}

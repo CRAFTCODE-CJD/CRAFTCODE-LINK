@@ -1,7 +1,9 @@
 import {t} from './library-ui.mjs';
+import {modelFor,controlLabels} from './input-diagrams.mjs';
+import {promptLabel,padIcon} from './input-glyphs.mjs';
 
 // Poll only while LINK owns keyboard focus in big-screen mode.
-export function bigScreen(host,{back,hint}){
+export function bigScreen(host,{back,hint,search,tabs}){
   let frame=0,held='',repeat=0,previous,usingPad=false;
   const scope=()=>[...host.querySelectorAll('dialog[open]')].at(-1)||host;
   const focusable=()=>[...scope().querySelectorAll('button,input,select,textarea,summary')].filter(n=>!n.disabled&&n.getClientRects().length);
@@ -22,6 +24,16 @@ export function bigScreen(host,{back,hint}){
       }
       return;
     }
+    if(current.matches('.lib-pick')){
+      if(direction==='up')return focus(host.querySelector('.lib-tabs [aria-pressed=true]'));
+      if(direction==='down')return focus(host.querySelector('.lib-spotlight button:not(:disabled)'));
+      const sibling=direction==='left'?current.previousElementSibling:current.nextElementSibling;
+      if(sibling)focus(sibling);
+      return;
+    }
+    const selected=host.querySelector('.lib-pick[aria-current=true]');
+    if(selected&&((current.closest('.lib-spotlight')&&direction==='up')||
+        (current.closest('.lib-tabs')&&direction==='down'&&!host.classList.contains('lib-searching'))))return focus(selected);
     const box=current.getBoundingClientRect(),x=box.left+box.width/2,y=box.top+box.height/2;
     const horizontal=['left','right'].includes(direction),sign=['left','up'].includes(direction)?-1:1;
     let score=Infinity,best;
@@ -36,6 +48,35 @@ export function bigScreen(host,{back,hint}){
     focus(best);
   }
   function command(action){
+    const modal=scope();
+    if(modal.classList.contains('lib-cinema')){
+      const media=modal.querySelector('video');
+      if(['left','right','previous','next'].includes(action)){
+        const key=['left','previous'].includes(action)?'prev-media':'next-media';
+        const control=modal.querySelector('[data-control="'+key+'"]');
+        if(!control.hidden)control.click();
+        return;
+      }
+      if(action==='select'&&media){
+        if(media.paused)media.play().catch(()=>{});else media.pause();
+        return;
+      }
+    }
+    if(action==='favorite'){
+      if(modal===host)host.querySelector('.lib-hero .lib-star')?.click();
+      return;
+    }
+    if(['previous','next'].includes(action)){
+      if(modal!==host||tabs.hidden)return;
+      const choices=[...tabs.querySelectorAll('button')],i=choices.findIndex(b=>b.ariaPressed==='true');
+      if(i<0)return;
+      const index=(i+(action==='previous'?-1:1)+choices.length)%choices.length;
+      choices[index].click();host.scrollTop=0;focus(host.querySelector('.lib-pick[aria-current=true]')||tabs.querySelector('[aria-pressed=true]'));return;
+    }
+    if(action==='search'){
+      if(modal===host&&!search.hidden)search.click();
+      return;
+    }
     if(action==='back'){
       const d=scope();
       if(d!==host){if(!d.hasAttribute('aria-busy'))d.close();}
@@ -46,13 +87,31 @@ export function bigScreen(host,{back,hint}){
     }else move(action);
   }
   function inputStyle(pad){
-    usingPad=pad;
-    hint.textContent=usingPad?t('Крестовина · A Выбрать · B Назад','D-pad · A Select · B Back'):t('Стрелки · Enter Выбрать · Esc Назад','Arrows · Enter Select · Esc Back');
+    const type=pad?modelFor(pad):'';
+    usingPad=type;
+    const names=type?controlLabels(type):[];
+    const icons=type?[[4,5],[2],[3],[0],[1]].map(row=>row.map(i=>padIcon(type,i))):
+      [['keyboard_arrows'],['keyboard_page_up','keyboard_page_down'],['keyboard_enter'],['keyboard_escape']];
+    const pairs=pad?[[names[4]+' / '+names[5],t('Разделы','Sections')],[names[2],t('Избранное','Favorite')],[names[3],t('Поиск','Search')],[names[0],t('Выбрать','Select')],[names[1],t('Назад','Back')]]:
+      [['← ↑ ↓ →',t('Навигация','Navigate')],['PgUp / PgDn',t('Разделы','Sections')],['Enter',t('Выбрать','Select')],['Esc',t('Назад','Back')]];
+    hint.replaceChildren(...pairs.map(([key,label],i)=>{
+      const part=document.createElement('span'),kbd=document.createElement('kbd');
+      promptLabel(kbd,icons[i],key);part.append(kbd,' '+label);return part;
+    }));
   }
   function key(e){
     if(document.fullscreenElement!==host||e.ctrlKey||e.altKey||e.metaKey||!scope().contains(e.target))return;
     if(usingPad)inputStyle(false);
-    if(e.target.matches('input,textarea,select')||e.defaultPrevented)return;
+    if(e.target.matches('input,textarea,select,video')||e.defaultPrevented)return;
+    if(e.target.matches('.lib-pick')&&['Home','End'].includes(e.key)){
+      e.preventDefault();
+      const strip=e.target.parentElement;
+      focus(e.key==='Home'?strip.firstElementChild:strip.lastElementChild);
+      return;
+    }
+    if(['PageUp','PageDown'].includes(e.key)&&scope()===host&&!tabs.hidden){
+      e.preventDefault();command(e.key==='PageUp'?'previous':'next');return;
+    }
     if(e.key.startsWith('Arrow')){e.preventDefault();command(e.key.slice(5).toLowerCase());}
     if(e.key==='Escape'&&scope()===host){e.preventDefault();command('back');}
   }
@@ -60,15 +119,16 @@ export function bigScreen(host,{back,hint}){
     if(document.fullscreenElement!==host||!document.hasFocus()||document.hidden){frame=0;return;}
     frame=requestAnimationFrame(loop);
     if(document.querySelector('dialog:modal:not(#libraryPage dialog)'))return;
-    let action='';
+    let action='',active;
     for(const pad of navigator.getGamepads?.()||[]){
       if(!pad||pad.mapping!=='standard')continue;
       const pressed=i=>pad.buttons[i]?.pressed;
-      action=pressed(1)?'back':pressed(0)?'select':pressed(12)||pad.axes[1]<-.6?'up':pressed(13)||pad.axes[1]>.6?'down':pressed(14)||pad.axes[0]<-.6?'left':pressed(15)||pad.axes[0]>.6?'right':'';
-      if(action)break;
+      action=pressed(1)?'back':pressed(0)?'select':pressed(4)?'previous':pressed(5)?'next':pressed(3)?'search':pressed(2)?'favorite':pressed(12)||pad.axes[1]<-.6?'up':pressed(13)||pad.axes[1]>.6?'down':pressed(14)||pad.axes[0]<-.6?'left':pressed(15)||pad.axes[0]>.6?'right':'';
+      if(action){active=pad;break;}
     }
-    if(action&&action!==held){inputStyle(true);command(action);repeat=now+380;}
-    else if(action&&now>repeat&&!['select','back'].includes(action)){command(action);repeat=now+140;}
+    if(active&&usingPad!==modelFor(active))inputStyle(active);
+    if(action&&action!==held){command(action);repeat=now+380;}
+    else if(action&&now>repeat&&!['select','back','search','next','previous','favorite'].includes(action)){command(action);repeat=now+140;}
     held=action;
   }
   function start(){
@@ -77,12 +137,14 @@ export function bigScreen(host,{back,hint}){
     }
   }
   host.addEventListener('keydown',key);
+  host.addEventListener('pointerdown',()=>{if(usingPad&&document.fullscreenElement===host)inputStyle(false);});
+  window.addEventListener('gamepaddisconnected',()=>{if(usingPad&&document.fullscreenElement===host)inputStyle(false);});
   window.addEventListener('focus',start);
   document.addEventListener('visibilitychange',start);
   document.addEventListener('fullscreenchange',()=>{
     if(document.fullscreenElement===host){
       previous=document.activeElement;inputStyle(false);
-      focus(host.querySelector('.lib-hero button.primary:not(:disabled)')||focusable()[0]);start();
+      focus(host.querySelector('.lib-pick[aria-current=true]')||host.querySelector('.lib-hero button.primary:not(:disabled)')||focusable()[0]);start();
     }else if(previous){
       cancelAnimationFrame(frame);frame=0;
       if(previous.isConnected&&!host.hidden)previous.focus({preventScroll:true});

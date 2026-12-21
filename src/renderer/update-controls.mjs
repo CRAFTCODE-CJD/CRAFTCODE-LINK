@@ -20,12 +20,22 @@ export function updateControls($,api,errorMessage){
     const waiting=s.phase==='waiting';
     const downloading=s.phase==='downloading';
     const offered=waiting||downloading||s.phase==='available'||s.phase==='ready';
+    $('githubUpdates').dataset.phase=s.error?'error':s.phase;
+    $('releaseVersions').textContent='CRAFTCODE LINK '+(s.installed||'')+
+      (offered&&s.version&&s.version!==s.installed?'  →  '+s.version:'');
+    const version=$('supportVersion');
+    if(version){
+      version.textContent=s.installed||'';
+      version.dataset.offered=String(!!offered);
+    }
     rail.hidden=!offered;
     rail.dataset.phase=s.phase;
-    const percent=Math.floor(100*s.received/Math.max(1,s.bytes));
+    const percent=Math.max(0,Math.min(100,Math.floor(100*(s.received||0)/Math.max(1,s.bytes||0))));
+    rail.style.setProperty('--update-progress',percent+'%');
     const label=downloading?tr('Загрузка обновления')+' '+s.version+' · '+percent+'%':
       waiting?tr('Загрузка приостановлена.'):s.phase==='ready'?tr('Обновление готово к установке'):tr('Доступна версия');
     rail.title=downloading?label:label+' '+s.version;
+    if(version&&offered)version.textContent=[s.installed,rail.title].filter(Boolean).join(' · ');
     rail.setAttribute('aria-label',tr('Открыть обновления')+' · '+rail.title);
     $('githubCheck').disabled=!s.supported||!s.networkAllowed||fetching||waiting||s.phase==='ready'||delay>0;
     const cancel=$('githubCancel');

@@ -1,3 +1,4 @@
+import {GamePacing} from './game-latency.mjs';
 import {CpuAdaptation} from './cpu-adaptation.mjs';
 
 // A ceiling on top of Chromium's congestion controller. Enter only on evidence from
@@ -9,6 +10,9 @@ const levels = [
   { budget:3000000, rate:1550000, motion:[720,30], detail:[1080,15] },
   { budget:5200000, rate:3000000, motion:[900,40], detail:[1440,20] },
 ];
+// In a game the application owns spatial scaling and Chromium handles
+// pacing. Keep the CPU guard, receiver limits and rate budget independent.
+const gameShapes=[[540,30],[720,40],[900,50],[1080,60]];
 // RTP's packet-send delay includes the sender's normal pacing. Use a small
 // bounded healthy baseline rather than assuming every 21 ms is congestion.
 const queueSample=value=>Number.isFinite(value)&&value>=0&&value<=1000;
@@ -38,6 +42,7 @@ export function systemPlayoutPressure(samples=[]){
 }
 export class LinkQuality {
   constructor(){
+    this.gamePacing=new GamePacing();
     this.level=levels.length;this.bad=0;this.good=0;this.cpuAdaptation=new CpuAdaptation();
     this.probePenalty=0;this.probe=null;
     this.resetRecoveryEvidence();
@@ -57,7 +62,9 @@ export class LinkQuality {
     // Keep the sender ceiling until the new path has delivered clean samples.
   }
 
-  sample({available,rttMs,video,active,activeMids,receiverPressure=false,audioTracks,pairId}){
+  sample({available,rttMs,video,active,activeMids,receiverPressure=false,audioTracks,pairId,gameTrack}){
+    const paceChanged=this.gamePacing.update({track:active===1?gameTrack:null,pairId,
+      video:video.length===1?video[0]:null,budget:available*.82-mediaAudioReserve(audioTracks)});
     const beforeShape=this.shapeRelaxed;
     this.observeRoute(pairId);
     const before=this.level;
@@ -66,7 +73,7 @@ export class LinkQuality {
       this.probePenalty=0;this.probe=null;
       this.activeKey=null;
       this.resetRecoveryEvidence();
-      const cpuChanged=this.cpuAdaptation.clear();return this.level!==before||beforeShape||cpuChanged;
+      const cpuChanged=this.cpuAdaptation.clear();return this.level!==before||beforeShape||cpuChanged||paceChanged;
     }
     const activeKey=Array.isArray(activeMids)?JSON.stringify([...activeMids].sort()):String(active);
     if(this.activeKey!==activeKey){
@@ -80,7 +87,7 @@ export class LinkQuality {
     if(!telemetryComplete){
       this.good=0;this.freshRecovery=0;this.feedbackAge=Infinity;
       this.stableRtts=[];this.retreatSamples=0;
-      if(!video.length){this.bad=0;return beforeShape!==this.shapeRelaxed;}
+      if(!video.length){this.bad=0;return beforeShape!==this.shapeRelaxed||paceChanged;}
     }
     if(Number.isFinite(rttMs))this.baseRtt=Math.min(this.baseRtt??rttMs,rttMs);
     const loss=video.some(v=>v.fractionLost>=0.04);
@@ -151,7 +158,18 @@ export class LinkQuality {
     // Do not impose a separate audio-first video rung or block recovery.
     const delivering=video.some(v=>v.fps>0 && (Number.isFinite(v.fractionLost) || Number.isFinite(rttMs)));
     const queuePressure=queued&&(loss||receiverPressure||bandwidthSlow||localSendWait||!confirmedLowRate);
-    const pressured=receiverPressure || loss || queuePressure || bandwidthSlow;
+    // Some encoders report reason "none" while a moving 60 Hz window
+    // produces only 1–5 encoded frames/s after an abrupt capacity collapse.
+    // Use the existing ladder immediately only with independent network
+    // evidence. Leave static scenes, CPU limits and regular streams alone.
+    const picture=gameTrack&&active===1&&video.length===1?video[0]:null;
+    const pipeline=picture?.pipeline;
+    const stalled=measured&&wanted<this.level&&pipeline?.seconds>=.5&&pipeline.seconds<=4&&
+      (picture.reason==='none'||picture.reason==='bandwidth')&&
+      pipeline.captureFps>=30&&Number.isFinite(pipeline.encodedFps)&&pipeline.encodedFps>=0&&
+      pipeline.encodedFps<=Math.min(10,pipeline.captureFps/4)&&
+      (queued||picture.fractionLost>=.01||queueSample(pipeline.sendQueueMs)&&pipeline.sendQueueMs>=50);
+    const pressured=receiverPressure || loss || queuePressure || bandwidthSlow || stalled;
     // At the minimum bitrate there is no lower rung to trigger a rollback.
     // Restore the extra shape guard on sustained measured degradation even
     // if the rate is already at its floor; don't flap for one mild report.
@@ -169,7 +187,7 @@ export class LinkQuality {
       // leave the decoder stalled for several seconds. A *fresh* severe video
       // loss observation plus a lower measured budget justifies entering the
       // lower ceiling immediately; a low estimate alone never does.
-      if(this.bad>=2||severeLoss&&measured){
+      if(this.bad>=2||stalled||severeLoss&&measured){
         if(this.probe&&this.probe.age<=5&&wanted<=this.probe.from)this.probePenalty=Math.min(3,this.probePenalty+1);
         this.probe=null;this.level=wanted;this.bad=0;this.shapeRelaxed=false;
       }
@@ -198,15 +216,19 @@ export class LinkQuality {
         if(this.level===levels.length)this.shapeRelaxed=false;
       }
     }
-    return before!==this.level || beforeShape!==this.shapeRelaxed || cpuChanged;
+    return before!==this.level || beforeShape!==this.shapeRelaxed || cpuChanged || paceChanged;
   }
-  limits(content,mid){
+  limits(content,mid,game=false){
     const level=levels[this.level];
-    const [height,fps]=!this.shapeRelaxed&&level?.[content==='detail'?'detail':'motion'] || [0,60];
+    const shape=game?gameShapes[this.level]:level?.[content==='detail'?'detail':'motion'];
+    // A clean 540p interval at 430 kbit/s is not proof of QHD capacity.
+    // With maintain-resolution a premature full-size keyframe can block
+    // motion for seconds. Probe the game rate and geometry together.
+    const [height,fps]=(game||!this.shapeRelaxed)&&shape || [0,60];
     const cpu=this.cpuAdaptation.limit(content,mid);
     const combinedHeight=Math.min(height||Infinity,cpu.height||Infinity);
     return {height:Number.isFinite(combinedHeight)?combinedHeight:0,
-      fps:Math.min(fps,cpu.fps),bitrate:level?.rate??Infinity};
+      fps:Math.min(fps,cpu.fps),bitrate:Math.min(level?.rate??Infinity,game?this.gamePacing.rate:Infinity)};
   }
 }
 

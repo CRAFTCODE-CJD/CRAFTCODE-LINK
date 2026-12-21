@@ -32,7 +32,7 @@ export function bindHelpCenter({$,showDialog,closeDialog}){
   $('helpTutorial').textContent=t(['Первые шаги','First steps']);
   $('helpSearch').placeholder=t(['Найти в справке: микрофон, файлы, LAN…','Search help: microphone, files, LAN…']);
   $('helpSearch').ariaLabel=t(['Поиск по справке','Search help']);
-  $('helpNothing').textContent=t(['Ничего не найдено. Попробуйте другое слово или откройте диагностику ниже.','No matches. Try another word or open diagnostics below.']);
+  $('helpNothing').textContent=t(['Попробуйте другое слово или откройте диагностику связи.','Try another word or open connection diagnostics.']);
   $('helpExamplesTitle').textContent=t(['Короткие примеры','Short examples']);
   $('helpExamplesNote').textContent=t(['Записано в LINK с демонстрационными профилями. Видео без звука, запускаются только по нажатию.','Recorded in LINK with demonstration profiles. Videos are silent and only play when you choose.']);
   $('helpVideos').ariaLabel=t(['Выберите пример','Choose an example']);
@@ -47,17 +47,124 @@ export function bindHelpCenter({$,showDialog,closeDialog}){
     $('helpArticles').append(details);
   }
   const articles=[$('helpFriendArticle'),...$('helpArticles').children];
-  function filter(){
-    const words=$('helpSearch').value.trim().toLocaleLowerCase(language).split(/\s+/u).filter(Boolean);
-    let count=0;
-    for(const article of articles){
-      const match=words.every(word=>article.textContent.toLocaleLowerCase(language).includes(word));
-      article.hidden=!match;if(match)count++;
-      if(words.length)article.open=match;
+  const search=$('helpSearch'),dialog=$('networkDialog'),examples=$('helpExamples');
+  const pages=$('helpArticles'),findBar=$('helpFindBar');
+  const byId=id=>articles.find(item=>item.dataset.helpTopic===id);
+  const related={messages:'chat',attachments:'chat',calls:'call',groups:'group',lan:'lan',play:'play',library:'library'};
+  const sections=[];
+  for(const [name,ids] of [
+    [['Друзья и общение','Friends and chats'],['contacts','messages','attachments','links','groups']],
+    [['Звонки и игры','Calls and games'],['calls','screen','play','library','lan']],
+    [['Профиль и приложение','Profile and app'],['profile','privacy','notifications','storage','releases','discovery']]
+  ]){
+    const heading=node('h3',t(name),'help-section-name');
+    sections.push(heading);pages.append(heading);
+    for(const id of ids){
+      const article=byId(id);if(!article)continue;
+      pages.append(article);
+      const item=tutorials.find(clip=>clip.id===related[id]);
+      if(!item)continue;
+      const link=node('button','▷  '+t(item.title),'button button-secondary help-watch');
+      link.type='button';
+      link.onclick=()=>{
+        selectClip(item);examples.open=true;
+        $('helpExamplesTitle').focus({preventScroll:true});
+        examples.scrollIntoView({block:'start'});
+      };
+      article.querySelector('summary').after(link);
     }
-    $('helpNothing').hidden=count>0;
   }
-  $('helpSearch').oninput=filter;
+  function openArticle(id){
+    const target=byId(id);if(!target)return;
+    if(search.value){search.value='';filter();}
+    examples.open=false;
+    target.open=true;
+    target.querySelector('summary').focus({preventScroll:true});
+    target.scrollIntoView({block:'start'});
+  }
+  for(const [id,label,icon] of [
+    ['discovery',['Связь','Connection'],'diagnostics'],['calls',['Звонки','Calls'],'receiver'],
+    ['screen',['Трансляции','Streaming'],'stream'],['play',['Играть вместе','Play together'],'controller'],
+    ['library',['Игры','Games'],'storage'],['lan',['Игровая LAN','Game LAN'],'network'],
+    ['messages',['Сообщения','Messages'],'send'],['groups',['Группы','Groups'],'profile']
+  ]){
+    const jump=node('button',t(label),'button button-secondary');
+    const glyph=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    const use=document.createElementNS(glyph.namespaceURI,'use');
+    use.setAttribute('href','#icon-'+icon);glyph.append(use);glyph.setAttribute('class','icon');
+    glyph.setAttribute('aria-hidden','true');jump.prepend(glyph);
+    jump.type='button';jump.onclick=()=>openArticle(id);$('helpJumps').append(jump);
+  }
+  const fold=value=>value.toLocaleLowerCase(language).replaceAll('ё','е');
+  let hits=[],position=-1;
+  function showHit(index){
+    if(!hits.length)return;
+    hits[position]?.classList.remove('help-hit');
+    position=(index+hits.length)%hits.length;
+    const target=hits[position];target.closest('details').open=true;
+    target.classList.add('help-hit');
+    $('helpMatches').removeAttribute('aria-label');
+    $('helpMatches').textContent=(position+1)+' / '+hits.length;
+    target.scrollIntoView({block:'start'});
+  }
+  function filter(){
+    const words=[...new Set(fold(search.value.trim()).split(/\s+/u).filter(Boolean))];
+    const active=!!words.length;
+    hits[position]?.classList.remove('help-hit');hits=[];position=-1;
+    $('helpJumps').hidden=active;findBar.hidden=!active;
+    for(const heading of sections)heading.hidden=active;
+    if(active)examples.open=false;
+    examples.hidden=active;
+    // Keep authored controls and listeners intact. Only decorate plain article text.
+    for(const article of articles){
+      const fields=[...article.querySelectorAll('summary,p:not([role=status])')];
+      const text=fold(fields.map(el=>el.textContent).join(' '));
+      const match=words.every(word=>text.includes(word));
+      article.hidden=!match;article.open=active&&match;
+      for(const field of fields){
+        for(const mark of field.querySelectorAll('mark'))mark.replaceWith(mark.textContent);
+        field.normalize();
+        if(!active||!match)continue;
+        const value=field.textContent,normalized=fold(value);
+        let cursor=0;
+        const parts=document.createDocumentFragment();
+        while(cursor<value.length){
+          let index=value.length,size=0;
+          for(const word of words){
+            const start=normalized.indexOf(word,cursor);
+            if(start>=0&&(start<index||start===index&&word.length>size)){index=start;size=word.length;}
+          }
+          if(!size)break;
+          parts.append(value.slice(cursor,index),node('mark',value.slice(index,index+size)));
+          cursor=index+size;
+        }
+        if(cursor){
+          parts.append(value.slice(cursor));field.replaceChildren(parts);hits.push(field);
+        }
+      }
+    }
+    $('helpNothing').hidden=!active||!!hits.length;
+    $('helpMatches').textContent=hits.length?String(hits.length):'';
+    $('helpMatches').ariaLabel=t(['Найдено фрагментов','Matching passages'])+' · '+hits.length;
+    $('helpNext').disabled=$('helpPrev').disabled=!hits.length;
+    $('helpTopics').scrollTop=0;
+  }
+  function clearSearch(){search.value='';filter();search.focus({preventScroll:true});}
+  search.oninput=filter;
+  $('helpPrev').onclick=()=>showHit(position<0?hits.length-1:position-1);
+  $('helpNext').onclick=()=>showHit(position+1);
+  $('helpReset').onclick=clearSearch;
+  dialog.addEventListener('keydown',event=>{
+    if(event.isComposing||$('helpTopics').hidden)return;
+    if(event.ctrlKey&&event.code==='KeyF'&&!event.altKey&&!event.shiftKey){
+      event.preventDefault();search.focus();search.select();
+    }else if(event.key==='Escape'&&search.value){
+      event.preventDefault();event.stopPropagation();clearSearch();
+    }else if(hits.length&&(event.key==='F3'||event.key==='Enter'&&event.target===search)){
+      event.preventDefault();showHit(event.shiftKey?(position<0?hits.length-1:position-1):position+1);
+    }
+  });
+  search.title=t(['Ctrl+F · Enter для перехода к совпадению, Shift+Enter для возврата','Ctrl+F · Enter for next match, Shift+Enter for previous']);
   const video=$('helpVideo');
   const stop=()=>video.pause();
   function selectClip(item){
@@ -81,10 +188,10 @@ export function bindHelpCenter({$,showDialog,closeDialog}){
   $('helpConnectivity').addEventListener('click',stop);
   $('helpOpenUpdates').addEventListener('click',stop);
   $('networkDialog').addEventListener('close',()=>{
-    stop();$('helpSearch').value='';for(const article of articles){article.hidden=false;article.open=false;}$('helpNothing').hidden=true;
+    stop();search.value='';examples.open=false;filter();
   });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
   // No autoplay: reduced motion, opening Help and switching clips all stay still.
   selectClip(tutorials[0]);
-  return {openGuide};
+  return {openGuide,openArticle};
 }

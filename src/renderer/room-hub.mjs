@@ -1,4 +1,5 @@
-import {tr} from './locale.mjs';
+import {tr,language} from './locale.mjs';
+import {contactStatusLabel} from './contact-list.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import { parseRoomCode, roomCode } from './room-code.mjs';
 
@@ -125,4 +126,81 @@ export function roomHub({ access, $, node, account, room, state, connect, openMa
   $('internetDialog').addEventListener('close',()=>{resumeLogin=false;});
   return {open,render,message,signedIn,showCall, joined(){closeDialog('hubDialog');$('hubCode').value='';},
     incoming:showCall, reset(){closeDialog('callDialog');closeDialog('hubDialog');$('hubCode').value='';resumeLogin=false;}};
+}
+
+// In-room picker for local LINK hosts. Keep the existing room on screen until the host chooses a friend.
+export function bindRoomInvites({$,node,state,settings,snapshot,sync,cmd,toast}){
+  const dialog=$('roomInvitePanel'),input=$('roomInviteQuery'),list=$('roomInviteResults'),message=$('roomInviteInfo');
+  let context=null,last='';
+  const normalize=s=>s.trim().toLocaleLowerCase().replaceAll('ё','е');
+  function eligible(){
+    const room=state.session,profile=snapshot();
+    return room?.direct&&room.role==='host'&&!room.groupVoice&&!room.internet&&profile.me&&!profile.paused&&!settings.proxyOnly;
+  }
+  function available(){
+    const data=snapshot(),contacts=data.roomContacts||{};
+    const present=new Set(state.peers.map(p=>contacts[p.id]).filter(Boolean));
+    return data.friends.filter(c=>c.online&&c.state==='friend'&&!present.has(c.id));
+  }
+  function current(){
+    return dialog.open&&eligible()&&context?.room===state.session&&context.owner===snapshot().me.id;
+  }
+  function busy(){return !!(context?.busy||state.starting||snapshot().outgoing||snapshot().incoming);}
+  async function invite(id){
+    if(!current()||busy()||!available().some(c=>c.id===id))return;
+    const owner=context;
+    owner.busy=true;render();
+    try{
+      await cmd('call',{id});
+      if(context===owner&&current()){
+        dialog.close();
+        toast(tr('Приглашение отправлено'));
+      }
+      await sync();
+    }catch(error){
+      if(context!==owner||!current())return;
+      owner.busy=false;render();
+      message.textContent=String(error?.message||error).replace(/^Error invoking remote method '[^']+': (Error: )?/,'');
+    }
+  }
+  function render(){
+    if(!dialog.open)return;
+    if(!current()){dialog.close();return;}
+    const query=normalize(input.value);
+    const people=available().filter(c=>normalize(c.name).includes(query)).sort((a,b)=>a.name.localeCompare(b.name,language));
+    const pending=busy(),signature=JSON.stringify([pending,people.map(p=>[p.id,p.name,p.status,p.inCall,p.avatarRev])]);
+    if(signature===last)return;
+    last=signature;
+    const focus=list.contains(document.activeElement)?document.activeElement.dataset.person:null;
+    const fragment=document.createDocumentFragment();
+    for(const c of people){
+      const row=node('div','invite-person'),avatar=node('span','dm-avatar'),copy=node('span','invite-copy');
+      paintAvatar(avatar,c.name,c.avatar);
+      copy.append(node('strong','',c.name),node('small','',contactStatusLabel(c)));
+      const action=node('button','button button-secondary',tr('Пригласить'));
+      action.type='button';action.disabled=pending;action.dataset.person=c.id;
+      action.ariaLabel=tr('Пригласить')+' · '+c.name;action.onclick=()=>invite(c.id);
+      row.append(avatar,copy,action);fragment.append(row);
+    }
+    list.replaceChildren(fragment);
+    message.textContent=!people.length?(language==='en'?'No available friends found.':'Нет доступных друзей.') :
+      pending?(language==='en'?'Waiting for a response…':'Ждём ответа…'):'';
+    if(focus&&!pending)([...list.querySelectorAll('button')].find(b=>b.dataset.person===focus)||input).focus({preventScroll:true});
+  }
+  $('roomInviteShortcut').onclick=()=>{
+    if(!eligible()||dialog.open)return;
+    context={room:state.session,owner:snapshot().me.id};last='';input.value='';
+    dialog.showModal();render();input.focus();
+  };
+  $('roomInviteClose').onclick=()=>dialog.close();
+  input.oninput=render;
+  input.onkeydown=e=>{
+    if(e.key==='ArrowDown'){e.preventDefault();list.querySelector('button:enabled')?.focus();}
+    if(e.key==='Escape'&&input.value){e.preventDefault();input.value='';render();}
+  };
+  dialog.addEventListener('close',()=>{
+    if(dialog.open)return;
+    input.value='';message.textContent='';list.replaceChildren();context=null;last='';
+  });
+  return render;
 }

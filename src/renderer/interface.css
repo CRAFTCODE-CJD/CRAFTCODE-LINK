@@ -1,0 +1,866 @@
+/* Shared desktop surfaces. Keep colours relative to the active profile or group theme. */
+:root {
+  --rail-bg:color-mix(in srgb,var(--nav) 80%,#040914);
+  --layer:color-mix(in srgb,var(--nav) 54%,var(--bg));
+  --hairline:color-mix(in srgb,var(--border-soft) 64%,transparent);
+  --panel-tint:color-mix(in srgb,var(--accent) 6%,var(--panel));
+  --lift:0 6px 16px #03081624;
+  --curve:12px;
+}
+:root:is([data-theme=light],[data-theme=paper]) {
+  --rail-bg:color-mix(in srgb,var(--nav) 93%,var(--text));
+  --layer:color-mix(in srgb,var(--nav) 48%,var(--panel));
+  --lift:0 5px 16px #1e294312;
+}
+#sidebarSplitter {display:none}
+@media(min-width:881px){
+  .app-shell:not(.cinema) #sidebarSplitter {
+    display:block;position:absolute;inset-block:0;inset-inline-start:calc(var(--space-width) + var(--context-width) - 1px);
+    z-index:3;width:7px;cursor:col-resize;touch-action:none;user-select:none;outline-offset:-2px;
+  }
+  #sidebarSplitter::before {content:"";position:absolute;left:0;inset-block:calc(50% - 17px);width:3px;border-radius:4px;background:var(--border)}
+  #sidebarSplitter:is(:hover,:focus-visible,[data-dragging])::before {background:var(--accent);inset-block:8px}
+  .app-shell:has(#sidebarSplitter[data-dragging]) {user-select:none;cursor:col-resize}
+  #navRail .nav-item {gap:12px;padding:8px 13px;font-size:14px;font-weight:500;line-height:20px}
+  #navRail .nav-item .icon {width:19px;height:19px;flex:none;stroke-width:1.75}
+  #navRail .nav-item[aria-current=page] {
+    background:linear-gradient(100deg,var(--soft),color-mix(in srgb,var(--accent) 10%,var(--nav)));
+    color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 12%,transparent)
+  }
+  #navRail .nav-item[aria-current=page]::before {height:19px}
+  #navRail {border-block-end:0}
+  #sidebarSearch .dm-search,.pref-nav .pref-search {
+    border-color:var(--border-soft);border-radius:10px;background:var(--bg);color:var(--muted)
+  }
+  #sidebarSearch input::placeholder,.pref-nav input::placeholder,#workspaceBook input::placeholder,
+  #libraryPage input::placeholder {color:var(--dim);opacity:1}
+  #sidebarSearch .dm-search:focus-within,.pref-nav .pref-search:focus-within {border-color:var(--accent)}
+  #friendsContext .context-heading,#dmContext .dm-index-head {border-top:1px solid var(--border-soft);padding:11px 6px 8px}
+  #dmContext {padding-top:0}
+  #friendsContext .context-heading h2,#dmContext .dm-index-head h1 {letter-spacing:.025em;font-size:12px}
+  .context-contact,#dmContext .dm-entry {padding:8px;gap:10px;border-radius:10px}
+  #dmContext .dm-entry {grid-template-columns:34px minmax(0,1fr) auto}
+  .context-contact .dm-avatar,#dmContext .dm-avatar {width:34px;height:34px}
+  .context-contact-label strong,#dmContext .dm-entry-name {font-size:14px}
+  .context-contact-label small {font-size:12px}
+  #profileDock .profile-tools {margin:5px;padding:5px;min-height:44px;background:var(--panel);border-radius:12px}
+  #profileDock #profileAvatar {border-radius:50%}
+  #profileDock #profileBtn {padding-inline:3px;gap:7px}
+  #profileDock #settingsBtn,#voiceQuickControls button {border-radius:8px}
+}
+#groupRail {background:var(--rail-bg);border-color:var(--hairline)}
+#groupRail .home-space {background:color-mix(in srgb,var(--accent) 11%,var(--nav));border-radius:14px}
+#groupRail .home-space[data-home-active] {box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 27%,transparent)}
+#groupRail .group-mark {box-shadow:inset 0 1px 0 #ffffff20,inset 0 -7px 18px #080f2024}
+#groupRail .group-shortcut[aria-current] .group-mark {outline:2px solid var(--accent);outline-offset:2px}
+#groupRail .create-space {border-style:solid;border-color:var(--border-soft);background:var(--nav)}
+:is(.button,.icon-button,.entry-link,.lib-btn,button.nav-item):not(:disabled):hover {box-shadow:none}
+.button.button-primary,.lib-btn.primary {font-weight:650;border-radius:10px}
+.icon-button .icon,.directory-icon .icon {stroke-width:1.8}
+#profileDock {background:var(--nav);border-top-color:var(--hairline)}
+.app-shell :is(.dm-avatar,.contact-avatar,.local-avatar,.room-avatar,.roster-avatar)[data-online]::after,
+#workspaceContacts [data-online] .contact-avatar::after {box-shadow:0 0 0 2px var(--bg)}
+.app-shell .dm-avatar[data-online=true][data-status=busy]::after,
+#workspaceContacts [data-online=true][data-status=busy] .contact-avatar::after {
+  background-image:linear-gradient(var(--nav),var(--nav));background-position:center;background-size:65% 2px;background-repeat:no-repeat
+}
+
+/* Directory and quick actions */
+.app-shell #directoryPage .directory-heading h1 {letter-spacing:-.025em}
+:is([data-view=friends],[data-view=requests]) .directory-heading {background:var(--layer)}
+#directoryCount:not(:empty) {font-size:12px;font-weight:550;padding:4px 9px;border-radius:20px;background:var(--soft);color:var(--accent)}
+.directory-heading #linkFriends {min-height:36px;font-weight:650}
+#bookFilters button {font-size:14px}
+@container (min-width:880px){
+  .app-shell[data-view=friends] .directory-heading {
+    grid-template-columns:auto minmax(0,1fr) auto;align-items:center;padding-block:16px;column-gap:clamp(12px,2.1cqw,26px)
+  }
+  .app-shell[data-view=friends] #bookFilters {grid-area:1/2;gap:3px;padding-inline-start:12px;border-inline-start:1px solid var(--border)}
+  .app-shell[data-view=friends] #bookFilters button {padding:6px 10px;border-radius:9px}
+  .app-shell[data-view=friends] #bookFilters button[aria-pressed=true] {background:var(--soft)}
+  .app-shell[data-view=friends] #bookFilters button::after {content:none}
+  .app-shell[data-view=friends] #linkFriends {grid-column:3}
+}
+#workspaceBook .book-tools :is(input,select) {border-radius:10px;height:39px;background-color:var(--layer);border-color:var(--border-soft);font-size:14px}
+#workspaceBook .presence-hint {
+  padding:10px 14px;border:0;border-left:3px solid var(--accent);border-radius:4px 10px 10px 4px;
+  background:var(--panel-tint);line-height:1.4;margin-bottom:8px
+}
+#workspaceContacts .contact-card {border-color:var(--hairline);padding-block:8px;gap:6px}
+#workspaceContacts .open-person-chat {gap:13px;padding-left:4px}
+#workspaceContacts .contact-avatar {width:40px;height:40px;flex-basis:40px}
+#workspaceContacts .contact-copy small {font-size:13px}
+#workspaceContacts .contact-card>.directory-icon {background:var(--layer);color:var(--muted);border-radius:50%;width:34px;height:34px}
+#workspaceContacts .contact-card>.directory-icon:is(:hover,:focus-visible):not(:disabled) {background:var(--soft);color:var(--accent)}
+#workspaceContacts .contact-card>.directory-icon[aria-pressed=true] {color:var(--accent)}
+#peopleDirectory .directory-side {background:var(--layer)}
+#peopleDirectory .home-activity h2 {font-size:17px;margin-bottom:14px}
+#homeActivities .context-contact {
+  position:relative;border-radius:var(--curve);background:linear-gradient(112deg,var(--panel-tint),var(--panel));
+  border-color:var(--border-soft);padding:14px 11px;box-shadow:var(--lift)
+}
+#homeActivities .context-contact:is(:hover,:focus-visible) {background:var(--surface-hover);border-color:var(--accent)}
+#homeActivities .context-contact-label {gap:4px}
+#homeActivities .context-contact-label small {color:var(--accent);white-space:normal;overflow-wrap:anywhere}
+#peopleDirectory .directory-side :is(.home-card-action,.home-room-action) .button {
+  background:var(--panel);border:1px solid var(--border-soft);border-radius:10px;width:100%;margin-block:5px;min-height:42px;padding:9px 10px;text-align:start
+}
+#peopleDirectory .directory-side :is(.home-card-action,.home-room-action) .button:hover {background:var(--surface-hover)}
+#peopleDirectory .directory-side :is(.home-card-action,.home-room-action) .icon {color:var(--accent);width:18px;height:18px;flex:none}
+
+/* The contour is decorative and uses the selected theme, including the welcome preview. */
+:is(#profileWelcome,.lan-lobby,.lan-summary,.guide-illustration) {position:relative;isolation:isolate}
+:is(#profileWelcome,.lan-lobby,.lan-summary)::before {
+  content:"";position:absolute;inset:0 0 0 auto;width:min(56%,430px);z-index:-1;pointer-events:none;border-radius:inherit;
+  background:repeating-radial-gradient(ellipse at 110% -10%,transparent 0 14px,var(--accent) 15px,transparent 16px 21px);
+  mask-image:linear-gradient(115deg,transparent 20%,black);opacity:.2
+}
+#profileWelcome:not([hidden]),.lan-lobby.surface {border-color:var(--border-soft);border-radius:17px;background:linear-gradient(115deg,var(--panel) 30%,var(--soft))}
+#firstSteps:not([hidden]) {background:var(--layer);border-color:var(--border-soft);border-radius:14px}
+#firstSteps .button-secondary {color:var(--accent);background:var(--soft);border-color:transparent}
+
+/* Let activity read as a destination, with separate room and LAN symbols. */
+#homeActivities .context-contact[data-activity]::after {content:none}
+#homeActivities .context-contact .icon {
+  width:28px;height:28px;padding:5px;border-radius:9px;color:var(--accent);background:var(--soft);flex:none
+}
+#homeActivities .context-contact[data-activity] {
+  background:radial-gradient(ellipse at 100% 0%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 80%),var(--panel)
+}
+#homeActivities .context-contact[data-activity]:hover {background:var(--surface-hover)}
+#homeActivities .context-contact[data-activity] .context-contact-label {text-align:start}
+#homeActivities .context-contact[data-activity] .dm-avatar {flex:none}
+#quickRoomSection .rail-room {border-radius:8px}
+
+/* Conversations share their composer, but keep the chosen wallpaper and message layout. */
+.dm-conversation .dm-head,.group-head,.group-sidebar-head {background:var(--layer);border-bottom-color:var(--border-soft)}
+#dmConversation .dm-head-copy h2,.group-head .group-head-text h2 {font-size:18px;letter-spacing:-.02em}
+#dmConversation .dm-head .icon-button,.group-head .icon-button,.room-toolbar .icon-button {border-radius:10px}
+#dmProfile {background-color:var(--layer)}
+#dmProfile .dm-profile-info section {border-color:var(--hairline);box-shadow:0 2px 6px #0509120a}
+#dmProfile .dm-profile-info h4 {font-size:13px;font-weight:600}
+#dmProfile .dm-profile-info .entry-link {font-weight:550;min-height:30px}
+#dmProfile #dmProfileAvatar {box-shadow:0 0 0 5px var(--layer)}
+#dmSharedList button {padding:6px;border-radius:8px}
+#dmSharedList button:hover {background:var(--surface-hover)}
+#dmContext .dm-entry[aria-current] {background:var(--soft)}
+#groupContext,#groupRoster,#roomSidebar,#gameMembers {background-color:var(--layer)}
+#groupContext .group-sidebar-head {min-height:62px;background:linear-gradient(115deg,var(--panel-tint),var(--layer))}
+#groupContext .group-section-title {margin-top:20px;letter-spacing:.02em}
+#groupContext .group-channel-row {margin-block:2px;border-radius:9px}
+#groupContext .group-channel-row.is-selected {box-shadow:inset 3px 0 var(--accent)}
+#groupContext .group-channel[aria-current=true] {color:var(--accent);font-weight:600}
+#groupContext .group-channel {min-height:37px;font-size:14px;padding-inline-start:11px}
+#groupRoster .group-member {border-radius:10px}
+#groupRoster .group-member:hover {background:var(--surface)}
+#groupLog article:hover {background-color:color-mix(in srgb,var(--surface-hover) 45%,transparent)}
+:is(#dmForm,#groupText,#gameChatPane,#roomSidebar).link-chat-compose,
+:is(#groupText,#gameChatPane,#roomSidebar) .link-chat-compose {
+  background-color:color-mix(in srgb,var(--panel) 68%,var(--surface));
+  border-color:var(--border);border-radius:15px;box-shadow:0 3px 12px #080d1812
+}
+.link-chat-compose > textarea:focus-visible {background:transparent;box-shadow:none}
+.link-chat-compose > button[type=submit],.link-chat-compose .quick-record {border-radius:10px}
+.link-chat-compose button .icon,.link-chat-compose summary .icon {stroke-width:1.75}
+:is(#dmLog,#chatMessages,#gameHistory) .text-message:not(.emoji-message):not(.has-attachment) {
+  border-color:color-mix(in srgb,var(--border) 32%,transparent);box-shadow:0 1px 3px #0000000c
+}
+:is(#dmLog,#chatMessages,#gameHistory) .text-message.is-own:not(.emoji-message):not(.has-attachment) {border-color:color-mix(in srgb,var(--accent) 17%,transparent)}
+/* Voice room, camera, screen and game sessions retain independent controls. */
+#roomPage .room-bar {border-bottom-color:var(--hairline)}
+#roomPage .room-symbol,.lan-symbol {box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent)}
+#streamStage .voice-tile:not(:has(video,.tile-screen-image)) {
+  background:radial-gradient(ellipse at 50% 40%,color-mix(in srgb,var(--accent) 12%,var(--panel)),transparent 74%),
+    linear-gradient(130deg,var(--surface),var(--panel));
+  border-radius:17px;border-color:var(--border-soft)
+}
+#streamStage .voice-tile:nth-child(even):not(:has(video,.tile-screen-image)) {
+  background:radial-gradient(ellipse at 50% 38%,color-mix(in srgb,#8192ed 15%,var(--panel)),transparent 74%),
+    linear-gradient(50deg,var(--panel),var(--surface))
+}
+#streamStage .voice-tile .room-avatar {box-shadow:0 0 0 7px #ffffff08,0 6px 22px #080e2224}
+#streamStage .voice-tile.is-speaking:not(:has(video,.tile-screen-image)) {border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#streamStage .voice-tile.is-speaking .room-avatar {box-shadow:0 0 0 3px var(--accent),0 0 0 9px color-mix(in srgb,var(--accent) 14%,transparent)}
+#streamStage .tile-caption {left:15px;bottom:12px}
+#streamStage .tile-caption .voice-name {font-size:15px}
+#streamStage .tile-caption .voice-state {font-size:12px}
+.app-shell:not(.cinema) #callControls {background:var(--layer);border-top-color:var(--border-soft)}
+.app-shell:not(.cinema) #callControls :is(.control-button,.button) {border-radius:12px;font-size:13px}
+.app-shell:not(.cinema) #callControls #leaveBtn {background:color-mix(in srgb,var(--danger) 14%,var(--nav));color:var(--danger)}
+.app-shell:not(.cinema) #callControls #leaveBtn:hover {background:color-mix(in srgb,var(--danger) 23%,var(--nav))}
+.app-shell:not(.cinema) #callControls #cameraBtn[aria-pressed=false] {background:var(--surface)}
+.app-shell:not(.cinema) #callControls #cameraBtn[aria-pressed=false]:hover {background:var(--surface-hover)}
+#gameSession .lan-tabs {background:var(--layer)}
+#gameSession .lan-summary {background:linear-gradient(105deg,var(--soft),var(--panel) 74%)}
+#gameSession .lan-summary #gameRole {font-size:12px;color:var(--accent)}
+#gameSession .lan-summary #gameName {font-size:21px;letter-spacing:-.02em}
+#gameSession .lan-guide {background:var(--panel);border-color:var(--border-soft);border-radius:var(--curve)}
+#gameSession .roster-row {border-color:var(--hairline)}
+
+/* Library art and metadata share the hit area. Keep action buttons separate. */
+#libraryPage {background:linear-gradient(165deg,color-mix(in srgb,var(--panel-tint) 75%,var(--bg)),var(--bg) 430px)}
+#libraryPage .lib-tabs {gap:4px;padding-block:16px 10px}
+#libraryPage .lib-tabs .lib-btn {border-radius:9px}
+#libraryPage .lib-tabs .lib-btn[aria-pressed=true] {background:var(--soft);color:var(--accent)}
+#libraryPage .lib-hero {box-shadow:var(--lift),inset 0 0 0 1px #ffffff12}
+#libraryPage .lib-hero::before {background:linear-gradient(90deg,#081220f7 0%,#091424cf 28%,#0b13224f 76%,#10141e19),linear-gradient(0deg,#080e1a9e,transparent 74%)}
+#libraryPage .lib-hero>small {display:inline-block;max-width:100%;border-radius:7px;background:#102234cb;padding:5px 10px;line-height:1.45}
+#libraryPage .lib-hero .lib-btn.primary {padding-inline:19px}
+#libraryPage .lib-start::before {content:"";display:inline-block;margin-inline-end:8px;border-block:5px solid transparent;border-inline-start:8px solid currentColor}
+#libraryPage .lib-grid:not(.lib-list) .lib-tile {
+  background:var(--panel);border:1px solid var(--border-soft);border-radius:14px;padding:0 0 12px;box-shadow:var(--lift)
+}
+#libraryPage .lib-grid:not(.lib-list) .lib-cover {gap:12px;background:none;border:0;border-radius:14px}
+#libraryPage .lib-grid:not(.lib-list) .lib-art {border-radius:13px 13px 0 0;aspect-ratio:1.7;outline:0}
+#libraryPage .lib-grid:not(.lib-list) .lib-tile-meta {padding:0 13px;gap:4px}
+#libraryPage .lib-grid:not(.lib-list) .lib-tile>.lib-line {padding:0 13px;margin-top:auto}
+#libraryPage .lib-grid:not(.lib-list) .lib-tile :is(.lib-start,.primary) {flex:1}
+#libraryPage .lib-grid:not(.lib-list) .lib-tile:is(:hover,:focus-within) {border-color:var(--accent);background:var(--surface)}
+#libraryPage .lib-tile .lib-start {color:var(--accent);background:var(--soft);border-color:transparent}
+#libraryPage .lib-tile .lib-start:hover {color:var(--accent-ink);background:var(--accent)}
+#libraryPage .lib-tile-meta .lib-update {font-weight:650}
+#libraryPage .lib-tile .lib-progress progress {height:6px;border-radius:6px;overflow:hidden}
+
+/* Settings, help and confirmations */
+.modal[open],#attachmentDraft[open],.library-modal[open] {box-shadow:0 22px 72px #04091555;border-radius:18px}
+.modal-header h2,.help-heading h2 {letter-spacing:-.02em}
+#settingsDialog:modal>.modal-header {background:var(--layer);border-bottom-color:var(--border-soft)}
+#settingsDialog:modal>.modal-header h2 {font-size:19px}
+#settingsDialog:modal .pref-nav button {border-radius:10px;font-weight:550;font-size:14px}
+#settingsDialog:modal .pref-nav [aria-pressed=true] {box-shadow:inset 3px 0 var(--accent)}
+#settingsDialog:modal .pref-content h3 {font-size:24px;letter-spacing:-.02em}
+#settingsDialog:modal .pref-content {background:var(--bg)}
+#settingsDialog:modal :is(.field input:not([type=range],[type=checkbox],[type=radio]),.field select,.field textarea) {border-radius:9px}
+#settingsDialog:modal .pref-content h4 {font-size:15px}
+#settingsDialog:modal .voice-options {border-color:var(--border-soft)}
+#settingsDialog:modal .switch-row {font-size:14px}
+#networkDialog #helpTopics details {border-radius:12px}
+#networkDialog #helpTopics details[open] {border-color:color-mix(in srgb,var(--accent) 36%,var(--border-soft));background-color:var(--layer)}
+#networkDialog #helpTopics details>summary {font-size:15px}
+#networkDialog #helpTopics details>p {font-size:14px}
+#networkDialog #helpVideos button {border-radius:9px}
+@media (prefers-reduced-motion:no-preference) and (hover:hover) {
+  :root:not(.reduce-motion) :is(.lib-grid:not(.lib-list) .lib-tile,#homeActivities .context-contact) {
+    transition:transform 150ms ease,border-color 150ms ease,background-color 150ms ease
+  }
+  :root:not(.reduce-motion) :is(.lib-grid:not(.lib-list) .lib-tile,#homeActivities .context-contact):hover {transform:translateY(-2px)}
+}
+@media (forced-colors:active){
+  #sidebarSplitter::before {background:ButtonText}
+  #navRail .nav-item[aria-current=page],.group-channel-row.is-selected,.pref-nav [aria-pressed=true],#bookFilters button[aria-pressed=true] {outline:1px solid Highlight;outline-offset:-2px}
+}
+
+/* The entry screens and empty states should belong to the same theme as the workspace. */
+#entryStart>img {border-radius:16px;box-shadow:0 0 0 6px var(--soft),var(--lift);margin:7px}
+#entryStart>img+p,#directWelcome #nameIntro {font-weight:650;font-size:clamp(18px,2.1vw,22px);line-height:1.28;letter-spacing:-.02em;color:var(--text)}
+#directWelcome #directCreateForm input {border-radius:10px}
+#directWelcome #directRestore,#entryStart #entryLater {font-size:14px;color:var(--accent)}
+#friendRooms .room-list-row,.rooms-empty.surface {background:linear-gradient(120deg,var(--panel-tint),var(--panel));border-color:var(--border-soft);border-radius:16px}
+#friendRooms .room-list-row .room-glyph,.lan-lobby .lan-symbol {background:var(--soft);border-color:var(--border-soft);color:var(--accent)}
+#friendRooms .room-list-row .room-count {background:var(--layer);color:var(--muted);font-size:13px;border-radius:20px;padding:4px 10px}
+#friendRooms .room-list-row>.button:not(:disabled) {background:var(--soft);color:var(--accent);border-color:transparent}
+#friendRooms .room-list-row>.button:not(:disabled):hover {color:var(--accent-ink);background:var(--accent)}
+#roomPage:has(#lobbyActions:not([hidden])) .stream-stage {background:radial-gradient(ellipse at 50% 40%,var(--soft),var(--bg) 72%);border-color:var(--border-soft)}
+#roomPage:has(#lobbyActions:not([hidden])) .stage-empty h2 {color:var(--text)}
+#roomPage:has(#lobbyActions:not([hidden])) .stage-empty p {color:var(--muted)}
+#roomPage:has(#lobbyActions:not([hidden])) .emblem-screen {color:var(--accent);background:var(--soft);border-color:var(--border)}
+.app-shell:not(.cinema) #callControls .control-divider {display:none}
+#voiceDockStatus #statusBadge {font-size:12px}
+#voiceDockStatus button {font-size:12px;padding:4px 7px;min-height:28px;border-radius:8px}
+#voiceDockStatus #backToCall {color:var(--accent);background:var(--soft);border:0}
+#voiceDockStatus #backToCall:hover {background:var(--surface-hover)}
+#voiceDockStatus {padding:7px 8px;gap:6px}
+@media(min-width:881px) and (max-height:740px) {
+  #navRail {max-height:52vh;padding-block:7px}
+  #navRail .nav-item {min-height:32px;padding-block:6px}
+}
+@media(max-height:650px){
+  #voiceDockStatus {padding-block:3px;gap:3px}
+  #voiceDockStatus button {min-height:24px;padding:2px 6px}
+}
+@media (min-height:720px) and (min-width:1100px){
+  #roomPage:not(.compact-room) #streamStage.voice-stage .voice-grid:has(>:nth-child(2)):not(:has(>:nth-child(3))) .voice-tile {
+    min-height:clamp(220px,32vh,370px)
+  }
+}
+
+/* Keep account creation visually separate from account management. */
+:is(#internetDialog:has(#entryStart:not([hidden])),#directDialog:has(#directWelcome:not([hidden]))) {
+  background:linear-gradient(145deg,var(--panel-tint),var(--panel) 52%);border-color:var(--border)
+}
+:is(#entryStart,#directWelcome) .field-help {color:var(--muted);font-size:13px;line-height:1.55}
+:is(#entryStart,#directWelcome) :is(.button,.field input,.field select) {font-size:14px}
+:is(#entryStart,#directWelcome) :is(.field input,.field select) {color:var(--text);background-color:var(--layer);border-color:var(--border)}
+#directWelcome .switch-row input[type=checkbox]:checked {background:var(--accent);border-color:var(--accent)}
+#directWelcome .switch-row input[type=checkbox]:checked::before {background:var(--accent-ink)}
+#sidebarSearch input:placeholder-shown {text-overflow:ellipsis}
+#workspaceContacts>.collection-empty {
+  display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:clamp(20px,5vh,50px) 15px;
+  color:var(--muted);font-size:15px;line-height:1.5
+}
+#workspaceContacts>.collection-empty .icon {width:52px;height:52px;padding:13px;border-radius:17px;background:var(--soft);color:var(--accent)}
+#workspaceContacts>.collection-empty small {max-width:44ch;font-size:13px;line-height:1.55}
+
+/* Help hub, current and pending releases. */
+#networkDialog .help-heading {
+  display:flex;flex-wrap:wrap;gap:14px;padding:18px;border:1px solid var(--border-soft);border-radius:16px;
+  background:linear-gradient(115deg,var(--panel-tint),var(--layer));margin:6px 0 14px
+}
+#networkDialog .help-heading p {flex:1 1 270px;color:var(--text);line-height:1.55}
+#networkDialog .help-actions,#helpJumps:not([hidden]) {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#networkDialog #helpExamples {background:var(--layer);margin-bottom:14px}
+#networkDialog #helpExamplesTitle {display:flex;align-items:center;gap:10px;list-style:none}
+#helpExamplesTitle::before {content:"";border-block:6px solid transparent;border-left:10px solid var(--accent)}
+#networkDialog #helpSearch {margin-bottom:12px;background:var(--bg);border-color:var(--border-soft);font-size:15px}
+#helpJumps {margin:0 0 18px}
+#helpJumps .button {background:var(--soft);border:0;color:var(--accent);border-radius:9px;font-size:13px;font-weight:560;padding:6px 11px;min-height:32px}
+#networkDialog #helpTopics details:not(#coffeeQR)>summary {list-style:none;display:flex;align-items:center;gap:10px}
+#networkDialog #helpTopics details:not(#coffeeQR)>summary::after {
+  content:"";flex:none;width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;
+  transform:rotate(45deg);margin:-4px 4px 0 auto;opacity:.72
+}
+#networkDialog #helpTopics details[open]:not(#coffeeQR)>summary::after {transform:rotate(225deg);margin-top:4px}
+#helpTopics details {scroll-margin-top:16px}
+#helpTopics summary:hover {color:var(--accent)}
+#networkDialog #helpVideos {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr))}
+#networkDialog #helpVideos button {padding:8px;white-space:normal;line-height:1.35;font-size:13px}
+#networkDialog #helpVideo {box-shadow:var(--lift);border-radius:13px}
+#updatesDialog {width:min(590px,94vw);line-height:1.55}
+#updatesDialog .release-summary {display:flex;align-items:center;padding:18px;gap:16px;
+  background:linear-gradient(115deg,var(--panel-tint),var(--layer));border-radius:15px;border:1px solid var(--border-soft)}
+#updatesDialog .release-icon {display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:14px;background:var(--soft);color:var(--accent)}
+.release-icon .icon {width:24px;height:24px}
+#releaseVersions {font-size:17px;font-weight:650;overflow-wrap:anywhere;letter-spacing:-.012em}
+#updatesDialog #githubReleaseStatus {margin:4px 0 0;font-size:14px;color:var(--muted)}
+#updatesDialog #githubUpdates:is([data-phase=waiting],[data-phase=error]) .release-icon {color:var(--warning);background:var(--surface)}
+#updatesDialog #githubUpdates label {display:flex;gap:9px;align-items:center;font-size:14px;margin:16px 0;color:var(--text)}
+#updatesDialog input {margin:0;accent-color:var(--accent)}
+#updatesDialog #githubProgress:not([hidden]) {display:grid;gap:6px;max-width:none;width:100%;margin:12px 0 20px}
+#githubProgress progress {display:block;width:100%;height:8px;accent-color:var(--accent);border-radius:8px;overflow:hidden}
+#githubProgress small {color:var(--text);font-size:14px;font-variant-numeric:tabular-nums}
+#updatesDialog .friend-actions {justify-content:flex-end}
+#updatesDialog .friend-actions #githubCheck {margin-right:auto}
+#updatesDialog .offline-update {border-color:var(--border-soft);margin-top:20px;padding-top:18px;font-size:14px}
+#updatesDialog .offline-update p {color:var(--muted);max-width:62ch}
+#offlineUpdateStatus:not(:empty) {display:block;margin-top:8px}
+#releaseRail[data-phase=downloading] .update-indicator {
+  width:14px;height:14px;inset:1px 1px auto auto;animation:none;
+  background:radial-gradient(circle,var(--nav) 38%,transparent 42%),conic-gradient(var(--accent) var(--update-progress),var(--border) 0)
+}
+@media(max-width:640px){
+  #networkDialog .help-heading p {flex:auto}
+  #networkDialog .help-heading {padding:12px;align-items:stretch}
+  #updatesDialog .release-icon{display:none}
+}
+
+/* TV collection puts the title over the art so the first row fits above the controls. */
+#libraryPage:fullscreen .lib-tabs .lib-btn[aria-pressed=true] {background:var(--accent);color:var(--accent-ink)}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-cover {display:grid;grid-template-columns:minmax(0,1fr);gap:0;position:relative}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-cover .lib-art {grid-area:1/1;aspect-ratio:1.78;max-height:22vh;width:100%}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile-meta {
+  grid-area:1/1;align-self:end;position:relative;display:grid;gap:3px;padding:32px 14px 12px;color:#fff;
+  background:linear-gradient(transparent,#071320d9 48%,#071320);z-index:1
+}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile-meta small {font-size:.77em;color:#d4dfeb}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile-meta small:first-of-type {display:none}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile-meta strong {color:#fff;font-size:1.04em}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile-meta small.lib-update {color:#84f7dc}
+#libraryPage:fullscreen .lib-content:has([data-hero]) .lib-hero {min-height:32vh;padding:clamp(18px,3.8vh,44px);gap:9px}
+#libraryPage:fullscreen .lib-content:has([data-hero]) .lib-hero h2 {font-size:clamp(32px,7vh,84px)}
+#libraryPage:fullscreen .lib-head button {font-size:.86em}
+#libraryPage:fullscreen .lib-tile {scroll-margin-bottom:12px}
+
+/* Event-driven feedback only. A single sweep, no idle animation or pointer polling. */
+@keyframes link-sheen {from {background-position:140% 0} to {background-position:-40% 0}}
+@keyframes link-edge {
+  from {box-shadow:0 0 0 0 transparent}
+  42% {box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 56%,transparent),0 0 22px color-mix(in srgb,var(--accent) 18%,transparent)}
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  :root:not(.reduce-motion) :is(.button,.lib-btn,.control-button,.nav-item,.pref-tab,.room-list-row button,.dm-index-item,.icon-button,.group-tile) {
+    transition:background-color .16s ease,color .16s ease,border-color .17s ease,box-shadow .19s ease,scale .14s ease
+  }
+  :root:not(.reduce-motion) :is(.button-primary,.lib-btn.primary,.lib-start,.control-button,.button-secondary):enabled:is(:hover,:focus-visible) {
+    background-image:linear-gradient(110deg,transparent 39%,#fff2 47%,#fff4 50%,transparent 61%);
+    background-size:300% 100%;background-position:-40% 0;animation:link-sheen .65s ease-out
+  }
+  :root:not(.reduce-motion) :is(.button-primary,.lib-btn.primary,.lib-start,.control-button,.button-secondary):enabled:active {scale:.975}
+  :root:not(.reduce-motion) :is(.lib-studio,.lib-tile,#gameSession .lan-summary,.release-summary,.help-heading,.lib-launch-card,.cue-option,.welcome-card):is(:hover,:focus-within),
+  :root:not(.reduce-motion) #helpTopics details[open]:not(#coffeeQR) {animation:link-edge .74s ease-out}
+  :root:not(.reduce-motion) :is(#helpTopics summary::after,.lib-cover .lib-art img,.lib-reel img) {transition:transform .24s ease}
+  :root:not(.reduce-motion) :is(.lib-cover,.lib-reel .lib-shot):is(:hover,:focus-visible) img {transform:scale(1.035)}
+  :root:not(.reduce-motion) #navRail .nav-item:hover {box-shadow:inset 3px 0 var(--accent)}
+}
+
+#libraryPage:fullscreen .lib-grid:not(.lib-list) {align-items:start}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile:has(>.lib-line:empty) {padding-bottom:0}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile .lib-progress small {font-size:.77em}
+#libraryPage:fullscreen .lib-grid:not(.lib-list) .lib-tile progress {accent-color:var(--accent)}
+#libraryPage:fullscreen .lib-hero>.lib-line {gap:12px}
+#libraryPage:fullscreen .lib-hero .lib-star {min-height:44px;width:44px}
+
+/* Native dialogs and progress elements must also use the selected palette. */
+dialog.modal:not(.peer-call-card) {background-color:var(--panel);color:var(--text);border-color:var(--border)}
+dialog.modal .close-button {color:var(--muted)}
+dialog.modal .close-button:hover {color:var(--text)}
+#networkDialog #helpSearch::placeholder {color:var(--muted);opacity:.85}
+#networkDialog #helpFriendArticle {margin-block:0}
+#networkDialog .help-heading {margin-bottom:10px}
+#releaseVersions {font-variant-numeric:tabular-nums}
+#githubProgress progress,#libraryPage progress {appearance:none;border:0;border-radius:10px;background:var(--border);overflow:hidden}
+:is(#githubProgress,#libraryPage) progress::-webkit-progress-bar {background:var(--border)}
+:is(#githubProgress,#libraryPage) progress::-webkit-progress-value {background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 78%,var(--surface)),var(--accent));border-radius:8px}
+#cuePanel .cue-option {padding:3px 8px;gap:10px;border-radius:11px}
+#cuePanel .cue-option:is(:hover,:focus-within) {background:var(--panel-tint)}
+#cuePanel .cue-option:has([data-cue][aria-pressed=true]) {background:var(--soft)}
+@media(prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) #cuePanel [data-cue] {transition:scale .16s ease,background-color .16s ease}
+  :root:not(.reduce-motion) #cuePanel [data-cue]:is(:focus-visible,:hover) {scale:1.07}
+}
+
+/* Game pages share the same facts and controls in both viewing modes. */
+.lib-backdrop {display:none}
+.lib-byline,.lib-pager {display:flex;align-items:center;gap:12px}
+#libraryPage .lib-byline {font-size:.92em;line-height:1.28;max-width:100%;flex-wrap:wrap;gap:8px;color:#f2f5fc}
+.lib-byline>span {overflow-wrap:anywhere;max-width:100%}
+.lib-byline .lib-state {color:#b6f8eb;font-weight:600}
+.lib-byline>span+span:not(:nth-child(2))::before {content:"·";margin-right:8px;color:#d4dfeb}
+.lib-kind {font-size:.9em;padding:5px 10px;border:1px solid #ffffff36;border-radius:7px;background:#07152791;font-weight:600}
+.lib-facts {max-width:100%;overflow-wrap:anywhere;white-space:pre-wrap;color:#d8e6f4;font-size:.92em;line-height:1.35}
+#libraryPage .lib-pager {position:absolute;bottom:20px;right:22px;border-radius:24px;
+  background:#081421ab;border:1px solid #ffffff2b;padding:2px;font-size:13px;font-variant-numeric:tabular-nums}
+#libraryPage .lib-pager button.lib-btn {min-height:32px;width:32px;color:#fff;font-size:24px;line-height:1;padding:0;
+  background:none;border:0;border-radius:50%}
+#libraryPage .lib-pager button.lib-btn:hover {background:#fff2}
+#libraryPage .lib-hero:has(.lib-pager) {padding-bottom:68px}
+#libraryPage .lib-hero:has(.lib-pager) h2 {max-width:100%}
+#libraryPage .lib-hero:has(.lib-pager)>.lib-line {gap:12px}
+#libraryPage .lib-hero>.lib-art img {object-position:center 48%}
+#libraryPage .lib-tile-meta strong {overflow:hidden;white-space:nowrap;line-height:1.35;text-overflow:ellipsis}
+#libraryPage .lib-tabs button {font-weight:550}
+#libraryPage:not(:fullscreen) .lib-tabs {gap:4px;padding-block:16px 10px}
+#libraryPage:not(:fullscreen) .lib-filters {gap:10px}
+#libraryPage:not(:fullscreen) .lib-filters input {background:var(--layer)}
+#libraryPage:not(:fullscreen) .lib-tabs .lib-btn {padding-inline:12px;min-height:34px}
+@container library (max-width:660px) {
+  #libraryPage .lib-hero:has(.lib-pager) {padding:18px 17px 58px;gap:9px}
+  #libraryPage .lib-hero .lib-pager {bottom:12px;right:14px}
+  #libraryPage .lib-byline {font-size:13px}
+  #libraryPage .lib-head h1 {flex-basis:100%}
+  #libraryPage:not(:fullscreen) .lib-tabs button.lib-btn {padding-inline:9px}
+}
+@media(min-width:881px){
+  #libraryPage:not(:fullscreen) .lib-grid:not(.lib-list){grid-template-columns:repeat(auto-fill,minmax(min(204px,100%),1fr))}
+}
+
+/* The TV launcher uses a single horizontal focus track over the selected artwork.
+   Dialogs and the full game page keep their usual theme. */
+#libraryPage:fullscreen.lib-browsing {
+  --edge:clamp(22px,5vw,120px);--tv-bar:clamp(54px,7.8vh,92px);
+  display:flex;flex-direction:column;isolation:isolate;
+  color:#fff;background:#080f1c;scrollbar-gutter:auto;
+  padding:clamp(18px,3.8vh,54px) var(--edge) calc(var(--tv-bar) + 2.8vh);
+  font-size:clamp(16px,min(1.38vw,2.4vh),32px);
+}
+#libraryPage:fullscreen.lib-browsing>.lib-backdrop {
+  display:block;position:fixed;inset:0;pointer-events:none;z-index:-1;overflow:hidden;max-width:none;height:100%
+}
+.lib-backdrop .lib-art,.lib-backdrop::after {position:absolute;inset:0}
+.lib-backdrop::after {
+  content:"";
+  background:linear-gradient(180deg,#061023d9,transparent 39%,transparent 71%,#040c19e6),
+             linear-gradient(90deg,#050d1df0,#091329b3 30%,#06122842 62%,#0918350d 90%),
+             linear-gradient(0deg,#03081688,transparent 41%);
+}
+.lib-backdrop img {object-position:70% 48%}
+#libraryPage:fullscreen.lib-browsing>:is(.lib-head,.lib-tabs,.lib-content,.lib-filters,.lib-group) {max-width:2200px;flex-shrink:0}
+#libraryPage:fullscreen.lib-browsing .lib-head {gap:12px}
+#libraryPage:fullscreen.lib-browsing .lib-head h1 {font-size:1.45em;color:white;letter-spacing:-.03em}
+#libraryPage:fullscreen.lib-browsing .lib-head .lib-btn,
+#libraryPage:fullscreen.lib-browsing>.lib-filters button {background:#0b152675;border:1px solid #ffffff33;color:#f4f9ff;border-radius:32px}
+#libraryPage:fullscreen.lib-browsing .lib-head .lib-btn:is(:hover,:focus) {background:#fff2}
+#libraryPage:fullscreen.lib-browsing>.lib-tabs {display:flex;gap:clamp(12px,2vw,40px);padding:clamp(14px,2.6vh,28px) 7px;align-items:stretch}
+#libraryPage:fullscreen.lib-browsing .lib-tabs .lib-btn {
+  background:transparent;padding:.28em 0 .45em;border-radius:0;color:#d0d6df;min-height:0;
+  border:0;border-bottom:3px solid transparent;letter-spacing:0;font-size:.95em
+}
+#libraryPage:fullscreen.lib-browsing .lib-tabs [aria-pressed=true] {border-color:#86f7e0;color:white;font-weight:650}
+#libraryPage:fullscreen.lib-browsing .lib-tabs button:hover {color:white}
+#libraryPage:fullscreen.lib-browsing .lib-tabs button:focus-visible {border-radius:4px}
+#libraryPage:fullscreen.lib-browsing .lib-content {flex:1;display:grid;grid-template-columns:minmax(0,1fr)}
+.lib-showcase {display:flex;flex-direction:column;min-width:0;gap:clamp(20px,6vh,105px)}
+.lib-picker {display:flex;align-items:center;gap:clamp(12px,1.3vw,26px);padding:12px;
+  margin-inline:-10px;overflow-x:auto;scrollbar-width:none;scroll-padding:14px;min-width:0;flex:none}
+#libraryPage:fullscreen .lib-picker .lib-pick {
+  position:relative;display:grid;grid-template-columns:minmax(0,1fr);align-content:end;overflow:hidden;isolation:isolate;
+  border-radius:clamp(10px,1vw,20px);padding:.75em;border:1px solid #ffffff42;flex:0 0 clamp(126px,min(14.5vw,26vh),350px);
+  aspect-ratio:1.58;background:#0b172a;color:#fff;text-align:start;font-size:.95em;
+  opacity:.86;box-shadow:0 6px 12px #02061b40
+}
+.lib-pick .lib-art,.lib-pick::before {position:absolute;inset:0;z-index:-2}
+.lib-pick::before {content:"";z-index:-1;background:linear-gradient(transparent 35%,#040c17d6 100%)}
+#libraryPage .lib-picker strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:1em;font-weight:630;line-height:1.3;text-shadow:0 1px 5px #030813}
+.lib-pick-mark {position:absolute;top:8%;right:6%;display:grid;place-items:center;line-height:1;
+  background:#08101bcc;width:1.65em;height:1.65em;border-radius:50%;font-weight:700;color:white}
+#libraryPage:fullscreen .lib-picker .lib-pick[aria-current=true] {opacity:1;border-color:#fff8;box-shadow:0 0 0 3px #ffffffac,0 6px 24px #0006}
+#libraryPage:fullscreen .lib-picker .lib-pick:focus {outline:3px solid #97ffea;outline-offset:4px;box-shadow:0 0 22px #9bfff754;opacity:1}
+#libraryPage:fullscreen.lib-browsing :is(.lib-head,.lib-tabs,.lib-hero) button:focus {outline-color:#a1ffef}
+.lib-spotlight {margin-block:auto;padding-bottom:clamp(18px,5vh,80px)}
+#libraryPage:fullscreen.lib-browsing .lib-spotlight .lib-hero {
+  background:none;min-height:0;overflow:visible;box-shadow:none;padding:0;gap:clamp(10px,1.8vh,24px);animation:none
+}
+#libraryPage:fullscreen.lib-browsing .lib-spotlight .lib-hero::before {content:none}
+#libraryPage:fullscreen.lib-browsing .lib-hero h2 {
+  font-size:clamp(42px,min(6.6vw,11vh),148px);letter-spacing:-.048em;max-width:min(100%,17ch);
+  overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;padding-bottom:.06em;text-shadow:0 3px 20px #0003
+}
+#libraryPage:fullscreen.lib-browsing .lib-hero .lib-facts {color:#e1e9fa;font-size:.95em;font-weight:550}
+#libraryPage:fullscreen.lib-browsing .lib-hero>p {font-size:1.08em;max-width:min(50ch,62vw);line-height:1.52;color:#edf3ff}
+#libraryPage:fullscreen.lib-browsing .lib-hero>.lib-line {gap:14px;margin-top:1.3vh}
+#libraryPage:fullscreen.lib-browsing .lib-hero .lib-btn {
+  border-radius:40px;padding:.7em 1.4em;font-size:1em;min-height:2.9em;background:#142134cb;
+  color:#fff;border:1px solid #ffffff45
+}
+#libraryPage:fullscreen.lib-browsing .lib-hero .lib-btn.primary {background:#f4f7ff;color:#0c1929;font-weight:700;padding-inline:2em}
+#libraryPage:fullscreen.lib-browsing .lib-hero .lib-btn.primary:hover {background:#a2ffe8}
+#libraryPage:fullscreen.lib-browsing .lib-hero .lib-btn.lib-star {font-size:1.25em;min-height:2.32em;width:2.32em;padding:0}
+#libraryPage:fullscreen.lib-browsing .lib-hero .lib-progress small {color:white}
+#libraryPage:fullscreen.lib-browsing .lib-hint {background:#071021bc;padding-inline:var(--edge);border-color:#ffffff21;color:#f2f6ff}
+#libraryPage:fullscreen.lib-browsing .lib-hint kbd {background:#ffffff24;color:#fff}
+#libraryPage:fullscreen.lib-browsing dialog {color:var(--text)}
+@keyframes tv-art-in {from {opacity:0;scale:1.035} to {opacity:1;scale:1}}
+@media(prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) .lib-backdrop .lib-arrive {animation:tv-art-in .36s ease-out both}
+  :root:not(.reduce-motion) .lib-picker .lib-pick {transition:opacity .15s,box-shadow .16s,scale .18s ease-out}
+  :root:not(.reduce-motion) .lib-picker .lib-pick[aria-current=true] {scale:1.035}
+}
+@media(max-height:700px),(max-width:980px){
+  #libraryPage:fullscreen.lib-browsing {padding-top:12px;--edge:3.4vw}
+  #libraryPage:fullscreen.lib-browsing .lib-tabs {padding-block:10px}
+  #libraryPage:fullscreen.lib-browsing .lib-hero h2 {font-size:clamp(34px,7vh,58px)}
+  #libraryPage:fullscreen.lib-browsing .lib-hero>p {-webkit-line-clamp:2;max-width:100%}
+  #libraryPage:fullscreen.lib-browsing .lib-spotlight {padding-bottom:4px}
+  #libraryPage:fullscreen.lib-browsing .lib-showcase {gap:16px}
+  #libraryPage:fullscreen.lib-browsing .lib-hero .lib-btn {min-height:38px;padding:.55em .95em}
+}
+@media (forced-colors:active){
+  #libraryPage:fullscreen .lib-picker [aria-current=true] {outline:3px solid Highlight}
+}
+
+/* Search in place, or use the magnifier to jump anywhere in LINK. */
+#sidebarSearch {position:relative}
+#sidebarSearch .dm-search>.icon {visibility:hidden}
+#sidebarSearch .jump-trigger {position:absolute;inset:50% auto auto 4px;translate:0 -50%;width:30px;height:30px;
+  padding:0;border:none;display:grid;place-items:center;border-radius:8px;color:var(--muted);background:none}
+#sidebarSearch .jump-trigger:is(:hover,:focus-visible) {background:var(--soft);color:var(--accent)}
+dialog.jump-dialog {
+  width:min(580px,94vw);max-width:96vw;max-height:88dvh;background:var(--panel);color:var(--text);padding:0;
+  border:1px solid var(--border);border-radius:18px;box-shadow:0 28px 112px #01061388;
+}
+.jump-dialog::backdrop {background:#080b13aa;backdrop-filter:blur(4px)}
+.jump-header,.jump-option,.jump-foot {display:flex;align-items:center;gap:12px}
+.jump-header {padding:16px 19px;border-bottom:1px solid var(--border-soft);background:var(--layer)}
+.jump-header .icon {flex:none;width:21px;height:21px;color:var(--accent)}
+.jump-dialog .jump-query {min-width:0;flex:1;background:transparent;color:var(--text);border:0;outline:none;
+  padding:5px 0;font:500 17px/1.35 var(--font);box-shadow:none}
+.jump-query::placeholder {color:var(--muted)}
+.jump-esc {color:var(--muted);background:var(--surface);border:1px solid var(--border);padding:4px 8px;font-size:12px;border-radius:6px}
+.jump-results {max-height:55dvh;overflow-y:auto;padding:8px;scroll-padding:8px;scrollbar-width:thin}
+.jump-option {cursor:pointer;padding:9px 12px;border-radius:11px;gap:13px;min-height:50px}
+.jump-option:is(:hover,[aria-selected=true]) {background:var(--surface-hover)}
+.jump-option[aria-selected=true] {background:var(--soft);box-shadow:inset 3px 0 var(--accent)}
+.jump-dialog .jump-icon {flex:none;display:grid;place-items:center;width:34px;height:34px;
+  border-radius:11px;color:var(--accent);background:var(--layer);font-size:13px;overflow:hidden}
+.jump-dialog .jump-icon.dm-avatar {border-radius:50%;color:white}
+.jump-icon .icon {height:19px;width:19px}
+.jump-option strong,.jump-option small {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.jump-option strong {font-weight:550;font-size:15px}
+.jump-option small {font-size:13px;color:var(--muted);margin-left:auto;max-width:38%}
+.jump-foot {flex-wrap:wrap;gap:16px;color:var(--muted);font-size:13px;padding:13px 20px;background:var(--layer);border-top:1px solid var(--border-soft)}
+.jump-foot span:last-child {margin-left:auto}
+.jump-empty {color:var(--muted);text-align:center;padding:20px}
+@media (prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) .jump-dialog[open] {animation:jump-open .15s ease-out}
+  :root:not(.reduce-motion) .jump-option {transition:background-color .12s}
+  @keyframes jump-open {from{opacity:0;translate:0 -8px}}
+}
+@media(forced-colors:active){
+  .jump-option[aria-selected=true]{outline:2px solid Highlight}
+}
+
+#sidebarSearch .jump-key {
+  display:none;position:absolute;inset-inline-start:calc(100% + 4px);top:50%;translate:0 -50%;
+  font:600 12px/1.5 var(--font);padding:2px 6px;background:var(--panel);color:var(--text);border-radius:5px;border:1px solid var(--border)
+}
+#sidebarSearch .jump-trigger:is(:hover,:focus-visible) .jump-key {display:block}
+#sidebarSearch:has(.jump-trigger:is(:hover,:focus-visible)) input::placeholder {color:transparent}
+#sidebarSearch:has(input:not(:placeholder-shown)) .jump-trigger .jump-key {display:none}
+
+/* Use the current space's palette and reserve a durable cue for errors. */
+#toast.toast {
+  --marker:var(--accent);font-size:14px;font-weight:500;line-height:1.45;
+  background:color-mix(in srgb,var(--marker) 7%,var(--panel));color:var(--text);
+  border:1px solid var(--border);border-inline-start:4px solid var(--marker);
+  border-radius:12px;padding:13px 17px;box-shadow:var(--lift),0 12px 36px #060e192e
+}
+#toast.toast.error {--marker:var(--danger,#ec6e75)}
+#toast.toast button {border-radius:8px;font-weight:600}
+@media (prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) #toast:not([hidden]) {animation:toast-rise .19s ease-out}
+  @keyframes toast-rise {from{opacity:0;translate:0 6px}}
+  :root:not(.reduce-motion) :is(.dm-entry,.context-contact,.pref-nav button,.contact-row,.space-button,.group-channel,.jump-trigger) {
+    transition:background-color .15s,box-shadow .16s,color .14s
+  }
+  :root:not(.reduce-motion) :is(.dm-entry,.context-contact,.pref-nav button,.group-channel):is(:hover,:focus-visible) {
+    box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 23%,transparent)
+  }
+}
+@media(forced-colors:active){
+  #toast.toast {border:2px solid CanvasText}
+}
+
+/* Messaging and channels. Keep the wallpaper beneath the thread visible. */
+#dmConversation .dm-head,#groupContent .group-head {
+  min-height:64px;gap:8px;
+  background:linear-gradient(110deg,var(--panel-tint),var(--layer) 58%);
+}
+#dmConversation #dmAvatar {margin-inline-end:4px;box-shadow:0 0 0 3px var(--layer)}
+#dmConversation .dm-head-copy {gap:3px}
+#dmConversation .dm-head #dmCall,
+#groupContent .group-head #groupGames,.room-toolbar #roomInviteShortcut {
+  background:var(--soft);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 16%,transparent);border-radius:11px
+}
+#dmConversation .dm-head #dmCall:enabled:hover,
+#groupContent .group-head #groupGames:hover,.room-toolbar #roomInviteShortcut:hover {
+  background:var(--accent);color:var(--accent-ink)
+}
+#dmConversation .dm-head :is(summary,.icon-button),#groupContent .group-head :is(button,summary) {
+  border-radius:10px
+}
+#dmConversation .dm-head :is(summary,.icon-button) .icon,.group-head .icon {width:18px;height:18px}
+#dmConversation .dm-pop,#chatForm .chat-tools #chatAttach>div,.group-file-pop {
+  background:var(--panel);border-color:var(--border);border-radius:14px;box-shadow:0 12px 42px #05081835
+}
+#dmConversation .dm-pop button {border-radius:8px}
+#dmProfile {background:linear-gradient(160deg,var(--panel-tint),var(--layer) 390px)}
+#dmProfile .dm-profile-info section {background:var(--panel);border-radius:14px;padding:13px}
+#dmProfile .dm-profile-info h4 {margin-bottom:6px;color:var(--muted)}
+#dmProfile .dm-profile-info .entry-link {background:var(--soft);border-radius:8px;padding:6px 9px;color:var(--accent);white-space:normal}
+#dmProfile .dm-profile-info .entry-link:enabled:hover {background:var(--surface-hover)}
+#dmConversation #dmIntro:not([hidden]) {
+  display:flex;flex-direction:column;align-items:center;text-align:center;gap:5px;padding:26px 8px 18px
+}
+#dmConversation #dmIntro .dm-avatar {height:52px;width:52px;font-size:18px;box-shadow:0 0 0 4px var(--soft);margin-bottom:5px}
+#dmConversation #dmIntro h3 {font-size:18px;margin:0}
+#dmConversation #dmIntro p {font-size:13px;line-height:1.5}
+#dmConversation #dmIntro:has(+ #dmLog:empty) {margin-block:auto}
+#dmContext .dm-entry[aria-current=true] {box-shadow:inset 3px 0 var(--accent)}
+#dmContext .dm-entry-name {font-weight:600}
+:is(#dmLog,#chatMessages,#gameHistory) .link-chat-message.text-message:not(.emoji-message,.has-attachment) {
+  border-radius:15px 15px 15px 5px;padding:var(--message-inset,7px) 12px;line-height:1.42
+}
+:is(#dmLog,#chatMessages,#gameHistory) .link-chat-message.text-message.is-own:not(.emoji-message,.has-attachment) {
+  border-radius:15px 15px 5px 15px
+}
+.compact-messages .link-chat-log {--message-inset:3px}
+#dmLog .link-chat-day,#chatMessages .link-chat-day,#gameHistory .link-chat-day {
+  font-size:12px;line-height:1.45;font-weight:550;padding:4px 11px;border-radius:20px
+}
+:is(#dmForm,#groupComposer,#chatForm,#gameChatPane .link-chat-compose).link-chat-compose {
+  border-color:var(--border-soft);border-radius:16px;
+  background:linear-gradient(118deg,var(--panel-tint),var(--panel) 70%);box-shadow:0 2px 10px #080f1c12
+}
+:is(#dmForm,#groupComposer,#chatForm,#gameChatPane .link-chat-compose).link-chat-compose:has(textarea:focus) {
+  border-color:color-mix(in srgb,var(--accent) 65%,var(--border));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)
+}
+.link-chat-compose > .chat-to-bottom {
+  position:absolute;bottom:calc(100% + 13px);inset-inline-end:6px;z-index:2;
+  width:40px;height:40px;display:grid;place-items:center;cursor:pointer;padding:0;
+  background:var(--panel);color:var(--accent);border-radius:50%;border:1px solid var(--border);box-shadow:var(--lift)
+}
+.link-chat-compose > .chat-to-bottom[hidden] {display:none}
+.link-chat-compose .chat-to-bottom svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.link-chat-compose .chat-to-bottom:is(:hover,:focus-visible) {background:var(--accent);color:var(--accent-ink)}
+#dmConversation:has(#dmPast:not([hidden])) .chat-to-bottom,#groupText:has(#groupLatest:not([hidden])) .chat-to-bottom,
+.link-chat-compose:has(details[open]) .chat-to-bottom {display:none}
+#dmNotice:not([hidden]) {padding:6px 12px;line-height:1.45}
+#groupContext .group-sidebar-head {min-height:64px}
+#groupContext .group-section-title {margin:14px 0 4px}
+.channel-fold {width:100%;display:flex;align-items:center;gap:7px;padding:5px 8px;
+  background:none;border:0;border-radius:8px;color:var(--muted);font:inherit;text-align:start}
+.channel-fold:hover {background:var(--surface);color:var(--text)}
+.channel-fold::before {content:"";height:6px;width:6px;flex:none;border:solid currentColor;
+  border-width:0 1.6px 1.6px 0;rotate:45deg;translate:0 -1px}
+.channel-fold[aria-expanded=false]::before {rotate:-45deg;translate:0}
+.channel-fold small,.feed-roster-title .role-count,.feed-role .role-count {
+  margin-inline-start:auto;min-width:21px;border-radius:12px;background:var(--surface);
+  color:var(--muted);font:550 12px/1.6 var(--font);text-align:center;padding:0 6px;font-variant-numeric:tabular-nums
+}
+.channel-category.folded .group-channel-row:not(.is-selected,.is-connected),
+.channel-category.folded .group-channel-row:not(.is-selected,.is-connected)+.group-voice-members {display:none}
+#groupContext .group-channel-row.is-selected {background:var(--soft)}
+#groupContext .group-channel-row.is-selected .group-channel {border-color:transparent;background:none}
+#groupContext .group-channel-row .group-channel-settings {height:28px;width:28px;border-radius:8px}
+#groupContext #groupAddChannel {border-radius:10px;border:1px dashed var(--border);margin-top:16px;justify-content:center}
+#groupContext #groupAddChannel:hover {color:var(--accent);border-color:var(--accent)}
+#groupContent .group-head #groupGames {padding:6px 10px}
+#groupContent .group-head #groupShelf>summary {background:var(--panel);padding:6px 9px;border:1px solid var(--border-soft)}
+#groupContent .group-head #groupShelf[open]>summary {background:var(--soft);color:var(--accent)}
+.feed-roster-title {display:flex;align-items:center;margin:5px 7px 18px;font-size:15px;font-weight:650;gap:5px}
+.feed-roster-title .role-count {background:var(--soft);color:var(--accent)}
+.feed-role h3 {align-items:center;gap:8px}
+.feed-role h3::after {content:"";height:1px;background:var(--border-soft);flex:1}
+.feed-role .role-count {background:transparent;padding:0;min-width:0}
+#groupRoster .feed-member {border-radius:11px;gap:10px;padding-block:7px}
+.feed-member-copy {display:grid;flex:1;min-width:0;text-align:start;gap:2px}
+.feed-member .feed-member-copy small {color:var(--muted);font-size:12px;margin:0}
+#groupRoster .feed-presence.busy {background:var(--danger)}
+#groupRoster .feed-presence.away {background:var(--warning)}
+#groupLog article .link-chat-author {color:color-mix(in srgb,var(--accent) 68%,var(--text))}
+#groupLog article.is-own .link-chat-author {color:var(--text)}
+#groupLog article .link-chat-time {font-size:12px}
+#groupLog .link-chat-day {font-size:12px}
+@media (max-width:740px),(max-height:620px) {
+  #dmConversation .dm-head,#groupContent .group-head {min-height:52px;gap:4px}
+  #dmConversation #dmIntro:not([hidden]) {padding-block:11px;gap:3px}
+  #dmConversation #dmIntro .dm-avatar {width:36px;height:36px;font-size:14px}
+  #dmConversation #dmIntro h3 {font-size:15px}
+  #groupContent .group-head :is(#groupGames,#groupShelf>summary) {padding:6px}
+}
+
+/* Call controls never cover the video, player controls or shared-screen overlays. */
+#roomPage .room-bar {min-height:62px;gap:12px}
+#roomPage .room-title h1 {font-weight:650;font-size:clamp(16px,1.35vw,20px)}
+#roomPage .room-title .room-meta {gap:10px;font-size:12px;margin-top:3px}
+#roomPage .room-title time {font-variant-numeric:tabular-nums;color:var(--accent)}
+#roomPage .room-toolbar {gap:5px}
+#roomPage .room-toolbar #roomInviteShortcut {padding:5px 11px;font-size:13px;font-weight:600}
+.room-toolbar #roomInviteShortcut .icon {width:17px;height:17px}
+#roomPage .room-toolbar #togglePanelBtn {border-radius:11px;font-size:13px}
+#roomPage .room-toolbar #togglePanelBtn[aria-expanded=true] {color:var(--text);background:var(--surface)}
+#roomPage.compact-room .room-toolbar #roomInviteShortcut {padding:0;width:32px}
+#roomPage.compact-room #roomInviteShortcut span {display:none}
+#roomPage.compact-room .room-bar {gap:5px;min-height:54px}
+#roomPage.compact-room .room-toolbar {gap:2px}
+#roomPage #streamStage.voice-stage {
+  background:radial-gradient(ellipse at 50% 50%,color-mix(in srgb,var(--accent) 7%,var(--bg)),var(--bg) 72%);
+}
+#streamStage.voice-stage .voice-grid:has(>:only-child) {grid-template-columns:minmax(0,540px)}
+#streamStage.voice-stage .voice-tile:not(:has(video,.tile-screen-image)) {
+  isolation:isolate;border-radius:20px;box-shadow:0 12px 30px #04091112;border-color:color-mix(in srgb,var(--accent) 16%,var(--border-soft))
+}
+#streamStage.voice-stage .voice-tile:not(:has(video,.tile-screen-image))::before {
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;
+  background:repeating-radial-gradient(ellipse at 50% 47%,transparent 0 15px,var(--accent) 16px,transparent 17px 26px);
+  mask-image:radial-gradient(ellipse at 50% 47%,transparent 6%,#000 38%,transparent 75%);opacity:.14
+}
+#streamStage.voice-stage .voice-tile.is-speaking:not(:has(video,.tile-screen-image)) {
+  border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent),0 0 20px var(--soft)
+}
+#streamStage.voice-stage .voice-tile.is-speaking::before {opacity:.31}
+#streamStage.voice-stage .voice-tile.mic-off .tile-caption .voice-state {color:var(--muted)}
+#streamStage.voice-stage .voice-tile:not(:has(video,.tile-screen-image)) .room-avatar {
+  outline:1px solid color-mix(in srgb,var(--text) 10%,transparent)
+}
+@media(min-height:660px) and (min-width:960px) {
+  #roomPage:not(.compact-room) #streamStage .voice-grid .voice-tile:only-child {min-height:clamp(230px,32vh,320px)}
+  #roomPage:not(.compact-room) #streamStage .voice-grid .voice-tile:only-child .room-avatar {width:96px;height:96px;font-size:32px}
+}
+#roomSidebar .room-chat-heading {min-height:62px}
+#roomSidebar #chatStatus {font-size:12px;max-width:19ch}
+#roomSidebar .room-chat-context {display:flex;align-items:center}
+#roomSidebar .empty-chat .icon {width:48px;height:48px;border-radius:16px;padding:12px;color:var(--accent);background:var(--soft);opacity:1}
+#roomSidebar .empty-chat p {font-size:15px;font-weight:600;color:var(--text)}
+#roomSidebar .empty-chat small {font-size:13px;color:var(--muted)}
+#roomSidebar .room-chat-context {line-height:1.35}
+.app-shell.in-call:not(.cinema) #callControls {background:linear-gradient(180deg,var(--layer),var(--nav))}
+.app-shell.in-call:not(.cinema) #callControls :is(.control-button,.button) {min-height:40px;padding-inline:14px;gap:8px;font-weight:560}
+#voiceDockStatus #copyInviteBtn {border:1px solid var(--border);font-weight:550}
+@media(max-width:900px),(max-height:680px) {
+  #roomPage .room-bar,#roomSidebar .room-chat-heading {min-height:50px}
+  .app-shell.in-call:not(.cinema) #callControls :is(.control-button,.button) {padding-inline:9px;min-height:34px;gap:5px}
+  #roomPage .room-toolbar #roomInviteShortcut {padding:0;width:32px}
+  #roomInviteShortcut span {display:none}
+}
+
+/* Preferences: separate controls by task, keep matching fields usable by keyboard. */
+#settingsDialog:modal .pref-content {padding:clamp(14px,2.3vw,34px);scroll-padding:14px}
+#settingsDialog:modal .pref-content>section {max-width:720px}
+#settingsDialog:modal .pref-content h3 {margin:0 0 18px;font-size:24px;line-height:1.3}
+#settingsDialog:modal .pref-content h4 {font-weight:620;letter-spacing:-.01em}
+#settingsDialog:modal #pref-voice>.voice-device-grid,
+#settingsDialog:modal #pref-voice :is(.mic-test-box,.voice-options),
+#settingsDialog:modal #pref-connection #cuePanel,
+#settingsDialog:modal .reading-preview {
+  background:var(--panel);border-radius:15px;border:1px solid var(--border-soft);
+  padding:15px 18px;margin:0 0 13px
+}
+#settingsDialog:modal #pref-voice>.voice-device-grid,#settingsDialog:modal #pref-voice .mic-test-box {
+  background:linear-gradient(115deg,var(--panel-tint),var(--panel))
+}
+#settingsDialog:modal #pref-voice .voice-device-grid .field:last-child {margin-bottom:0}
+#settingsDialog:modal #pref-voice .field .range-label output {color:var(--accent);font-weight:650;font-size:13px}
+#settingsDialog:modal .pref-content .field>span,#settingsDialog:modal .pref-content .switch-row {font-size:14px}
+#settingsDialog:modal .pref-content .field-help,#settingsDialog:modal :is(#testHint,#joinWithMicHint) {
+  color:var(--muted);font-size:13px;line-height:1.5
+}
+#settingsDialog:modal .pref-content .switch-row:has(input:enabled) {cursor:pointer}
+#settingsDialog:modal #testMic {border:1px solid var(--border);background:var(--soft);color:var(--accent);border-radius:9px}
+#settingsDialog:modal #testMic:hover {color:var(--accent-ink);background:var(--accent)}
+#settingsDialog:modal .pref-content .pref-hit {outline:2px solid var(--accent);outline-offset:4px;border-radius:7px}
+#settingsDialog:modal .pref-content:has(#prefMatches:not([hidden])) > :not(#prefMatches) {display:none}
+#prefMatchesList {display:grid;gap:6px}
+#prefMatchesList [role=option] {
+  display:flex;align-items:center;gap:12px;padding:13px 15px;cursor:pointer;background:var(--panel);
+  border:1px solid var(--border-soft);border-radius:12px;font-size:14px;overflow-wrap:anywhere;line-height:1.45
+}
+#prefMatchesList strong {font-weight:570}
+#prefMatchesList small {color:var(--muted);font-size:12px;margin-left:auto;text-align:end}
+#prefMatchesList [role=option]:hover {background:var(--surface-hover)}
+#prefMatchesList [aria-selected=true] {background:var(--soft);border-color:var(--accent)}
+#prefMatchesList [aria-selected=true] small {color:var(--accent)}
+@media(max-width:730px) {
+  #settingsDialog:modal #pref-voice>.voice-device-grid,#settingsDialog:modal #pref-voice :is(.mic-test-box,.voice-options) {padding:12px}
+  #prefMatchesList [role=option] {flex-direction:column;align-items:start;gap:5px}
+  #prefMatchesList small {margin:0;text-align:start}
+}
+@media(prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) :is(.link-chat-compose,.channel-fold,.feed-member,#prefMatchesList [role=option]) {
+    transition:border-color .16s,background-color .16s,box-shadow .16s
+  }
+  :root:not(.reduce-motion) .channel-fold::before {transition:rotate .16s ease}
+  :root:not(.reduce-motion) .link-chat-compose .chat-to-bottom:not([hidden]) {animation:toast-rise .16s ease-out}
+  :root:not(.reduce-motion) #streamStage .voice-tile::before {transition:opacity .2s}
+  :root:not(.reduce-motion) #streamStage .voice-tile .room-avatar {transition:box-shadow .16s ease-out}
+}
+@media(forced-colors:active) {
+  #prefMatchesList [aria-selected=true],.link-chat-compose:has(textarea:focus) {outline:2px solid Highlight}
+}
+
+#roomInvitePanel {
+  width:min(440px,94vw);max-height:88dvh;border:1px solid var(--border);border-radius:18px;
+  padding:0;background:var(--panel);color:var(--text);overflow:hidden
+}
+#roomInvitePanel[open] {display:flex;flex-direction:column}
+#roomInvitePanel .modal-header {margin:0;padding:16px 18px;gap:12px;background:linear-gradient(125deg,var(--panel-tint),var(--layer));border-bottom:1px solid var(--border-soft)}
+#roomInvitePanel h2 {margin:0;font-size:19px}
+#roomInvitePanel .dm-search {margin:15px 18px 9px;background:var(--layer);border-radius:10px;flex-shrink:0}
+#roomInvitePanel .dm-search .icon {width:17px;height:17px}
+#roomInvitePanel .dm-search:focus-within {border-color:var(--accent)}
+@container(max-width:520px) {
+  #settingsDialog:modal #pref-voice>.voice-device-grid {row-gap:16px}
+}
+@media(forced-colors:none) {
+  #roomInvitePanel .dm-search input:focus-visible,#settingsDialog:modal .pref-search input:focus-visible {outline:none;box-shadow:none}
+  #settingsDialog:modal .pref-search:focus-within {border-color:var(--accent)}
+}
+#roomInviteResults {overflow-y:auto;scrollbar-width:thin;padding:0 12px 12px}
+#roomInvitePanel .invite-person {display:flex;gap:12px;align-items:center;padding:9px 7px;border-radius:12px;min-width:0}
+#roomInvitePanel .invite-person:is(:focus-within,:hover) {background:var(--layer)}
+#roomInvitePanel .invite-copy {display:grid;min-width:0;gap:2px;flex:1}
+#roomInvitePanel .invite-copy strong {font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#roomInvitePanel .invite-copy small {color:var(--muted);font-size:13px}
+#roomInvitePanel .invite-person button {color:var(--accent);background:var(--soft);border:0;border-radius:10px;min-height:34px}
+#roomInvitePanel .invite-person button:hover:enabled {color:var(--accent-ink);background:var(--accent)}
+#roomInvitePanel #roomInviteInfo {margin:0;text-align:center;padding:8px 20px 20px;overflow-wrap:anywhere;color:var(--muted)}
+#roomInviteInfo:empty {display:none}

@@ -10,18 +10,25 @@ module.exports=async function checkShell(page,language){
     const peers=['Анна','Борис','Вера','Глеб','Дима','Лена','Маша','Ника','Рома']
       .map((name,i)=>({id:'friend-'+i,name,online:i%3!==0,state:'friend',devices:[],added:Date.UTC(2026,8,14),chat:{supported:true}}));
     peers[0].status='busy';peers[2].status='busy';peers[4].status='away';
+    peers[1].cardStyle={cover:'glacier',about:'Люблю кооперативные игры и музыку.'};
     peers[1].rooms=[{door:'voice',device:'other-pc',count:2}];
     const channels=[{id:'lobby',name:'общий',type:'text'},{id:'plans',name:'планы',type:'text'},{id:'voice',name:'Вечерний звонок',type:'voice'}]
       .map(c=>({...c,access:'all',allow:[]}));
     let spaces=[sharedGroup,'Ночной эфир'].map((name,i)=>({id:'space-'+i,name,role:'owner',online:true,epoch:1,revision:0}));
+    window.testInvitations=[];
     const original=window.craftlink.direct;
     window.craftlink.direct=async request=>{
+      if(request.op==='call'){window.testInvitations.push(request.id);return;}
       if(request.op==='group-open'){
         const summary=spaces.find(g=>g.id===request.id);
         return {...summary,owner:'me',members:[{id:'me',role:'owner',name:'Анна'},{id:'friend-7',role:'member',name:'Ника'}],channels,bans:[]};
       }
       if(request.op==='group-shared-with')return request.person==='friend-7'?spaces.slice(0,1):[];
       if(request.op==='chat-history'){
+        if(request.id==='friend-5')return {hasMore:false,messages:Array.from({length:64},(_,i)=>({
+          text:['Встречаемся в комнате?','Уже захожу.','Сначала проверим звук.','Слышно хорошо.'][i%4],id:'thread-'+i,
+          time:Date.UTC(2026,10,10,14,i),direction:i%2?'out':'in',status:'read'
+        }))};
         const messages=request.id==='friend-7'?['Ты сегодня зайдёшь в голосовой?','Да, буду после восьми.','Хорошо, до вечера! Вчера мы нашли новую карту для совместной игры. Заходи, покажу, где она начинается и как нам встретиться в первой комнате.'].map((text,i)=>({
           text,id:String(i),time:Date.UTC(2026,10,10,15,20+i),direction:i===1?'out':'in',status:'delivered'
         })):[];
@@ -33,7 +40,13 @@ module.exports=async function checkShell(page,language){
       ],more:false};
       if(request.op==='group-file-list')return [];
       const state=await original(request);
-      if(request.op==='state'){state.friends=peers;state.groups={items:spaces,transfers:[],invites:[]};}
+      if(request.op==='state'){
+        state.friends=peers;
+        if(window.demoRequests){
+          state.requests=[{id:'sample1',name:'Алиса'},{id:'sample2',name:'Михаил'}];
+          state.friends=[...peers,{id:'sample3',name:'Марина',state:'pending'}];
+        }
+        state.groups={items:spaces,transfers:[],invites:[]};}
       return state;
     };
     window.dropSpace=()=>{spaces=spaces.slice(0,1);roomFixture.refresh();};
@@ -52,6 +65,51 @@ module.exports=async function checkShell(page,language){
   assert.equal(sectionsBox.left,spacesBox.right);assert.equal(friendsBox.left,sectionsBox.left);
   assert.equal(sectionsBox.bottom,friendsBox.top);assert.equal(friendsBox.right,mainBox.left);
   assert(await page.locator('#sidebarSearch #friendContextSearch').isVisible());
+  const jump=page.locator('.jump-dialog[open] .jump-query');
+  await page.click('#quickSwitch');
+  await jump.waitFor();
+  await shot('quick-switch');
+  await jump.fill('Ночной эфир');
+  assert.equal(await page.locator('.jump-option').count(),1);
+  await jump.press('Escape');
+  await page.locator('.jump-dialog').waitFor({state:'hidden'});
+  await page.keyboard.press('Control+k');
+  await jump.fill('Ника');
+  assert.equal(await page.locator('.jump-option[aria-selected=true] strong').innerText(),'Ника');
+  await jump.press('Enter');
+  await page.locator('#dmTitle').filter({hasText:'Ника'}).waitFor();
+  await page.keyboard.press('Control+k');await jump.fill('Лена');await jump.press('Enter');
+  await page.locator('#dmLog [data-id="thread-63"]').waitFor();
+  await page.locator('#dmScroll').evaluate(s=>s.scrollTop=0);
+  const end=page.locator('#dmForm .chat-to-bottom');
+  await end.waitFor();await shot('older-messages');
+  await end.click();await end.waitFor({state:'hidden'});
+  assert(await page.locator('#dmScroll').evaluate(s=>s.scrollHeight-s.clientHeight-s.scrollTop<2));
+  await page.click('#homeDirectory');
+  await page.keyboard.press('Control+k');
+  await jump.fill('not-a-match-000000');
+  await page.locator('.jump-empty').waitFor();
+  await jump.press('Escape');
+  const splitter=page.getByRole('separator',{name:language==='ru'?'Ширина боковой панели':'Sidebar width'});
+  const widthOfRail=()=>page.locator('#navRail').evaluate(node=>node.offsetWidth);
+  const automaticWidth=await widthOfRail(),preference='craftlink.appearance.sidebarWidth';
+  await splitter.press('ArrowRight');assert.equal(await widthOfRail(),automaticWidth+8);
+  await splitter.press('Home');assert.equal(await widthOfRail(),212);
+  await splitter.press('End');assert.equal(await widthOfRail(),380);
+  await splitter.press('Enter');assert.equal(await widthOfRail(),automaticWidth);
+  const start=await splitter.boundingBox();
+  await page.mouse.move(start.x+3,start.y+40);await page.mouse.down();
+  await page.mouse.move(start.x+43,start.y+40);await page.mouse.up();
+  assert.equal(await widthOfRail(),automaticWidth+40);
+  assert.equal(await page.evaluate(k=>localStorage.getItem(k),preference),String(automaticWidth+40));
+  await page.setViewportSize({width:740,height:560});
+  assert.equal(await splitter.isVisible(),false);
+  await page.setViewportSize({width:1426,height:933});
+  await page.waitForFunction(()=>document.querySelector('[aria-valuemax="380"]')?.checkVisibility());
+  assert.equal(await widthOfRail(),automaticWidth+40);
+  await splitter.dblclick();
+  assert.equal(await widthOfRail(),automaticWidth);
+  assert.equal(await page.evaluate(k=>localStorage.getItem(k),preference),null);
   assert(await page.locator('#homeActivities button').filter({hasText:'Борис'}).isVisible());
   await page.locator('#homeActivities button').click();await page.locator('#friendRooms button').waitFor();
   await page.click('#homeDirectory');
@@ -112,6 +170,11 @@ module.exports=async function checkShell(page,language){
   assert(Math.abs(context.x+context.width-rect.x)<1);
   await page.fill('#friendContextSearch','');await page.click('[data-group-channel="plans"]');
   await shot('group');
+  const fold=page.locator('.channel-fold[data-category=text]');
+  await fold.press('Enter');
+  assert(await page.locator('[data-group-channel="lobby"]').isHidden());
+  assert(await page.locator('[data-group-channel="plans"]').isVisible());
+  await fold.press('Space');await page.locator('[data-group-channel="lobby"]').waitFor();
   await page.click('#quickPeople [data-person="friend-7"]');
   await page.locator('#dmTitle').filter({hasText:'Ника'}).waitFor();
   await spaces.nth(1).click();await page.locator('#groupChannelName').filter({hasText:'планы'}).waitFor();
@@ -128,7 +191,8 @@ module.exports=async function checkShell(page,language){
   await shot('sort');
   await page.keyboard.press('End');await page.keyboard.press('Enter');
   assert.equal(await page.locator('#bookSort').inputValue(),'recent');
-  await page.click('#welcomeSkip');await page.click('#firstStepsSkip');
+  if(await page.locator('#welcomeSkip').isVisible())await page.click('#welcomeSkip');
+  await page.click('#firstStepsSkip');
   await page.selectOption('#bookSort','available');
   await page.locator('#bookFilters button[data-filter="online"]').click();
   assert.equal(await page.locator('#workspaceContacts .open-person-chat').count(),6);
@@ -144,6 +208,35 @@ module.exports=async function checkShell(page,language){
   assert.equal(bodyBounds.x,directoryBounds.x);
   assert(Math.abs(bodyBounds.width-directoryBounds.width)<2,'The directory should use the width of the page');
   await shot('friends');
+  await page.fill('#bookQuery','no-friend-with-this-name');
+  await page.click('#workspaceContacts .collection-empty button');
+  assert.equal(await page.inputValue('#bookQuery'),'');
+  await page.click('#workspaceContacts [data-person="friend-1"] button:last-child');
+  await page.locator('#contactChoices .contact-hero').waitFor({timeout:4000});
+  await shot('friend-card');
+  await page.click('#closeContactActions');
+  await page.click('#settingsBtn');await page.click('[data-pane="profile"]');
+  await page.fill('#profileAboutInput','Играю с друзьями по вечерам. Люблю гонки и стратегии.');
+  await page.click('#profileCoverChoices [value=twilight]');
+  assert(await page.isEnabled('#saveProfileStyle'));
+  await shot('profile');
+  await page.click('#undoProfileStyle');
+  assert(await page.isDisabled('#saveProfileStyle'));
+  await page.click('#closeSettingsDialog');
+  await page.evaluate(()=>{window.demoRequests=true;roomFixture.refresh();});
+  await page.click('#navRequests');
+  await page.locator('#inRequests .contact-card').first().waitFor({timeout:5000});
+  await shot('requests');
+  await page.fill('#requestQuery','мар');
+  assert.equal(await page.locator('#inRequests .contact-card').count(),0);
+  assert.equal(await page.locator('#outRequests .sent-request').count(),1);
+  await page.fill('#requestQuery','');
+  await page.setViewportSize({width:740,height:560});
+  await shot('requests-narrow');
+  assert(await page.locator('#workspaceRequests').evaluate(el=>el.clientWidth>=el.scrollWidth-1));
+  await page.evaluate(()=>{window.demoRequests=false;roomFixture.refresh();});
+  await page.setViewportSize({width:1426,height:933});
+  await page.click('#navFriends');
   for(const theme of ['light','dusk','forest','default']){
     await page.click('#settingsBtn');await page.click('[data-pane="profile"]');
     await page.selectOption('#profileTheme',theme);await page.click('#closeSettingsDialog');
@@ -159,8 +252,25 @@ module.exports=async function checkShell(page,language){
   assert.equal(await page.locator('#linkFriends').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.click('#settingsBtn');
+  await page.keyboard.press('Control+f');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'settingsSearch');
+  await page.fill('#settingsSearch',language==='en'?'volume':'громк');
+  await page.waitForFunction(()=>document.querySelectorAll('#prefMatchesList [role=option]').length>=2);
+  await page.keyboard.press('ArrowDown');
+  await shot('preferences-search');
+  assert.equal(await page.getAttribute('#settingsSearch','aria-activedescendant'),'pref-result-1');
+  await page.keyboard.press('Escape');
+  assert(await page.locator('#settingsDialog').isVisible());
+  const requests=page.locator('#directFriendRequests'),allowed=await requests.isChecked();
+  await page.fill('#settingsSearch',language==='en'?'allow new friend requests':'принимать новые заявки');
+  await page.press('#settingsSearch','Enter');
+  await requests.waitFor({state:'visible',timeout:3500});
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'directFriendRequests');
+  assert.equal(await requests.isChecked(),allowed);
+  await page.keyboard.press('Control+f');
   await page.fill('#settingsSearch',language==='en'?'chat text':'размер текста');
   await page.press('#settingsSearch','Enter');await page.locator('#pref-reading').waitFor();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'chatFontSize');
   await page.focus('#chatFontSize');await page.keyboard.press('End');await page.check('#compactMessages');await page.check('#reduceMotion');
   assert.equal(await page.locator('.reading-preview .link-chat-body').evaluate(el=>getComputedStyle(el).fontSize),'24px');
   assert.equal(await page.locator('#settingsDialog .close-button').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
@@ -182,6 +292,21 @@ module.exports=async function checkShell(page,language){
   await page.click('#cinemaBtn');
   assert.equal(await page.locator('#callControls > #micBtn').count(),1);
   await page.click('#cinemaBtn');await shot('voice');
+  await page.click('#roomInviteShortcut');
+  await page.locator('#roomInvitePanel[open]').waitFor();
+  await shot('invite-room');
+  await page.fill('#roomInviteQuery','Глеб');
+  assert.equal(await page.locator('#roomInviteResults button').count(),0);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#roomInviteQuery'),'');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate(()=>window.testInvitations),[]);
+  await page.click('#roomInviteShortcut');
+  await page.fill('#roomInviteQuery','Ника');
+  await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+  await page.locator('#roomInvitePanel').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.testInvitations),['friend-7']);
+  assert(await page.locator('#roomPage').isVisible());
   await page.setViewportSize({width:740,height:560});
   assert(await page.locator('#contextToggle').isVisible());assert(await page.locator('#friendsContext').isHidden());
   await page.focus('#contextToggle');await page.keyboard.press('Enter');await page.locator('#friendContextSearch').waitFor();

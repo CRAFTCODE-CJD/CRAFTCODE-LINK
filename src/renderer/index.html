@@ -22,10 +22,17 @@
   <link rel="stylesheet" href="storage-controls.css">
   <link rel="stylesheet" href="game-launcher.css">
   <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="play.css">
+  <link rel="stylesheet" href="input-lab.css">
   <link rel="stylesheet" href="invite-card.css">
+  <link rel="stylesheet" href="interface.css">
+  <link rel="stylesheet" href="community.css">
 </head>
 <body>
   <svg width="0" height="0" aria-hidden="true" class="icon-library" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-diagnostics" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="icon-network" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="6" rx="2"/><path d="M12 8v4M5 16v-4h14v4"/><rect x="2" y="16" width="6" height="6" rx="2"/><rect x="16" y="16" width="6" height="6" rx="2"/></symbol>
+    <symbol id="icon-controller" viewBox="0 0 24 24"><path d="M8 6h8c3 0 4 2 5 6l1 5a2 2 0 0 1-3 2l-4-4H9l-4 4a2 2 0 0 1-3-2l1-5c1-4 2-6 5-6ZM6 10.5h4M8 8.5v4m7-1h.1m2-2h.1"/></symbol>
     <symbol id="icon-profile" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="10" cy="10" r="2.2"/><path d="M6.5 16c.8-3.1 6.2-3.1 7 0M16 9h2m-2 4h2"/></symbol>
     <symbol id="icon-voice" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v3m-4 0h8"/></symbol>
     <symbol id="icon-receiver" viewBox="0 0 24 24"><path d="M7.4 3.4 10 7.7c.3.6.2 1.2-.3 1.6l-1.9 1.6a13.8 13.8 0 0 0 5.3 5.3l1.6-1.9c.4-.5 1.1-.6 1.6-.3l4.3 2.6c.5.3.7.9.5 1.5l-.7 2.1c-.3.9-1.2 1.5-2.2 1.3C10.2 20.3 3.7 13.8 2.5 5.8c-.2-1 .4-1.9 1.3-2.2l2.1-.7c.6-.2 1.2 0 1.5.5Z"/></symbol>
@@ -63,6 +70,8 @@
     <button type="button" class="nav-item" id="navGame" title="Игровая LAN" aria-label="Игровая LAN"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l2 9-3 2-4-4H9l-4 4-3-2z M6 11h4m-2-2v4m7-2h1m2 2h1"/></svg><span>Игровая LAN</span><b id="gameBadge" class="request-count" hidden></b></button>
   </nav>
 </aside>
+<div id="sidebarSplitter" role="separator" aria-orientation="vertical" aria-controls="navRail" tabindex="0"
+  aria-label="Ширина боковой панели" title="Потяните или нажмите ← и →. Двойной щелчок или Enter возвращает исходную ширину."></div>
 <aside id="friendsContext" class="context-pane" aria-labelledby="friendContextTitle">
   <header class="context-heading"><h2 id="friendContextTitle">Личные сообщения</h2><button type="button" class="icon-button" id="contextAddFriend" aria-label="Добавить друга" title="Добавить друга"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 11a4 4 0 100-8 4 4 0 000 8Zm-8 9v-2a5 5 0 015-5h4m5 0v8m-4-4h8"/></svg></button></header>
   <label class="dm-search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 16a6 6 0 100-12 6 6 0 000 12Zm5-1 5 5"/></svg><input id="friendContextSearch" type="search" aria-label="Найти друга" placeholder="Найти или начать беседу" autocomplete="off"></label>
@@ -94,9 +103,14 @@
       <div><h2>Соберите игроков в одной сети</h2><p>Создайте сеть или присоединитесь к друзьям. Голосовой звонок можно продолжать во время игры.</p></div>
       <button id="gameProfile" class="button button-primary">Открыть профиль LINK</button>
       <form id="gameCreate"><label for="gameTitle">Название игровой LAN</label><div class="game-row"><input id="gameTitle" maxlength="48" required placeholder="Например, пятничный матч"><button class="button button-primary">Создать</button></div><label><input type="checkbox" id="lanPublish" checked> Друзья могут запросить вход</label></form>
+      <div class="lan-steps">
+        <h3>Как начать матч</h3>
+        <ol><li>Создайте комнату или примите приглашение друга.</li><li>Включите игровую сеть Windows на каждом ПК.</li><li>Создайте матч в игре. Остальные выбирают LAN и обновляют список серверов.</li></ol>
+        <button type="button" class="entry-link" id="gameLearn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3v.2"/></svg>Как подключиться в игре</button>
+      </div>
     </section>
     <div id="gameSession" hidden>
-      <header class="lan-summary"><div><span id="gameRole"></span><h2 id="gameName" tabindex="-1"></h2></div><button class="button button-primary" id="gameActivate"></button><button class="button button-secondary" id="gameLeave">Выйти из LAN</button><p role="status" id="gameFailure" hidden></p></header>
+      <header class="lan-summary"><div><div class="lan-role-line"><span id="gameRole"></span><button type="button" id="gameQuickStatus" aria-controls="gameNetworkPane" title="Открыть состояние подключения"></button></div><h2 id="gameName" tabindex="-1"></h2></div><button class="button button-primary" id="gameActivate"></button><button class="button button-secondary" id="gameLeave">Выйти из LAN</button><p role="status" id="gameFailure" hidden></p></header>
       <div class="lan-tabs"><div role="tablist" aria-label="Игровая LAN"><button type="button" role="tab" id="gameChatTab" aria-controls="gameChatPane" aria-selected="true">Чат матча</button><button type="button" role="tab" id="gameNetworkTab" aria-controls="gameNetworkPane" aria-selected="false" tabindex="-1">Подключение</button></div><button type="button" id="gameClearChat" title="Очистить у меня" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg><span>Очистить у меня</span></button><button type="button" id="gameMembersToggle" aria-controls="gameMembers" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#icon-profile"/></svg><span>Участники</span><small id="lanRequestCount" hidden></small></button></div>
       <section class="lan-chat link-chat" id="gameChatPane" role="tabpanel" aria-labelledby="gameChatTab"><div id="gameHistory" class="link-chat-log" role="log" aria-live="polite" aria-label="Сообщения матча"></div><p id="gameChatEmpty" class="chat-wallpaper">Здесь можно договориться о матче.</p><form class="chat-form link-chat-compose" id="gameComposer"><div class="chat-tools"><details id="gameAttach"><summary aria-label="Вложения и запись"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-attach"/></svg></summary><div><button id="gameFile" type="button">Прикрепить файл или фото</button><button id="gameVoice" type="button">Голосовое сообщение</button><button id="gameCircle" type="button">Видеосообщение</button><small id="gameFileHint" hidden>Для вложений в LAN обновите LINK у организатора.</small></div></details><details id="gameEmoji" class="link-chat-emoji"><summary aria-label="Эмодзи"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-emoji"/></svg></summary><div id="gameEmojiChoices" class="link-chat-emoji-choices"></div></details></div><label class="sr-only" for="gameMessage">Сообщение в чат матча</label><textarea id="gameMessage" rows="1" maxlength="1000" placeholder="Сообщение участникам…" disabled></textarea><button id="gameSendMessage" type="submit" class="send-button" disabled aria-label="Отправить сообщение"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-send"/></svg></button></form></section>
       <section id="gameNetworkPane" class="lan-main" role="tabpanel" aria-labelledby="gameNetworkTab" hidden>
@@ -117,7 +131,7 @@
     <section id="firstSteps" hidden aria-labelledby="firstStepsTitle"><div><h2 id="firstStepsTitle"></h2><p id="firstStepsText"></p></div><div class="welcome-actions"><button id="firstStepsOpen" type="button" class="button button-secondary"></button><button id="firstStepsSkip" type="button" class="entry-link"></button></div></section>
     <div class="book-tools"><label class="book-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input type="search" id="bookQuery" maxlength="180" placeholder="Имя, логин или ID" aria-label="Поиск друзей"></label><select id="bookSort" aria-label="Порядок"><option value="available">Сначала в сети</option><option value="name">По имени</option><option value="recent">Недавние звонки</option></select></div>
     <div class="presence-hint" id="bookPresence" hidden><span id="bookPresenceText" role="status"></span><button type="button" id="bookPresenceAction" class="entry-link"></button></div><div id="workspaceContacts"></div>
-  </div><div id="workspaceRequests" hidden><section class="surface"><h2>Входящие</h2><div id="inRequests"></div></section><section class="surface"><h2>Отправленные</h2><div id="outRequests"></div></section></div>
+  </div><div id="workspaceRequests" hidden><label class="book-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="requestQuery" type="search" autocomplete="off" maxlength="180" aria-label="Поиск заявок" placeholder="Поиск заявок"></label><section class="surface"><h2>Входящие <span id="incomingCount"></span></h2><div id="inRequests"></div></section><section class="surface"><h2>Отправленные <span id="outgoingCount"></span></h2><div id="outRequests"></div></section></div>
   <aside class="directory-side"><section class="home-activity" aria-labelledby="activityTitle"><h2 id="activityTitle">Активные контакты</h2><div id="homeActivities"></div></section><section class="home-room-action"><button class="button button-secondary" id="linkHost"><svg class="icon" aria-hidden="true"><use href="#icon-stream"/></svg><span>Создать комнату LINK</span></button></section>
   <section id="myCardBox" class="home-card-action" hidden><span id="myCardHint" class="field-help" hidden></span><button id="bookCopy" class="button button-secondary"><svg class="icon" aria-hidden="true"><use href="#icon-profile"/></svg><span>Скопировать карточку</span></button></section>
   <details class="fallback" id="lobbyFallback"><summary>Другие способы подключения</summary><div class="entry-actions"><button class="button button-secondary" id="createBtn">Создать комнату</button><button class="button button-secondary" id="joinBtn">Ввести код комнаты</button><button class="button button-secondary" id="bookNearby">Локальная сеть или Radmin VPN</button><button class="button button-secondary" id="internetBtn">Контакты Jabber</button></div></details></aside></div>
@@ -247,7 +261,11 @@
             <div class="room-title-lines"><h1 id="roomLabel">Комната</h1><div class="room-meta" hidden id="roomMeta"><span class="room-member-count" title="Участники"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 20v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M9.5 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7 1a3.4 3.4 0 0 1 0 6m1.5 4a4 4 0 0 1 2 3.5V20"/></svg><span id="participantsCount">0 / 8</span></span><time id="callElapsed" aria-label="Длительность звонка" hidden></time></div></div>
           </div>
           <div class="room-toolbar">
-            <button id="roomConversation" type="button" class="button button-secondary" hidden>Личный чат</button>
+            <button id="roomInviteShortcut" type="button" class="button" hidden title="Пригласить" aria-label="Пригласить"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3.5"/><path d="M2 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1m0-12h6m-3-3v6"/></svg><span>Пригласить</span></button>
+          <button id="roomConversation" type="button" class="button button-secondary" hidden>Личный чат</button>
+            <button id="playBtn" class="button" type="button" aria-label="Играть вместе" title="Играть вместе" aria-controls="playDialog" hidden>
+              <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M8 6h8c3 0 4 2 5 7l.5 3c.4 3-2 4-4 2l-2.5-3H9l-2.5 3c-2 2-4.4 1-4-2l.5-3c1-5 2-7 5-7Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg><span>Играть вместе</span>
+            </button>
             <button id="studioBtn" type="button" class="button studio-button" aria-controls="studioDock" aria-expanded="false" title="Настройки вашей трансляции"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m5 0h8M3 17h10m5 0h3"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg><span>Настройки показа</span></button>
             <button id="cinemaBtn" class="button button-secondary" aria-pressed="false" title="Кинорежим">Кинорежим</button>
             <button type="button" class="icon-button" id="roomOptionsBtn" title="Управление комнатой" aria-label="Управление комнатой" aria-haspopup="dialog" popovertarget="hostAccess" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h1m6 0h1m6 0h1"/></svg></button>
@@ -261,6 +279,17 @@
         </section>
         <div class="stage-heading room-stream-heading" hidden><div class="stage-label"><h2 id="stageTitle">Общий экран</h2><span id="stageBadge" class="stage-badge">В эфире</span></div><div class="stage-tools"><span id="stageStats" class="mono">—</span><button class="icon-button" id="fullscreenBtn" disabled aria-label="Открыть трансляцию на весь экран" title="На весь экран"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button></div></div>
         <div class="stream-stage" id="streamStage">
+          <div id="playMini" aria-hidden="true" hidden></div>
+          <div id="playSurface" tabindex="0" role="application" aria-label="Игровая поверхность" hidden></div>
+          <div id="playBar" hidden>
+            <div class="play-bar-copy"><span id="playState" role="status"></span><span id="playDetail" hidden></span><span id="playSignal" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13v-2m4 2V8m4 5V5m4 8V2"/></svg><span></span></span></div>
+            <button type="button" id="playReview">Открыть приглашение</button>
+            <button type="button" id="playFullscreen" hidden aria-keyshortcuts="F"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5h5v-5"/></svg><span></span><kbd>F</kbd></button>
+            <button type="button" id="playPause" hidden aria-keyshortcuts="P"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14m6-14v14"/></svg><span>Пауза</span><kbd>P</kbd></button>
+            <button type="button" id="playResume" hidden></button>
+            <button type="button" id="playStop"><span>Остановить управление</span><kbd>Esc</kbd></button>
+          </div>
+          <div id="playEnded" hidden><div role="status"><strong id="playResult"></strong><span id="playHint"></span></div><button id="playAgain" hidden></button><button id="playDismiss" aria-label="Закрыть">×</button></div>
           <video id="remoteVideo" class="remote-video" autoplay muted playsinline hidden></video>
           <div id="localPreviewPaused" class="local-preview-paused" hidden>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4M10 8v4m4-4v4"/></svg>
@@ -344,6 +373,12 @@
     <p id="roomError" class="error-text" role="alert" hidden></p>
     <button id="roomSubmitBtn" class="button button-primary button-wide" type="button">Создать комнату</button><p class="modal-footnote">Микрофон и трансляция включаются только вами.</p>
   </dialog>
+  <dialog id="roomInvitePanel" class="modal" aria-labelledby="roomInviteTitle">
+    <div class="modal-header"><h2 id="roomInviteTitle">Пригласить в звонок</h2><button id="roomInviteClose" class="close-button" type="button" aria-label="Закрыть"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+    <label class="dm-search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="roomInviteQuery" type="search" autocomplete="off" placeholder="Найти друга" aria-label="Найти друга"></label>
+    <div id="roomInviteResults"></div>
+    <p id="roomInviteInfo" role="status"></p>
+  </dialog>
   <dialog id="inviteDialog" class="modal invite-modal" aria-labelledby="inviteTitle">
     <div class="modal-header"><div><span class="eyebrow accent">КОМНАТА СОЗДАНА</span><h2 id="inviteTitle">Пригласите друга</h2></div></div>
     <p class="modal-description">Передайте это приглашение личным сообщением. Оно действует, пока открыта ваша комната.</p>
@@ -351,9 +386,103 @@
     <div class="info-box"><strong>Как другу войти</strong><p>Открыть «По приглашению», вставить код и подтвердить вход. В домашней сети или Radmin VPN компьютеры должны видеть друг друга.</p></div>
     <div class="modal-actions"><button id="directInvite" class="button button-secondary" hidden>Пригласить из друзей</button><button id="inviteDoneBtn" class="button button-secondary">Готово</button><button id="inviteCopyBtn" class="button button-primary">Скопировать приглашение</button></div>
   </dialog>
+  <dialog id="inputLab" class="modal" aria-labelledby="inputTitle" aria-describedby="inputLocal">
+    <div class="modal-header">
+      <div><h2 id="inputTitle"></h2><div id="inputLocal"></div></div>
+      <button id="closeInputLab" type="button" class="icon-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </div>
+    <div class="input-choices">
+      <div class="input-tabs"><button type="button" id="inspectPad"></button><button type="button" id="inspectKeys"></button></div>
+      <button type="button" id="inputCustomize" aria-controls="inputEditor" aria-expanded="false"></button><select id="inputDevice"></select><select id="inputStyle"></select>
+    </div>
+    <div id="inputWorkbench"><div class="input-monitor">
+    <div id="inputDrawing" tabindex="0" role="group" aria-labelledby="inputTitle"></div>
+    <div id="inputExtras" hidden></div>
+    <div class="input-results"><span id="inputStatus"></span><output id="inputCurrent" aria-live="off"></output></div>
+    <p id="inputGuide"></p></div>
+    <aside id="inputEditor" hidden>
+      <label class="binding-field"><span id="inputProfileLabel"></span><select id="inputProfile"></select></label>
+      <div class="binding-row"><button type="button" id="inputAdd"></button><button type="button" id="inputRemove"></button></div>
+      <div class="binding-row" id="inputNaming" hidden><input type="text" maxlength="40" id="inputName" autocomplete="off"><button type="button" id="inputSave"></button></div>
+      <label class="binding-field"><span id="inputModeLabel"></span><select id="inputMode"></select></label>
+      <div class="binding-row">
+        <label class="binding-field"><span id="inputFromLabel"></span><select id="inputFrom"></select></label>
+        <label class="binding-field"><span id="inputToLabel"></span><select id="inputTo"></select></label>
+      </div>
+      <div id="inputZones"></div>
+      <label class="mini-field"><input type="checkbox" id="inputMini"><span id="inputMiniLabel"></span></label>
+      <div class="binding-row"><button type="button" id="inputReset"></button><span id="inputSaved" role="status"></span></div>
+    </aside></div>
+  </dialog>
+  <dialog id="playDialog" class="modal" aria-labelledby="playHeading">
+    <div class="modal-header">
+      <div class="play-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8c3 0 4 2 5 7l.5 3c.4 3-2 4-4 2l-2.5-3H9l-2.5 3c-2 2-4.4 1-4-2l.5-3c1-5 2-7 5-7Z M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg></div>
+      <div class="play-heading"><h2 id="playHeading">Играть вместе</h2><span id="playContext"></span></div>
+      <span id="playClock" role="timer" hidden></span>
+      <button class="close-button" id="playClose" aria-label="Закрыть" autofocus><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </div>
+    <div id="playHost">
+      <p id="playIntro"></p>
+      <div class="play-selection">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M8 21h8m-4-4v4M2 9h20"/></svg>
+        <div><span id="playSourceLabel"></span><strong id="playTarget" dir="auto"></strong></div>
+        <button id="playChoose" class="button button-primary">Выбрать игру</button>
+      </div>
+      <p id="playSupport" role="status" hidden></p>
+      <div id="playGrants"></div>
+      <div id="playGrant">
+        <label class="field"><span>Друг</span><select id="playPeer"></select></label>
+        <label class="field"><span>Место</span><select id="playSlot"></select></label>
+        <fieldset id="playMode" class="play-wide" aria-describedby="playPadHint">
+          <legend>Чем управляет друг</legend>
+          <div class="play-modes">
+            <label><input type="radio" name="playMode" value="actions" checked><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6"/></svg><span>Клавиши</span></label>
+            <label><input type="radio" name="playMode" value="pointer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7v6a7 7 0 0 1-14 0V9a7 7 0 0 1 7-7Z M12 2v8m-7 0h14"/></svg><span>Мышь</span></label>
+            <label><input type="radio" name="playMode" value="both"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h17q1 0 1 1v5M3 5q-1 0-1 1v10q0 1 1 1h7 M6 9h.1M10 9h.1M14 9h.1M6 13h4 M13 12l8 3-3 1 3 4-2 1-3-4-2 3Z"/></svg><span>Мышь и клавиши</span></label>
+            <label><input type="radio" name="playMode" value="pad"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8c3 0 4 2 5 7l.5 3c.4 3-2 4-4 2l-2.5-3H9l-2.5 3c-2 2-4.4 1-4-2l.5-3c1-5 2-7 5-7Z M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg><span>Геймпад</span></label>
+          </div>
+        </fieldset>
+        <p id="playPadHint" class="play-wide"></p>
+        <button id="playOfferBtn" class="button button-primary play-wide">Предложить ход</button>
+      </div>
+      <p id="playEmpty">Для управления нужен друг с совместимой версией LINK в этой комнате.</p>
+      <button id="playInvite" class="button button-secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 20v-1a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v1 M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M19 8v6m-3-3h6"/></svg><span>Пригласить в комнату</span></button>
+      <div id="playShortcuts" hidden>
+        <div id="playOverlayInfo"><span></span><kbd></kbd></div>
+        <div id="playSafety"><span>Остановить управление</span><kbd>Ctrl + Shift + F9</kbd></div>
+      </div>
+    </div>
+    <div id="playGuest" hidden>
+      <div class="play-offer-row">
+        <span id="playInitial" aria-hidden="true"></span>
+        <div><strong id="playOffer" dir="auto"></strong><span id="playDevice"></span></div>
+        <b id="playSeat"></b>
+      </div>
+      <div id="playPadBox" class="field" hidden>
+        <div class="pad-head"><label for="playPad"><span id="playPadLabel"></span></label><button id="playInspect" type="button"></button></div>
+        <select id="playPad"></select>
+      </div>
+      <section id="playTestPad" hidden>
+        <div class="play-pad-options">
+          <label class="field"><span id="playLayoutLabel"></span><select id="playLayout"></select></label>
+          <label class="field"><span id="playThresholdLabel"></span><select id="playThreshold"></select></label>
+        </div>
+        <div id="playDiagram"></div>
+        <button id="playCustomize" type="button"></button>
+        <div id="playPadLights" aria-hidden="true"></div>
+        <p id="playMapHelp"></p>
+      </section>
+      <video id="playPreview" muted autoplay playsinline disablepictureinpicture aria-hidden="true" hidden></video>
+      <p id="playConsent"></p>
+      <div class="play-keys"><div><kbd>F</kbd><span>На весь экран</span></div><div id="playKeyPause"><kbd>P</kbd><span>Пауза</span></div><div><kbd>Esc</kbd><span>Вернуть ход</span></div></div>
+      <label id="playStartLarge" hidden><input type="checkbox" id="playLarge"><span></span></label>
+      <div class="play-buttons"><button id="playDecline" class="button button-secondary">Отклонить</button><button id="playWatch" class="button button-primary">Смотреть игру</button><button id="playAccept" class="button button-primary">Взять управление</button></div>
+    </div>
+    <p id="playStatus" role="status"></p>
+  </dialog>
   <dialog id="sourceDialog" class="modal source-modal" aria-labelledby="sourceTitle">
     <div class="modal-header"><div><span class="eyebrow accent">ТРАНСЛЯЦИЯ</span><h2 id="sourceTitle">Что показать друзьям?</h2></div><button id="closeSourceDialog" class="close-button" aria-label="Закрыть"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
-    <div class="source-toolbar"><div id="sourceTabs" class="segmented compact"><button id="screenTabBtn" class="active" type="button">Экраны</button><button id="windowTabBtn" type="button">Окна и игры</button><button id="cameraTabBtn" type="button">Камера</button></div><button id="refreshSourcesBtn" class="button button-secondary">Обновить</button></div>
+    <div class="source-toolbar"><span id="playWindowHint" hidden>Выберите окно запущенной игры</span><div id="sourceTabs" class="segmented compact"><button id="screenTabBtn" class="active" type="button">Экраны</button><button id="windowTabBtn" type="button">Окна и игры</button><button id="cameraTabBtn" type="button">Камера</button></div><button id="refreshSourcesBtn" class="button button-secondary">Обновить</button></div>
     <div id="sourcesGrid" class="sources-grid" aria-live="polite" aria-label="Доступные источники"></div>
     <section id="cameraPreviewPanel" class="camera-preview-panel" hidden aria-label="Предпросмотр камеры">
       <label class="field" for="cameraDevice"><span>Камера</span><select id="cameraDevice"></select></label>
@@ -361,7 +490,12 @@
       <p id="cameraPreviewError" class="error-text" role="alert"></p>
       <div class="camera-preview-actions"><button id="previewCameraBtn" class="button button-secondary" type="button">Предпросмотр</button><p>Видео пока видно только вам. Микрофон управляется отдельно.</p></div>
     </section>
-    <label class="switch-row system-audio-toggle" for="withSystemAudio"><span><strong>Звук компьютера</strong><small id="captureSoundHint">Игры, музыка и другие приложения. Звонок исключается из захвата.</small></span><input id="withSystemAudio" type="checkbox" checked></label>
+    <label id="gameSpeedRow" class="switch-row" for="gameSpeed" hidden><span><strong>Быстрый отклик</strong><small>До 60 кадров/с при совместной игре</small></span><input type="checkbox" id="gameSpeed" checked></label>
+    <div id="audioScopeRow" hidden>
+      <label for="audioScope">Источник звука</label>
+      <select id="audioScope" aria-describedby="captureSoundHint"><option value="application">Только это приложение</option><option value="system">Звук компьютера без LINK</option></select>
+    </div>
+    <label class="switch-row system-audio-toggle" for="withSystemAudio"><span><strong id="captureSoundTitle">Звук компьютера</strong><small id="captureSoundHint">Игры, музыка и другие приложения. Звонок исключается из захвата.</small></span><input id="withSystemAudio" type="checkbox" checked></label>
     <div class="picker-footer"><p id="sourceSelection" aria-live="polite">Выберите экран или окно</p><button id="startShare" class="button button-primary" disabled>Начать показ</button></div>
   </dialog>
   <dialog id="settingsDialog" class="modal settings-modal" aria-labelledby="settingsTitle">
@@ -373,9 +507,22 @@
         <button data-pane="stream"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-stream"/></svg>Трансляция</button><button data-pane="connection"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-connection"/></svg>Звуки и связь</button>
         <button data-pane="reading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reading"/></svg>Специальные возможности</button>
         <button data-pane="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-storage"/></svg>Хранилище</button>
+        <button data-pane="support"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3v.2"/></svg>Обновления и помощь</button>
         <small id="settingsNoMatch" role="status" hidden>Настройки не найдены</small>
       </nav>
       <div class="pref-content">
+        <section id="pref-support" hidden>
+          <h3>Обновления и помощь</h3>
+          <div class="support-brand"><strong>CRAFTCODE LINK</strong><span id="supportVersion" class="mono"></span></div>
+          <div class="support-links">
+            <div><button id="supportUpdates" type="button" aria-haspopup="dialog" aria-controls="updatesDialog" aria-describedby="supportUpdateHint"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Открыть обновления</button>
+              <p id="supportUpdateHint">Проверить наличие обновлений, настроить ежедневную проверку или открыть пакет с диска.</p></div>
+            <div><button id="supportNetwork" type="button" aria-haspopup="dialog" aria-controls="networkDialog" aria-describedby="supportNetworkHint"><svg class="icon" aria-hidden="true"><use href="#icon-diagnostics"/></svg>Диагностика связи</button>
+              <p id="supportNetworkHint">Посмотреть состояние подключения и отчёт текущего или последнего звонка.</p></div>
+            <div><button id="supportHelp" type="button" aria-haspopup="dialog" aria-controls="networkDialog" aria-describedby="supportHelpHint"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3v.2"/></svg>Справка LINK</button>
+              <p id="supportHelpHint">Найти ответ, открыть первые шаги или посмотреть короткий видеоурок.</p></div>
+          </div>
+        </section>
         <section id="pref-storage" hidden><h3>Хранилище</h3>
           <p class="field-help">Выберите, где хранить данные LINK и новые скачанные файлы.</p>
           <div class="storage-summary"><div><span>Данные LINK</span><strong id="storageUsed">—</strong></div><div><span>Служебный кэш</span><strong id="storageCache">—</strong></div><div><span>Свободно на диске</span><strong id="storageFree">—</strong></div></div>
@@ -390,7 +537,7 @@
         </section>
         <section id="pref-reading" hidden><h3>Специальные возможности</h3>
           <div class="reading-preview"><h4>Предпросмотр</h4><div class="link-chat-log"><article class="link-chat-message"><p class="link-chat-body">Так будет выглядеть текст в вашем чате.</p></article></div></div>
-          <label class="field"><span class="range-label"><span>Размер текста в чатах</span><output id="chatFontValue" for="chatFontSize">14 px</output></span><input id="chatFontSize" type="range" min="12" max="24" step="1" value="14"></label>
+          <label class="field" for="chatFontSize"><span class="range-label"><span>Размер текста в чатах</span><output id="chatFontValue" for="chatFontSize">14 px</output></span><input id="chatFontSize" type="range" min="12" max="24" step="1" value="14"></label>
           <label class="switch-row"><span>Компактные сообщения</span><input type="checkbox" id="compactMessages"></label>
           <label class="switch-row"><span>Уменьшить движение</span><input type="checkbox" id="reduceMotion"></label>
           <p class="field-help">Также учитывается настройка анимации Windows.</p>
@@ -408,8 +555,8 @@
             <input id="avatarFile" type="file" accept="image/png,image/jpeg" hidden>
           </div></div>
           <fieldset class="cover-editor"><legend>Цвет обложки</legend><div id="profileCoverChoices"></div></fieldset>
-          <label class="field" for="profileAboutInput"><span>О себе</span><input type="text" maxlength="160" id="profileAboutInput" dir="auto" autocomplete="off"></label>
-          <div class="profile-card-save"><small>Обложку и описание видят подтверждённые друзья LINK.</small><button id="saveProfileStyle" class="button button-secondary" type="button" disabled>Сохранить</button></div>
+          <label class="field" for="profileAboutInput"><span>О себе <output id="profileAboutLength" for="profileAboutInput"></output></span><input type="text" maxlength="160" id="profileAboutInput" dir="auto" autocomplete="off"></label>
+          <div class="profile-card-save"><small>Обложку и описание видят подтверждённые друзья LINK.</small><button id="undoProfileStyle" class="entry-link" type="button" hidden>Отменить изменения</button><button id="saveProfileStyle" class="button button-secondary" type="button" disabled>Сохранить</button></div>
         </div>
         <label class="field"><span>Статус на этом устройстве</span><select id="directStatus" aria-describedby="directStatusHelp"><option value="online">В сети</option><option value="away">Отошёл</option><option value="busy">Занят</option><option value="invisible">Невидимый</option></select></label>
         <p class="field-help" id="directStatusHelp" hidden>Поиск и личная связь приостановлены до смены статуса. Участники текущего звонка или матча по-прежнему видят вас.</p>
@@ -483,6 +630,11 @@
             <div id="studioSend" class="studio-send"></div></section>
           <div class="field"><label class="range-label" for="streamGain"><span>Громкость звука для друзей</span><output id="streamGainValue">100%</output></label><input id="streamGain" type="range" min="0" max="200" value="100"></div><label class="field"><span>Что вы показываете</span><select id="shareContent"><option value="motion">Игры и видео · плавность</option><option value="detail">Текст и документы · чёткость</option></select></label><div class="field-row"><label class="field field-grow" for="qualitySelect"><span>Разрешение / FPS</span><select id="qualitySelect"><option value="720p30">720p · 30 FPS</option><option value="720p60">720p · 60 FPS</option><option value="1080p30" selected>1080p · 30 FPS</option><option value="1080p60">1080p · 60 FPS</option><option value="1440p30">1440p · 30 FPS (QHD)</option><option value="1440p60">1440p · 60 FPS (QHD)</option></select></label><label class="field" for="bitrateSelect"><span>Лимит битрейта</span><select id="bitrateSelect"><option value="0" selected>Авто</option><option value="2">2 Мбит/с</option><option value="4">4 Мбит/с</option><option value="8">8 Мбит/с</option><option value="12">12 Мбит/с</option><option value="20">20 Мбит/с</option><option value="32">32 Мбит/с</option></select></label></div>
           <p class="field-help" id="qualityFeedback" role="status">Настройки применяются во время показа.</p><h4>Просмотр трансляций</h4><label class="field"><span>Максимальное разрешение на этом устройстве</span><select id="viewHeight"><option value="0">Авто · до качества источника</option><option value="720">До 720p</option><option value="1080">До 1080p</option><option value="1440">До 1440p (QHD)</option></select></label>
+          <div id="inputLabLink"><button type="button" id="openInputLab" class="button button-secondary"></button></div>
+          <div id="gamePlayback" class="graphics-options" hidden>
+            <strong id="gamePlaybackTitle"></strong><p id="gamePlaybackInfo" class="field-help"></p>
+            <button type="button" class="button button-secondary" id="restartPlayback" aria-describedby="gamePlaybackInfo"></button>
+          </div>
           <label class="field" for="localScreenPreview"><span>Предпросмотр своего экрана</span><select id="localScreenPreview" aria-describedby="localScreenPreviewHint"><option value="auto">Авто · только в активном окне</option><option value="always">Всегда в видимой комнате</option><option value="off">Выключен</option></select></label><p class="field-help" id="localScreenPreviewHint">Уменьшает нагрузку локального проигрывателя, не влияет на захват, звук и изображение у зрителей.</p>
           <details id="captureBorderInfo" class="graphics-options" hidden><summary>Рамка захвата Windows</summary><p id="captureBorderHint" class="field-help"></p><button id="borderSettings" type="button" class="button button-secondary" hidden>Открыть параметры Windows</button></details>
           <details id="graphicsDetails" class="graphics-options"><summary>Аппаратное ускорение</summary>
@@ -492,9 +644,15 @@
         <section id="pref-connection" hidden><h3>Звуки и связь</h3><label class="switch-row"><span><strong>Не беспокоить</strong><small>Отвечать «Занят» на новые вызовы и запросы на вход. Заявки в друзья останутся в списке без звука и всплывающих уведомлений.</small></span><input id="dnd" type="checkbox"></label><label class="switch-row" id="systemNoticesRow"><span><strong>Уведомления Windows</strong><small>Показывать личные сообщения, звонки, заявки и приглашения, когда LINK в фоне.</small></span><input id="systemNotices" type="checkbox" checked></label>
       <label class="switch-row"><span><strong>Скрывать имена в уведомлениях Windows</strong><small>Показывать тип уведомления без имени отправителя. Ранее показанные уведомления могут сохраниться в истории Windows.</small></span><input id="hideNoticeNames" type="checkbox"></label>
       <label class="switch-row"><span><strong>Тихий режим при трансляции</strong><small>Не показывать фоновые уведомления LINK, баннеры заявок и игровых приглашений во время показа экрана или камеры. Сообщения и заявки остаются в списках. Вызовы и содержимое экрана не скрываются.</small></span><input id="streamerPrivacy" type="checkbox"></label>
-      <div class="cue-option"><label class="check-line"><input type="checkbox" id="cueEnabled" checked> Звуки звонка</label><button type="button" id="previewCue" class="button button-ghost" aria-label="Прослушать звонок">Послушать</button></div>
-      <div class="cue-option"><label class="check-line"><input type="checkbox" id="cueMessages" checked> Звук личных сообщений</label><button type="button" id="previewMessageCue" class="button button-ghost" aria-label="Прослушать звук сообщения">Послушать</button></div>
-      <div class="cue-row"><label for="cueVolume">Громкость сигналов</label><input type="range" id="cueVolume" min="0" max="100" step="5" value="35"></div>
+      <section id="cuePanel" aria-labelledby="cueHeading">
+        <h4 id="cueHeading">Звуковые сигналы</h4>
+        <div class="cue-option"><button type="button" id="previewCue" data-cue="ring" aria-label="Прослушать звонок"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8 16 10 6 16.2Z"/><rect x="5" y="5" width="10" height="10" rx="1.5"/></svg></button><label class="switch-row"><span>Входящий звонок</span><input type="checkbox" id="cueEnabled" checked></label></div>
+        <div class="cue-option"><button type="button" id="previewMessageCue" data-cue="message" aria-label="Прослушать звук сообщения"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8 16 10 6 16.2Z"/><rect x="5" y="5" width="10" height="10" rx="1.5"/></svg></button><label class="switch-row"><span>Личные сообщения</span><input type="checkbox" id="cueMessages" checked></label></div>
+        <div class="cue-option"><button type="button" id="previewJoinedCue" data-cue="joined" aria-label="Прослушать звук входа"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8 16 10 6 16.2Z"/><rect x="5" y="5" width="10" height="10" rx="1.5"/></svg></button><label class="switch-row"><span>Вход в звонок</span><input type="checkbox" id="cueJoined" checked></label></div>
+        <div class="cue-option"><button type="button" id="previewEndedCue" data-cue="ended" aria-label="Прослушать звук выхода"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8 16 10 6 16.2Z"/><rect x="5" y="5" width="10" height="10" rx="1.5"/></svg></button><label class="switch-row"><span>Выход из звонка</span><input type="checkbox" id="cueEnded" checked></label></div>
+        <div class="cue-row"><label for="cueVolume">Громкость сигналов</label><output id="cuePercent" for="cueVolume">35%</output><input type="range" id="cueVolume" min="0" max="100" step="5" value="35"></div>
+        <p id="cueFeedback" class="field-help" role="status"></p>
+      </section>
       <details class="fallback" id="advancedRouting"><summary>Дополнительные сетевые настройки</summary><label class="check-line"><input type="checkbox" id="publicStun"> Автоматически определять внешний IP через STUN Cloudflare, если аккаунт не предоставил STUN</label><label class="check-line"><input type="checkbox" id="strictProxy"> Только через ретранслятор, без прямого медиасоединения</label>
       <p class="field-help">Обычный режим использует системный маршрут. Для строгого режима нужен доступный TURN. Бесплатный сервис может ограничивать скорость.</p></details>
 </section>
@@ -614,8 +772,11 @@
     <header class="modal-header"><h2 id="updateTitle">Обновления</h2><button id="closeUpdatesDialog" class="close-button" aria-label="Закрыть"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
       <p id="updateRoomNotice" class="field-help" role="status" hidden></p>
       <section id="githubUpdates" hidden>
+        <div class="release-summary">
+          <span class="release-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+          <div><strong id="releaseVersions"></strong><p id="githubReleaseStatus" role="status" class="field-help"></p></div>
+        </div>
         <label><input type="checkbox" id="releaseAutomatic"> Проверять обновления на GitHub раз в сутки</label>
-        <p id="githubReleaseStatus" role="status" class="field-help"></p>
         <div id="githubProgress" hidden></div>
         <p id="releaseActionError" class="field-help" role="alert" hidden></p>
         <div class="friend-actions">
@@ -635,18 +796,21 @@
   <dialog id="networkDialog" class="modal network-modal" aria-labelledby="networkTitle">
     <div class="modal-header"><div><span class="eyebrow accent">CRAFTCODE LINK</span><h2 id="networkTitle">Справка LINK</h2></div><button id="closeNetworkDialog" class="close-button" aria-label="Закрыть"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
     <section id="helpTopics" class="help-topics">
-      <div class="help-heading"><p id="helpIntro"></p><button type="button" id="helpTutorial" class="button button-primary"></button></div>
+      <div class="help-heading"><p id="helpIntro"></p><div class="help-actions"><button type="button" id="helpTutorial" class="button button-primary"></button><button type="button" id="helpOpenUpdates" class="button button-secondary" aria-haspopup="dialog" aria-controls="updatesDialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Открыть обновления</button><button type="button" id="helpConnectivity" class="button button-secondary"><svg class="icon" aria-hidden="true"><use href="#icon-diagnostics"/></svg>Диагностика связи</button></div></div>
+      <div class="help-find"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input type="search" id="helpSearch" maxlength="150" autocomplete="off" aria-keyshortcuts="Control+F"><div id="helpFindBar" hidden><span id="helpMatches" role="status"></span><button type="button" id="helpPrev" aria-label="Предыдущее совпадение"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button><button type="button" id="helpNext" aria-label="Следующее совпадение"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button><button id="helpReset" type="button" aria-label="Очистить поиск"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div></div>
+      <p id="helpNothing" class="field-help" role="status" hidden></p>
       <details id="helpExamples"><summary id="helpExamplesTitle"></summary><p id="helpExamplesNote"></p><div id="helpVideos" role="group"></div><video id="helpVideo" controls playsinline preload="none" disablepictureinpicture aria-labelledby="helpVideoTitle" aria-describedby="helpVideoDescription"></video><h3 id="helpVideoTitle"></h3><p id="helpVideoDescription"></p><p id="helpVideoError" role="status" hidden></p></details>
-      <input type="search" id="helpSearch" maxlength="150" autocomplete="off">
+
+      <div id="helpJumps"></div>
       <details id="helpFriendArticle"><summary>Как добавить друга?</summary><p id="helpFriendText"></p><div class="friend-actions"><button id="helpCopyCard" class="button button-secondary">Скопировать мою карточку</button><button id="helpAddCard" class="button button-primary">Вставить карточку друга</button></div><p id="helpCardStatus" class="field-help" role="status"></p></details>
-      <div id="helpArticles"></div><p id="helpNothing" class="field-help" role="status" hidden></p>
-      <button type="button" id="helpOpenUpdates" class="button button-secondary" aria-haspopup="dialog" aria-controls="updatesDialog">Открыть обновления</button>
+      <div id="helpArticles"></div>
+
       <div id="coffeeSupport" class="coffee-support" hidden>
         <p>Если LINK вам пригодился, можно угостить автора кофе.</p>
         <button type="button" id="helpDonate" class="button button-secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h12v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 9h1a3 3 0 0 1 0 6h-1M4 21h14M8 2v3m4-3v3"/></svg><span>Угостить кофе</span></button>
         <details id="coffeeQR"><summary>QR-код Boosty</summary><img src="assets/boosty-coffee.png" width="150" height="150" alt="QR-код для перехода на Boosty"></details>
       </div>
-      <button type="button" id="helpConnectivity" class="button button-secondary">Проблемы со связью и диагностика</button>
+
     </section>
 <section id="helpNetwork" hidden><button id="helpHome" class="entry-link" type="button">← К разделам справки</button><div class="help-section">
 
@@ -678,6 +842,7 @@
 <dialog id="clipDialog" aria-labelledby="clipTitle"><section class="dialog-content clip-content"><header><h2 id="clipTitle"></h2><button id="clipClose" class="button button-secondary" aria-label="Закрыть"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button></header><div id="clipDisplay"></div><p id="clipStatus" role="status"></p><footer><button id="clipStop" class="button button-secondary" hidden>Остановить запись</button><button id="clipSend" class="button button-primary" hidden>Отправить в чат</button></footer></section></dialog>
 <dialog id="attachmentDraft" aria-labelledby="attachmentDraftTitle">
   <h2 id="attachmentDraftTitle">Отправить вложения</h2>
+  <div id="attachmentDraftSummary" aria-live="polite"></div>
   <div id="attachmentDraftItems"></div>
   <label for="attachmentCaption">Подпись</label><textarea id="attachmentCaption" rows="2" maxlength="1024" placeholder="Добавить подпись…"></textarea>
   <p id="attachmentDraftStatus" role="status"></p>

@@ -7,6 +7,7 @@ const {importBuild}=require('./import.cjs');
 const recovery=require('./recovery.cjs');
 const {publish,authenticate,BlockStore,digest,verifyTree,receiveManifest}=require('./manifest.cjs');
 const {install,plan,verifyInstallation,directory,space}=require('./install.cjs');
+const video=require('./trailer.cjs');
 const {LibraryNetwork,keyOf}=require('./network.cjs');
 const bad=()=>{throw Error('LIBRARY_INVALID_BUILD');};
 const busy=()=>{throw Error('LIBRARY_BUSY');};
@@ -36,6 +37,7 @@ class Library{
     this.scratch=new Map(saved.scratch||[]);
     this.limits=saved.limits||{kib:0,pausePlaying:false,pauseStreaming:false};
     for(const [key,row] of this.rows){
+      video.validate(row.envelope,row.trailer);
       if(key!==keyOf(authenticate(row.envelope,row.envelope.header.publisher))||row.own!==(row.envelope.header.publisher===this.profile))bad();
     }
     this.recovered=this.track(recovery.recover(this));
@@ -57,13 +59,14 @@ class Library{
     const cleanup=require('./storage-ops.cjs').cleanupPartial(this,key,this.rows.get(key),old.task,old.envelope.header,this.jobs.get(key));
     this.track(cleanup).catch(()=>{});
   }
-  received(key,envelope,groups,until,device){
+  received(key,envelope,groups,until,device,trailer){
+    video.validate(envelope,trailer);
     const old=this.rows.get(key);
     if(!old&&this.rows.size>=500)return;
     if(old)authenticate(envelope,old.envelope.header.publisher,old.envelope.header);
     if(old?.device&&old.device!==device)return;
     this.jobs.get(key)?.controller.abort();
-    this.commit(key,{...old,own:false,device,envelope,groups,until,revoked:false,sharing:false,task:null});
+    this.commit(key,{...old,own:false,device,envelope,trailer,groups,until,revoked:false,sharing:false,task:null});
     this.retireTask(key,old);
     this.editions.delete(key);this.s.update?.();
   }
@@ -172,15 +175,18 @@ class Library{
     try{
       project=await this.project(rootId,key);
       const {dir,store}=project;
-      await space(dir,d.data.bytes);
+      const clip=raw.trailer==null?null:video.prepare(raw.trailer);
+      const media=raw.trailer===undefined?old?.trailer?.media:clip?.media;
+      await space(dir,d.data.bytes+(clip?.media.size||0));
       const art=unique(raw.card.art,10).map(artBytes);
       const card={...raw.card,art:art.map(digest)};
       const build=await store.snapshot(d.dir,d.data,raw.entry,{signal:this.shutdown.signal,onProgress,onCreated:(sha,size)=>created.blocks.set(sha,size)});
       const {envelope,document}=publish(this.s.profile.root,{gameId,channel,revision:(old?.envelope.header.revision||0)+1,card,build});
-      for(const img of art)if(await store.put(digest(img),img))created.blocks.set(digest(img),img.length);
+      const trailer=video.signed(this.s.profile.root,envelope,media);
+      for(const img of [...art,...(clip?.parts||[])])if(await store.put(digest(img),img))created.blocks.set(digest(img),img.length);
       if(await this.writeDocument(dir,envelope.header.buildId,document))created.documents.set(envelope.header.buildId,build);
       if(this.jobs.has(key)||this.rows.get(key)!==(old||undefined))busy();
-      this.commit(key,{...old,own:true,envelope,rootId,friends,groups,until:raw.until,revoked:false});
+      this.commit(key,{...old,own:true,envelope,trailer,rootId,friends,groups,until:raw.until,revoked:false});
       committed=true;this.editions.delete(key);this.network.notify();
       // The new signed edition is already durable. A cleanup error must not
       // invite the author to accidentally publish another revision.

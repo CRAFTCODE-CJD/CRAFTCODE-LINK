@@ -1,7 +1,7 @@
 /* Each sidebar has one job. The space rail stays put as the user changes the current conversation. */
 .app-shell {
   --space-width:62px;
-  --context-width:clamp(212px,19.5vw,294px);
+  --context-width:min(var(--sidebar-limit,380px),var(--preferred-sidebar,clamp(212px,19.5vw,294px)));
   position:relative;
   grid-template-columns:var(--space-width) var(--context-width) minmax(0,1fr);
   grid-template-rows:auto minmax(0,1fr) auto;

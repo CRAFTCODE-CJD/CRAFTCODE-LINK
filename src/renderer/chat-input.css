@@ -4,9 +4,17 @@
 #attachmentDraft > :is(h2,label,.dialog-actions) {flex:none}
 #attachmentDraft h2 {margin:0 0 12px;font-size:21px}
 #attachmentDraftItems {display:grid;flex:0 1 auto;min-height:0;gap:6px;max-height:45dvh;overflow:auto;margin:8px 0 16px;overscroll-behavior:contain;scrollbar-gutter:stable}
-.draft-file {display:grid;grid-template-columns:minmax(0,1fr) 30px;align-items:center;gap:8px;background:var(--soft);padding:8px;border-radius:8px;overflow-wrap:anywhere}
+#attachmentDraftSummary {font-size:13px;color:var(--muted);flex:none}
+#attachmentDraftSummary:empty {display:none}
+.draft-file {display:grid;grid-template-columns:minmax(0,1fr) 32px;align-items:center;gap:10px;background:var(--soft);padding:8px 10px;border-radius:10px;overflow-wrap:anywhere}
 .draft-file img {grid-column:1/-1;max-height:22vh;max-width:100%;object-fit:contain;margin:auto}
-.draft-file button {border:0;border-radius:50%;height:28px;background:var(--panel);color:var(--text);font-size:18px}
+.draft-batch .draft-file:has(img) {grid-template-columns:42px minmax(0,1fr) 32px}
+.draft-batch .draft-file img {grid-column:auto;width:42px;height:42px;object-fit:cover;border-radius:6px;background:var(--panel)}
+.draft-file-info {min-width:0;display:grid;gap:2px;grid-template-columns:minmax(0,1fr)}
+.draft-file-info small {color:var(--muted);font-size:12px}
+.draft-batch bdi {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.draft-file button {border:0;border-radius:50%;height:32px;background:var(--panel);color:var(--text);font-size:18px}
+.draft-file button:enabled:hover {background:var(--bg)}
 #attachmentCaption {width:100%;flex:none;min-height:58px;max-height:min(140px,22dvh);box-sizing:border-box;resize:vertical;overflow-y:auto;margin-block-start:6px;padding:9px;border-radius:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);font:inherit}
 #attachmentDraftStatus {flex:none;max-height:min(96px,16dvh);overflow:auto;overflow-wrap:anywhere;margin:8px 0 0}
 #attachmentDraftStatus:empty {display:none}

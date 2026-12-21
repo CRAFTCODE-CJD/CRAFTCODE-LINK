@@ -187,13 +187,34 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
     }
     return list;
   }
+  // A folded category keeps the current channel and any joined voice channel accessible.
+  let categoryGroup;
+  const folded=new Set();
   function drawChannels(people,data){
     const list=$('groupChannels'),active=document.activeElement?.dataset;
     const focusId=active?.groupChannel||active?.channelSettings;list.replaceChildren();
     if(!group)return;
+    if(categoryGroup!==group.id){categoryGroup=group.id;folded.clear();}
     for(const type of ['text','voice']){
       const channels=group.channels.filter(c=>c.type===type);if(!channels.length)continue;
-      list.append(make('h2',tr(type==='text'?'Текстовые каналы':'Голосовые каналы'),'group-section-title'));
+      const heading=make('h2','','group-section-title');
+      const toggle=make('button','','channel-fold'),label=tr(type==='text'?'Текстовые каналы':'Голосовые каналы');
+      toggle.type='button';toggle.dataset.category=type;
+      toggle.append(make('span',label),make('small',String(channels.length)));
+      const section=make('div','','channel-category');
+      section.id='channels-'+type;
+      toggle.setAttribute('aria-controls',section.id);
+      function update(){
+        const closed=folded.has(type);
+        toggle.setAttribute('aria-expanded',String(!closed));
+        section.classList.toggle('folded',closed);
+      }
+      toggle.onclick=()=>{
+        if(folded.has(type))folded.delete(type);else folded.add(type);
+        update();
+      };
+      heading.append(toggle);list.append(heading,section);update();
+      if(active?.category===type)toggle.focus({preventScroll:true});
       for(const c of channels){
         const row=make('div','','group-channel-row'),b=make('button','','group-channel');
         b.type='button';b.dataset.groupChannel=c.id;b.setAttribute('aria-current',String(c.id===channel?.id));
@@ -211,8 +232,8 @@ export function groupPanel({$,direct,api,state,confirmAction,onError,openVoice,s
           edit.title=tr('Настройки канала')+' · '+c.name;edit.setAttribute('aria-label',edit.title);edit.onclick=()=>actions.channel(c.id);row.append(edit);
           b.oncontextmenu=e=>{e.preventDefault();actions.channel(c.id);};
         }
-        list.append(row);
-        if(people[c.id]?.length)list.append(participantList(c,people[c.id],data));
+        section.append(row);
+        if(people[c.id]?.length)section.append(participantList(c,people[c.id],data));
         if(focusId===c.id)(active.groupChannel?b:row.querySelector('[data-channel-settings]'))?.focus({preventScroll:true});
       }
     }

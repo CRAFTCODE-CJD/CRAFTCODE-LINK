@@ -1,8 +1,10 @@
+import {bindQuickSwitch} from './workspace-shortcuts.mjs';
 import {tr} from './locale.mjs';
 import {contactStatusLabel,selectContacts} from './contact-list.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {paintGroupMark} from './group-mark.mjs';
 import {viewGroupTheme} from './theme.mjs';
+import {bindSidebarWidth} from './sidebar-width.mjs';
 
 const text = (tag, value, cls) => {
   const el=document.createElement(tag);
@@ -13,6 +15,7 @@ const text = (tag, value, cls) => {
 
 export function workspaceShell({$,shell,openGroup,openPerson,bindContactContext,refresh}) {
   const mobile=matchMedia('(max-width:880px)');
+  bindSidebarWidth(shell,$('navRail'),$('sidebarSplitter'));
   let pane, lastGroups, lastFriends, drawer, drawerButton;
   const mic=$('micBtn'),deafen=$('deafenBtn'),dock=$('callControls');
   const micSlot=document.createComment('microphone'),deafenSlot=document.createComment('headphones');
@@ -113,7 +116,9 @@ export function workspaceShell({$,shell,openGroup,openPerson,bindContactContext,
     $('friendContextEmpty').hidden=!!items.length;
     $('friendContextEmpty').textContent=tr(query?'Совпадений нет. Измените поиск или фильтр.':'Здесь появятся ваши друзья.');
   }
+  const shortcuts=bindQuickSwitch({$,shell,openGroup,openPerson,closeDrawer});
   function draw({view,group,items,session,cinema,contacts,identity,local}){
+    shortcuts({contacts,items,local,identity,cinema});
     const groupView=view==='groups'||(view==='room'&&!!session?.groupVoice);
     const activeGroup=groupView&&items.find(g=>g.id===group);
     viewGroupTheme(activeGroup?.theme||null);

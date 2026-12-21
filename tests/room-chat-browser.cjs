@@ -34,7 +34,7 @@ async function checkWelcomePalettes(page,screenshot){
         return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
       }
       const token=name=>palette.getPropertyValue(name).trim();
-      const gradient=[token('--surface'),'color-mix(in srgb, '+token('--accent')+' 9%, '+token('--panel')+')'];
+      const gradient=[token('--panel'),token('--soft')];
       function minContrast(ink,backgrounds){
         const a=luminance(ink);
         return Math.min(...backgrounds.map(color=>{
@@ -142,7 +142,7 @@ async function run(){
           default:throw Error(r.op);
         }
       });
-      await page.addInitScript(({slot,id,peers,me,other})=>{
+      await page.addInitScript(({slot,id,peers,me,other,playDemo})=>{
         const signals=new BroadcastChannel('qa-renderer-room');
         const info={role:slot?'guest':'host',selfId:id,hostId:'host',peers:[peers[slot]],direct:true,usePeerIce:false};
         let event=()=>{};
@@ -171,13 +171,13 @@ async function run(){
           },
           async sendSignal({data,peerId}){signals.postMessage({to:peerId,event:{type:'signal',from:id,data}});},
           async sendChat({text}){const message={type:'chat',from:id,name:me.name,text,time:Date.now()};event(message);signals.postMessage({event:message});},
-          async environment(){return {platform:'win32',osRelease:'10.0.22631',version:'0.7.7'};},
+          async environment(){return {platform:'win32',systemAudioSupported:playDemo,osRelease:'10.0.22631',version:'0.7.7'};},
           async graphicsStatus(){return {automatic:true,applied:true,encode:'enabled'};},
           async internet(){},async setTrayState(){},async leaveRoom(){},async setPresence(update){
             if(window.qaScreenCapture){Object.assign(peers[slot],update);signals.postMessage({from:id,presence:update});}
           }
         };
-      },{slot,id,peers,me,other});
+      },{slot,id,peers,me,other,playDemo:process.env.LINK_RECORD_PLAY==='1'});
       await page.goto(origin+'/index.html');
       await page.waitForSelector('#profileLabel');
       await page.waitForFunction(name=>document.querySelector('#profileLabel').textContent===name,me.name).catch(async error=>{
@@ -185,6 +185,15 @@ async function run(){
       });
     }
     const [host,guest]=pages;
+    if(process.env.LINK_QA_PLAY==='1'){
+      await require('./play-browser.cjs')(host,guest,language);
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    if(process.env.LINK_QA_SUPPORT==='1'){
+      await require('./support-browser.cjs')(host,language);
+      assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_LIBRARY==='1'){
       await require('./library-browser.cjs')(host,language,friendKeys);
       assert.deepEqual(errors,[]);
@@ -381,7 +390,7 @@ async function run(){
     async function screenshot(name){
       if(!process.env.LINK_UI_QA_IMAGES)return;
       await fs.mkdir(process.env.LINK_UI_QA_IMAGES,{recursive:true});
-      await host.screenshot({path:path.join(process.env.LINK_UI_QA_IMAGES,name+(language==='en'?'-en':'')+'.png')});
+      await host.screenshot({animations:'disabled',path:path.join(process.env.LINK_UI_QA_IMAGES,name+(language==='en'?'-en':'')+'.png')});
     }
     await screenshot('room-chat');
     const dropped=randomBytes(48*1024+7),droppedName='room-map.bin',imageName='room-sketch.png';
@@ -443,7 +452,18 @@ async function run(){
     await screenshot('room-mixer');await closeRoomMenu(host);await roomMix(host,0);
     assert.equal(await host.getAttribute('#own-voice','aria-valuetext'),'100%');await closeRoomMenu(host);
     for(const page of pages){await page.evaluate(()=>{window.qaLanFriends=true;roomFixture.refresh();});await page.click('#navGame');}
+    await host.setViewportSize({width:1426,height:933});
+    await screenshot('lan-lobby');
+    await host.click('#gameLearn');
+    assert(await host.locator('[data-help-topic=lan]').evaluate(el=>el.open));
+    await host.keyboard.press('Escape');
     await host.fill('#gameTitle','Вечерний матч');await host.click('#gameCreate button');
+    await host.locator('#gameChatEmpty').waitFor();
+    await host.click('#gameQuickStatus');
+    assert.equal(await host.getAttribute('#gameNetworkTab','aria-selected'),'true');
+    assert.equal(await host.evaluate(()=>document.activeElement.id),'gameNetworkTab');
+    await screenshot('lan-network');
+    await host.keyboard.press('ArrowLeft');
     await host.locator('#gameChatEmpty').waitFor();
     await host.locator('#chatWallpaper').evaluate(control=>{
       control.value='dots';control.dispatchEvent(new Event('change'));

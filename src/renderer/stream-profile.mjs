@@ -1,3 +1,4 @@
+import {nativeGame} from './game-capture.mjs';
 // These are sender ceilings. The congestion controller allocates the actual rate.
 const autoMbps = new Map([
   ['720p30', 8], ['720p60', 12],
@@ -17,4 +18,20 @@ export function streamProfile(preset, content, bitrate) {
   const width = {720: 1280, 1080: 1920, 1440: 2560}[height];
   const mbps = bitrateChoice(bitrate) || autoMbps.get(format);
   return {width, height, fps, content: content === 'detail' ? 'detail' : 'motion', bitrate: mbps * 1_000_000};
+}
+
+// getDisplayMedia permits only preferences at consent time. Once the
+// game window has been picked, ask the capture track for a steady cadence.
+// A rejected constraint leaves the existing, working track unchanged.
+const gameTracks=new WeakSet();
+export const isFastGameTrack=track=>gameTracks.has(track);
+export async function gameCadence(track,profile){
+  if(nativeGame(track)){gameTracks.add(track);return true;}
+  if(profile.fps!==60||profile.content!=='motion'||track?.readyState!=='live'||
+     !track.getConstraints||!track.applyConstraints)return false;
+  try{
+    gameTracks.add(track);
+    await track.applyConstraints({...track.getConstraints(),frameRate:{min:60,ideal:60,max:60}});
+    return true;
+  }catch{return false;}
 }

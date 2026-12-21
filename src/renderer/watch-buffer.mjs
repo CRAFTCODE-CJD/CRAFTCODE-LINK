@@ -18,6 +18,7 @@ function latestSound(report) {
 export class WatchBuffer {
   constructor(outputDelay = null) {
     this.outputDelay = outputDelay;
+    this.interactive = null;
     this.preferences = new Map();
     this.applied = new Map();
     this.selected = null;
@@ -210,6 +211,7 @@ export class WatchBuffer {
     this.resetAlignment();
     for (const receiver of this.applied.keys()) this.release(receiver);
     this.preferences.clear();
+    this.interactive=null;
     this.selected=null;
   }
 
@@ -232,6 +234,22 @@ export class WatchBuffer {
     const first = peer ? peer.slot * 3 : -1;
     const pair = tracks && [tracks[first + 1]?.receiver, tracks[first + 2]?.receiver];
     let available = Boolean(pair?.every(receiver => receiver && 'jitterBufferTarget' in receiver));
+    // A turn is scoped to the guest's incoming host screen. Keep the saved
+    // viewing preference intact and leave voice, other viewers and the
+    // sender's encoder alone. Chromium still decides its network minimum.
+    if (peer && !room.isHost && peer.id===room.session.hostId && this.interactive===peer.id) {
+      this.stopTiming();this.resetAlignment();
+      for (const receiver of this.applied.keys()) if (!available || !pair.includes(receiver)) this.release(receiver);
+      if (available) {
+        try {
+          for (const receiver of pair) this.apply(receiver,0);
+        } catch {
+          for (const receiver of this.applied.keys()) this.release(receiver);
+          available=false;
+        }
+      }
+      return {requested:0,forwarding:false,available,interactive:true};
+    }
     const align=this.outputDelay && available && !forwarding;
     const prior=this.alignment;
     if (!align || !prior || prior.requested!==requested || prior.peerId!==peer.id || prior.endpoint!==ep || prior.video!==pair[0] ||

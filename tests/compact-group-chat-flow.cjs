@@ -23,7 +23,13 @@ module.exports=async function compactChat(page){
   const error='ENOENT · '+'W'.repeat(230)+'.png';
   await page.evaluate(async error=>{
     const api=window.craftlink,original=api.offerSelectedFile;
-    api.offerSelectedFile=async()=>{throw Error(error);};
+    const sent=[];
+    window.batchCheck=sent;
+    api.offerSelectedFile=async(target,file,caption)=>{
+      sent.push({name:file.name.split('-')[0],caption});
+      if(sent.length===1||sent.length===3)throw Error(error);
+      return true;
+    };
     document.querySelector('#attachmentDraft').addEventListener('close',()=>{api.offerSelectedFile=original;},{once:true});
     const image=document.createElement('canvas');
     image.width=320;image.height=192;
@@ -38,7 +44,10 @@ module.exports=async function compactChat(page){
   await caption.evaluate(input=>{input.style.height='600px';});
   await caption.press('Shift+Enter');
   await caption.press('Enter');
-  await dialog.getByRole('status').getByText(error,{exact:true}).waitFor();
+  await dialog.getByRole('status').filter({hasText:language==='en'?'File not found':'Файл не найден'}).waitFor();
+  assert(!(await dialog.innerText()).includes('ENOENT'));
+  assert.match(await dialog.locator('#attachmentDraftSummary').textContent(),/ · 12 · /);
+  assert.equal(await dialog.locator('.draft-file-info small').count(),12);
   assert.equal(await caption.inputValue(),'Карта матча\n');
   for(const height of [600,560]){
     await page.setViewportSize({width:800,height});
@@ -53,9 +62,20 @@ module.exports=async function compactChat(page){
     assert(draft.contentWidth<=draft.width+1&&draft.contentHeight<=draft.height+1&&draft.wrappedError&&draft.reachedLast&&
       draft.actionsBottom<=draft.dialogBottom&&draft.dialogBottom<=height,JSON.stringify(draft));
   }
-  if(images)await page.screenshot({path:path.join(images,'group-attachment-'+language+'.png')});
-  await page.keyboard.press('Escape');
+  if(images)await page.screenshot({path:path.join(images,'group-attachment-'+language+'.png'),animations:'disabled'});
+  await dialog.locator('.draft-file button').last().click();
+  assert.equal(await dialog.locator('.draft-file button').count(),11);
+  assert(await dialog.locator('.draft-file button').last().evaluate(b=>b===document.activeElement));
+  assert.equal(await dialog.locator('#attachmentDraftStatus').textContent(),'');
+  await dialog.locator('#attachmentDraftSend').click();
+  await dialog.locator('.draft-file').nth(10).waitFor({state:'detached'});
+  assert.equal(await dialog.locator('.draft-file').count(),10);
+  assert.equal(await caption.inputValue(),'');
+  await dialog.locator('#attachmentDraftSend').click();
   await dialog.waitFor({state:'hidden'});
+  const batch=await page.evaluate(()=>window.batchCheck);
+  assert.deepEqual(batch.map(b=>Number(b.name)),[0,0,1,1,2,3,4,5,6,7,8,9,10]);
+  assert.deepEqual(batch.filter(b=>b.caption).map(b=>b.caption),['Карта матча','Карта матча']);
   await page.setViewportSize(previous);
   console.log('PASS '+language+' group author and timestamp, 12 dropped images, error and multiline caption at compact Windows sizes.');
 };

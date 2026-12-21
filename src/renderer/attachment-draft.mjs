@@ -2,8 +2,18 @@ import {fileSize} from './transfer-progress.mjs';
 import {tr} from './locale.mjs';
 
 let openDraft;
+function attachmentError(error){
+  const message=String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
+  if(message.includes('CLIPBOARD_FILE_TOO_LARGE'))return tr('Из буфера можно вставить до 8 МиБ. Перетащите исходный файл из папки.');
+  if(/\bENOENT\b/.test(message))return tr('Файл не найден. Верните его на место или уберите из списка.');
+  if(/\b(?:EACCES|EPERM|EBUSY)\b/.test(message))return tr('Нет доступа к файлу. Закройте его в других программах и проверьте разрешения.');
+  if(/\bENOSPC\b/.test(message))return tr('Недостаточно места');
+  if(!message||message.length>300||/(?:[A-Za-z]:[\\/]|\\\\|file:\/\/|\bE[A-Z]{2,}\b)/.test(message))return tr('Не удалось отправить вложение.');
+  return message;
+}
 function attachmentDialog(){
   const dialog=document.getElementById('attachmentDraft'),list=document.getElementById('attachmentDraftItems');
+  const summary=document.getElementById('attachmentDraftSummary');
   const caption=document.getElementById('attachmentCaption'),send=document.getElementById('attachmentDraftSend');
   const cancel=document.getElementById('attachmentDraftCancel'),note=document.getElementById('attachmentDraftStatus');
   let active=null;
@@ -13,23 +23,30 @@ function attachmentDialog(){
   }
   function paint(){
     clearPreviews();
-    for(const file of active.files){
-      const row=document.createElement('div'),name=document.createElement('span');
+    const files=active.files,multiple=files.length>1;
+    list.classList.toggle('draft-batch',multiple);
+    summary.textContent=multiple?tr('Файлы')+' · '+files.length+' · '+fileSize(files.reduce((sum,f)=>sum+f.size,0)):'';
+    for(const [index,file] of files.entries()){
+      const row=document.createElement('div'),info=document.createElement('div'),name=document.createElement('bdi');
       row.className='draft-file';
       if(file.size<=8*1024**2 && /^image\/(?:png|jpeg|webp|gif|avif)$/.test(file.type)){
         const image=document.createElement('img'),url=URL.createObjectURL(file);
         active.urls.push(url);image.alt='';image.src=url;row.append(image);
       }
-      name.textContent=file.name;
-      const group=active.target.type==='group';
-      if((group||active.target.type==='dm')&&file.size>(group?32:256)*1024**2){
-        name.textContent+=' · '+fileSize(file.size);
-        name.title=name.textContent;
-      }
-      row.append(name);
+      info.className='draft-file-info';
+      name.textContent=file.name;name.title=file.name;
+      const size=document.createElement('small'),ext=file.name.match(/\.([a-z0-9]{1,12})$/i)?.[1];
+      size.textContent=(multiple&&ext?ext.toUpperCase()+' · ':'')+fileSize(file.size);
+      info.append(name,size);row.append(info);
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.disabled=active.busy;
       remove.setAttribute('aria-label',tr('Убрать')+' · '+file.name);
-      remove.onclick=()=>{active.files=active.files.filter(item=>item!==file);if(active.files.length)paint();else dialog.close();};
+      remove.onclick=()=>{
+        if(!active||active.busy)return;
+        files.splice(index,1);
+        if(!files.length){dialog.close();return;}
+        note.textContent='';paint();
+        list.querySelectorAll('button')[Math.min(index,files.length-1)].focus();
+      };
       row.append(remove);list.append(row);
     }
     const group=active.target.type==='group';
@@ -45,11 +62,15 @@ function attachmentDialog(){
   dialog.addEventListener('close',()=>{if(dialog.open)return;if(active)clearPreviews();active=null;caption.value='';note.textContent='';});
   send.onclick=async()=>{
     const draft=active;if(!draft||draft.busy)return;
-    draft.busy=true;paint();
+    draft.busy=true;
+    send.disabled=cancel.disabled=caption.disabled=true;
+    for(const button of list.querySelectorAll('button'))button.disabled=true;
+    const total=draft.files.length;
     try{
       while(draft.files.length){
         if(draft.scope()?.key!==draft.target.key){dialog.close();return;}
-        note.textContent=draft.files[0].size>32*1024**2?tr('Проверка файла…')+' · '+fileSize(draft.files[0].size):tr('Отправка…');
+        const progress=total>1?(total-draft.files.length+1)+' / '+total+' · ':'';
+        note.textContent=progress+(draft.files[0].size>32*1024**2?tr('Проверка файла…')+' · '+fileSize(draft.files[0].size):tr('Отправка…'));
         const sent=await draft.publish(draft.target,draft.files[0],caption.value.trim());
         if(active!==draft||!dialog.open)return;
         if(sent===false)throw Error(tr('Не удалось отправить вложение.'));
@@ -59,9 +80,8 @@ function attachmentDialog(){
       dialog.close();
     }catch(error){
       if(active===draft&&dialog.open){
-        const message=String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
-        note.textContent=message.includes('CLIPBOARD_FILE_TOO_LARGE')?tr('Из буфера можно вставить до 8 МиБ. Перетащите исходный файл из папки.'):message;
-        draft.busy=false;paint();
+        note.textContent=attachmentError(error);
+        draft.busy=false;paint();list.scrollTop=0;caption.focus();
       }
     }
   };

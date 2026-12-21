@@ -22,11 +22,11 @@ async function fixture(t){
     const d=path.join(dir,name);await fs.mkdir(d);return d;
   }));
   const first=(await run('add-root',{},a)).id,second=(await run('add-root',{},b)).id;
-  async function release(version,key){
+  async function release(version,key,trailer){
     await fs.writeFile(path.join(folder,'Game.exe'),'Demo');
     await fs.writeFile(path.join(folder,'Example.dat'),'v'+version);
     const {draft}=await run('import',{rootId:first,folder:true},folder);
-    return run('publish',{key,draft,entry:'Game.exe',card:{...card,version,art:['data:image/jpeg;base64,/9j/2Q==']},
+    return run('publish',{key,draft,trailer,entry:'Game.exe',card:{...card,version,art:['data:image/jpeg;base64,/9j/2Q==']},
       channel:'playtest',until:0,friends:[],groups:[]});
   }
   async function install(key){
@@ -200,4 +200,70 @@ test('failed publication releases only new blocks and keeps last signed snapshot
   assert.deepEqual(await fs.readdir(project.store.directory),before);
   const previous=await lib.edition(lib.rows.get(key));
   for(const [hash,size] of previous.blocks)assert(await previous.store.has(hash,size));
+});
+
+test('optional film is bound to the edition, follows the store and is never part of the install',async t=>{
+  const {lib,run,second,release,install}=await fixture(t);
+  const trailer=require('../src/library/trailer.cjs');
+  const bytes=Buffer.alloc(4*1024**2+253,13);
+  bytes.write('ftyp',4);
+  const key=await release('1',undefined,bytes);
+  const row=lib.rows.get(key),film=row.trailer;
+  assert.equal(film.media.blocks.length,2);
+  assert.throws(()=>trailer.prepare(new Uint8Array(13)));
+  assert.throws(()=>trailer.prepare({blocks:film.media.blocks}));
+  assert.throws(()=>trailer.validate(row.envelope,{...film,media:{...film.media,size:bytes.length-1}}));
+  await assert.rejects(run('video-block',{key,index:-1,revision:1}));
+  await assert.rejects(run('video-block',{key,index:0,revision:2}));
+  await install(key);
+  assert(lib.rows.get(key).current.build.bytes<100);
+  await run('move',{key,rootId:second});
+  const read=(index,revision=1)=>run('video-block',{key,index,revision});
+  assert.deepEqual(Buffer.concat([await read(0),await read(1)]),bytes);
+  await release('2',key);
+  const next=lib.rows.get(key);
+  assert.throws(()=>trailer.validate(next.envelope,film));
+  trailer.validate(next.envelope,next.trailer);
+  assert.deepEqual(await read(1,2),bytes.subarray(4*1024**2));
+  await release('3',key,null);
+  await assert.rejects(read(1,3));
+  const project=await lib.project(second,key);
+  for(const sha of film.media.blocks)assert.equal(await project.store.has(sha),false);
+});
+test('film requests enforce publication access, exact offsets and integrity before playback',async t=>{
+  const {lib,release}=await fixture(t),bytes=Buffer.alloc(270000,1);
+  bytes.write('ftyp',4);
+  const key=await release('1',undefined,bytes),row=lib.rows.get(key);
+  const peer={card:{id:publicId(seed())}};
+  lib.s.groups={friend:id=>id===peer.card.id};lib.s.roomInfo=()=>null;
+  const ref=lib.network.ref(row);
+  const args={...ref,sha:row.trailer.media.blocks[0],offset:0,index:0};
+  const get=change=>lib.network.remote(peer,'trailer',{...args,...change});
+  await assert.rejects(get({}));
+  row.friends.push(peer.card.id);
+  await assert.rejects(get({offset:1}));
+  await assert.rejects(get({sha:row.envelope.header.card.art[0]}));
+  await assert.rejects(get({index:1}));
+  const mirror={...row,own:false};
+  const network=Object.create(lib.network);
+  const sink={rows:new Map([[key,mirror]]),network,shutdown:new AbortController()};
+  network.lib=sink;
+  network.link=()=>peer;
+  network.wire={request:(l,op,a)=>lib.network.remote(l,op,a)};
+  const read=()=>require('../src/library/trailer.cjs').load(sink,mirror,key,1,0);
+  assert.deepEqual(await read(),bytes);
+  network.wire={request:async(l,op,a)=>{
+    const part=Buffer.from(await lib.network.remote(l,op,a),'base64');part[0]^=1;return part.toString('base64');
+  }};
+  await assert.rejects(read());
+  const operation=randomUUID();
+  network.wire={request:(l,op,a,signal)=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('Cancelled')),{once:true}))};
+  const pending=require('../src/library/trailer.cjs').load(sink,mirror,key,1,0,operation);
+  await command(sink,{op:'cancel-video',key,operation:randomUUID()});
+  assert.equal(sink.videoRequest.operation,operation);
+  await command(sink,{op:'cancel-video',key,operation});
+  await assert.rejects(pending,/Cancelled/);
+  assert(!sink.videoRequest);
+  row.revoked=true;
+  await assert.rejects(get({}));
 });

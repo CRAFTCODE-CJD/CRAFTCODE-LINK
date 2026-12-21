@@ -1,3 +1,5 @@
+import {GameLatency} from './game-latency.mjs';
+
 // Codec choice must be scoped to the current sender and negotiated RTP list.
 // MediaCapabilities is a local performance hint, not proof of hardware use.
 const families=new Set(['video/vp8','video/vp9','video/h264','video/av1']);
@@ -144,7 +146,7 @@ export class ScreenSenderCodec{
     try{
       let params=sender.getParameters();
       if(params.encodings?.length!==1)return false;
-      let selection=preferOriginal?state.original:state.explicitOriginal;
+      let selection=preferOriginal?(state.recovery||state.original):state.explicitOriginal;
       if(selection&&!params.codecs?.some(codec=>sameCodec(codec,selection)))selection=null;
       if(selection)params.encodings[0].codec=selection;else delete params.encodings[0].codec;
       await sender.setParameters(params);
@@ -223,8 +225,56 @@ export class ScreenSenderCodec{
     }catch{state.failed=true;state.restorePending=state.override;}
   }
 
-  needsAdvice(sender,now=this.clock()){
+  // A fast game may compare the hardware hint with the browser's original
+  // codec once. Stay on the sender queue. Never choose an unnegotiated format.
+  async reviewGame(sender,sample,current){
+    const s=this.states.get(sender);
+    if(this.closed||!s?.applied||s.failed||s.explicitOriginal||s.track!==sender.track||!current())return;
+    if(s.kept){
+      // A software win on a single connection does not justify adding CPU
+      // load after a second guest joins or when the encoder falls behind.
+      s.cpu=sample.video?.reason==='cpu'?(s.cpu||0)+1:0;
+      if(!sample.eligible||s.cpu>=2||sample.turn&&sample.turn.grant!==s.kept)
+        await this.fallback(sender,current);
+      return;
+    }
+    if(s.reviewed||s.original?.mimeType.toLowerCase()!=='video/vp8'||(!s.game?.trial&&s.selected.mimeType.toLowerCase()!=='video/h264'))return;
+    s.game??=new GameLatency();
+    const action=s.game.sample({...sample,now:this.clock()});
+    if(!action)return;
+    if(action==='keep'){
+      s.kept=sample.turn.grant;s.game=null;
+      return;
+    }
+    if(action==='restore'){
+      s.game=null;
+      await this.fallback(sender,current);
+      return;
+    }
+    try{
+      const p=sender.getParameters();
+      if(p.encodings?.length!==1||!sameCodec(p.encodings[0].codec,s.selected)||
+        !p.codecs?.some(c=>sameCodec(c,s.original))){s.reviewed=true;s.game=null;return;}
+      p.encodings[0].codec=s.original;
+      // Remember the hardware selection even if the native write reports
+      // an error after it took effect. Reuse bounded restoration on failure.
+      s.recovery=s.selected;s.selected=s.original;
+      await sender.setParameters(p);
+      if(this.closed||this.states.get(sender)!==s)return;
+      if(!sameCodec(sender.getParameters().encodings?.[0]?.codec,s.selected))throw Error();
+      s.at=performance.now();s.bad=0;
+    }catch{
+      s.game=null;s.reviewed=true;
+      if(s.recovery&&current())await this.fallback(sender,current);
+    }
+  }
+
+  needsAdvice(sender,now=this.clock(),size,fps,bitrate){
     const state=this.states.get(sender);
+    // A window can grow past the high-throughput threshold without a
+    // renegotiation. Once update() sees that profile its normal bounds apply.
+    if(!this.closed&&size&&state?.track!==sender.track&&sender.track?.readyState==='live'&&
+      profileOf({...size,fps,bitrate}))return true;
     return !this.closed&&!!state&&state.track===sender.track&&sender.track?.kind==='video'&&sender.track.readyState==='live'&&
       !state.processing&&state.retryAt!==null&&state.adviceAttempts<maxAdviceAttempts&&now>=state.retryAt;
   }
@@ -236,7 +286,7 @@ export class ScreenSenderCodec{
     const state=this.states.get(sender);
     if(!state||state.track!==sender.track)return false;
     if(state.restorePending)return state.restoreAttempts<maxRestoreAttempts;
-    if(!state.applied||state.failed)return false;
+    if(!state.applied||state.failed||state.game?.trial)return false;
     const elapsed=now-state.at;
     if(video?.pipeline?.seconds>0 && video.pipeline.encodedFps>0 &&
       typeof video.codec==='string' && 'video/'+video.codec.toLowerCase()===state.selected.mimeType.toLowerCase()){

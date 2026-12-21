@@ -12,4 +12,4 @@ function save(dir,language){
   finally{fs.rmSync(tmp,{force:true});}
 }
 const tr=text=>current==='en'&&Object.hasOwn(en,text)?en[text]:text;
-module.exports={load,save,tr};
+module.exports={load,save,tr,get current(){return current;}};

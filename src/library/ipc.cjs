@@ -37,7 +37,7 @@ function libraryIPC(handle,current,window){
     if(!lib||lib.closed)throw Error(tr('Профиль LINK изменился. Откройте диалог снова.'));
     try{return await lib.track(command(lib,raw,io));}
     catch(e){
-      if(['LIBRARY_PATH_TOO_LONG','LIBRARY_BUSY','LIBRARY_DISK_FULL','LIBRARY_INVALID_BUILD','LIBRARY_TARGET_NOT_EMPTY'].includes(e.message))throw e;
+      if(['LIBRARY_VERSION_CHANGED','LIBRARY_PATH_TOO_LONG','LIBRARY_BUSY','LIBRARY_DISK_FULL','LIBRARY_INVALID_BUILD','LIBRARY_TARGET_NOT_EMPTY'].includes(e.message))throw e;
       if(['BUILD_INVALID','BUILD_LIMIT'].includes(e.code))throw e;
       if(e.code==='ENAMETOOLONG'||e.code==='ENOENT'&&e.syscall?.startsWith('spawn ')&&e.path?.length>=260)throw Error('LIBRARY_PATH_TOO_LONG');
       if(e.code==='ENOSPC')throw Error('LIBRARY_DISK_FULL');

@@ -80,7 +80,7 @@ test('linked component directory cannot masquerade as an installed helper',async
   const bin=path.join(f.root,'resources/app/bin'),original=path.join(f.root,'detached-fixture');
   await fs.rename(bin,original);
   await fs.symlink(original,bin,process.platform==='win32'?'junction':'dir');
-  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['media-helper','audio-helper','lan-helper','lan-driver','route-helper']});
+  assert.deepEqual(await f.verify(),{status:'mismatch',issues:['media-helper','play-helper','audio-helper','lan-helper','lan-driver','route-helper']});
 });
 
 test('mixed library builds report missing renderer, changed importer and missing ZIP dependency',async t=>{
@@ -92,4 +92,12 @@ test('mixed library builds report missing renderer, changed importer and missing
     await fs.writeFile(name,before);
   }
   assert.deepEqual(await f.verify(),{status:'ok',issues:[]});
+});
+
+test('play permissions, helper and receiver modules are mandatory in the installed payload',()=>{
+  for(const name of ['bin/link-play.exe','bin/link-wgc.node','src/game-capture.cjs','src/renderer/game-capture.mjs','src/play/device.cjs','src/play/session.cjs','src/play/ipc.cjs','src/play/protocol.cjs',
+     'src/window-sources.cjs','src/renderer/play-input.mjs','src/renderer/play-controller.mjs','src/renderer/play-wire.mjs','src/renderer/play-panel.mjs',
+     'src/renderer/game-latency.mjs','src/renderer/link-quality.mjs','src/renderer/stream-codec.mjs','src/renderer/video-stats.mjs']){
+    assert.ok(integrityComponentNames.includes('resources/app/'+name),name);
+  }
 });

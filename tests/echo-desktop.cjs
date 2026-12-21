@@ -69,6 +69,7 @@ async function launch(name){
   await guest.waitForFunction(()=>document.querySelector('#statusText').textContent==='На связи');
   async function share(tab,sound){
     await host.click('#shareBtn');await host.click(tab);
+    if(tab==='#windowTabBtn')await host.selectOption('#audioScope','system');
     await host.locator('#withSystemAudio').setChecked(sound);
     await host.locator('.source-card').first().click();await host.click('#startShare');
     await host.waitForFunction(()=>!document.querySelector('#sourceDialog').open);

@@ -234,3 +234,16 @@ test('output calibration waits for a manual buffer to fill, preserves its audio 
   await sample(55);assert.equal(video.jitterBufferTarget,null);
   assert.equal(audio.jitterBufferTarget,null);
 });
+
+test('playing uses the lowest requested buffer only on host video and screen audio, preserving the previous viewing mode',()=>{
+  const {room,buffers,values}=fixture();
+  buffers.select('host',1000);buffers.update(room);
+  buffers.interactive='host';
+  assert.equal(buffers.update(room).interactive,true);
+  assert.deepEqual(values(),[60,0,0,60,null,80,60,null,80]);
+  buffers.select('g1',500);buffers.update(room);
+  assert.deepEqual(values(),[60,null,null,60,500,500,60,null,80]);
+  buffers.select('host');buffers.update(room);buffers.interactive=null;
+  buffers.update(room);
+  assert.deepEqual(values(),[60,1000,1000,60,null,null,60,null,80]);
+});

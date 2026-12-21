@@ -32,7 +32,11 @@ function lab(t){
       return Buffer.concat([dec.update(b.subarray(12,-16)),dec.final()]).toString('utf8');
     }
   };
-  t.after(async()=>{await Promise.all(services.map(s=>s.stop()));fs.rmSync(root,{recursive:true,force:true});});
+  t.after(async()=>{
+    await Promise.all(services.map(s=>s.stop()));
+    // Windows can briefly retain handles after the last service closes.
+    await fs.promises.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  });
   return (dir,name,attachmentIO)=>{
     const directory=path.join(root,dir),store=new ProfileStore(directory,encryption),events=[];
     const service=new DirectService({store,attachmentIO:typeof attachmentIO==='function'?attachmentIO(directory):attachmentIO,nics:()=>[],chatEvent:e=>events.push(e)});
@@ -958,6 +962,8 @@ test('two certified devices share a contact, receive once each across duplicate 
   chatCommand(c,{op:'chat-clear-all'});assert.equal(history(b,a).messages.length,2);
   await c.stop();fs.copyFileSync(b.store.chatHistory.file,c.store.chatHistory.file);
   c.start();assert.throws(()=>history(c,a),/недоступна/);
+  // Match the profile reset path. A live service may still be saving its state.
+  await c.stop(false);
   c.store.erase();assert.equal(fs.existsSync(c.store.chatHistory.file),false);
   assert(fs.existsSync(b.store.chatHistory.file));
 });

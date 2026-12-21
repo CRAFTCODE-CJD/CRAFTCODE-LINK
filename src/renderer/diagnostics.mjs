@@ -1,3 +1,5 @@
+import {nativeGame} from './game-capture.mjs';
+import {isFastGameTrack} from './stream-profile.mjs';
 import {tr} from './locale.mjs';
 import {journalLines} from './network-journal.mjs';
 import {videoImplementation} from './video-stats.mjs';
@@ -6,7 +8,7 @@ const INSTALL_STATUS={ok:'Важные компоненты установки �
   unavailable:'Не удалось проверить компоненты установки. Проверьте установку перед обращением в поддержку.'};
 const INSTALL_ISSUES={'build-info':'сведения о сборке','build-version':'версия сборки','build-runtime':'версия среды выполнения',
   'package-version':'версия приложения','catalog-invalid':'список компонентов','app-executable':'исполняемый файл','application-source':'файлы приложения',
-  'media-helper':'помощник медиа','audio-helper':'помощник звука','route-helper':'помощник сетевых маршрутов','lan-helper':'помощник игровой LAN','lan-driver':'драйвер игровой LAN',
+  'play-helper':'управление в игре','media-helper':'помощник медиа','audio-helper':'помощник звука','route-helper':'помощник сетевых маршрутов','lan-helper':'помощник игровой LAN','lan-driver':'драйвер игровой LAN',
   'read-failed':'чтение компонентов','package-metadata':'метаданные приложения'};
 export function installationMessage(installation){
   if(!installation||typeof installation.status!=='string'||!Object.hasOwn(INSTALL_STATUS,installation.status))return '';
@@ -25,7 +27,7 @@ export function routeProblem(samples, { publicStun, proxyOnly }) {
   return { stalled: stalled.length > 0, hostOnly, offerStun, noRelay };
 }
 
-export function roomReport({ media, selectedPeerId, playback, graphics, environment, session, peers, stats, screenStream, protectedSound, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery, routeTimeline }) {
+export function roomReport({ media, selectedPeerId, playback, graphics, environment, session, peers, stats, screenStream, protectedSound, captureSoundMode, audioLost, micMuted, deafened, micInput, micGain, outputLatency, lastCallRecovery, routeTimeline }) {
   const audio = protectedSound?.track?.readyState === 'live';
   const localSlot = peers.find(p => p.id === session?.selfId)?.slot;
   const lines = [
@@ -34,7 +36,7 @@ export function roomReport({ media, selectedPeerId, playback, graphics, environm
     session ? tr('Мой слот ') + localSlot + (session.role === 'host' ? tr(' (создатель)') : tr(' (гость)')) : tr('Вне комнаты'),
     tr('Микрофон ') + (micMuted ? tr('выключен') : tr('включён')) + tr(' · входящий звук ') + (deafened ? tr('выключен') : tr('включён')),
     tr('Мой экран ') + (screenStream ? tr('включён') : tr('выключен')) + tr(' · системный звук ') +
-      (audio ? tr('WASAPI, процессы звонка исключены') : audioLost ? tr('недоступен, только изображение') : tr('выключен')),
+      (audio ? captureSoundMode==='application'||captureSoundMode==='game'?tr('WASAPI, только выбранное приложение'):tr('WASAPI, процессы звонка исключены') : audioLost ? tr('недоступен, только изображение') : tr('выключен')),
   ];
   const consistency=installationMessage(environment.installation);
   if(consistency)lines.push(tr('Проверка установки')+' · '+consistency);
@@ -78,10 +80,12 @@ export function roomReport({ media, selectedPeerId, playback, graphics, environm
   }
   if(graphics){
     const g=graphics;
+    if(g.early)lines.push(tr('Игровой приём видео включён'));
     lines.push(tr('Кодирование экрана · ')+(g.applied?tr('GPU при доступности'):'CPU')+tr(' · аппаратный кодировщик Chromium: ')+(g.encode||tr('нет данных')));
   }
-  const capture=screenStream?.getVideoTracks()[0]?.getSettings();
-  if(capture)lines.push(tr('Настройки захвата ')+(capture.width??'—')+'×'+(capture.height??'—')+' · '+(capture.frameRate??'—')+' FPS');
+  const track=screenStream?.getVideoTracks()[0],capture=track?.getSettings();
+  if(isFastGameTrack(track))lines.push(tr('Захват игры')+' · '+(nativeGame(track)?'Windows Graphics Capture · D3D11 · NV12':'Chromium'));
+  if(capture)lines.push(tr('Настройки захвата ')+(capture.width??'—')+'×'+(capture.height??'—')+' · '+(Number.isFinite(capture.frameRate)?Math.round(capture.frameRate*10)/10:'—')+' FPS');
   const metric=(v,digits=1)=>Number.isFinite(v)?v.toFixed(digits):'—';
   const nonnegative=v=>Number.isFinite(v)&&v>=0;
   const shown=peers.find(p=>p.id===selectedPeerId&&p.sharing);

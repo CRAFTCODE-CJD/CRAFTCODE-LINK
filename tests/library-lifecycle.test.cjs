@@ -7,6 +7,16 @@ const {BlockStore,digest}=require('../src/library/manifest.cjs');
 const {install,verifyInstallation}=require('../src/library/install.cjs');
 const {launch,reveal,move,remove,busy}=require('../src/library/lifecycle.cjs');
 
+test('launch consent is bound to the displayed installed version and build',async()=>{
+  const {command}=require('../src/library/commands.cjs');
+  const row={envelope:{header:{}},current:{version:'1.2',buildId:'new'}};
+  const lib={profile:'fixture',rows:new Map([['game',row]]),jobs:new Map(),running:new Map(),project:async()=>({})};
+  for(const [version,buildId] of [['1.1','new'],['1.2','old'],['1.2',undefined]]){
+    await assert.rejects(command(lib,{profile:'fixture',op:'launch',key:'game',version,buildId}),/LIBRARY_VERSION_CHANGED/);
+    assert.equal(lib.running.size,0);
+  }
+});
+
 async function setup(t,program=Buffer.from('fixture')){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'link-game-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));

@@ -1,4 +1,5 @@
-import {t,el,button,field,check,modal,guarded,confirm,storagePicker,art,channel} from './library-ui.mjs';
+import {mediaEditor} from './library-media.mjs';
+import {t,el,button,field,check,modal,guarded,confirmLaunch,storagePicker,art,channel} from './library-ui.mjs';
 import {fileSize,transferMeter} from './transfer-progress.mjs';
 
 export function publisher({host,data,request,after,groupId},prior){
@@ -43,29 +44,13 @@ export function publisher({host,data,request,after,groupId},prior){
   const name=add(top,'title',t('Название игры','Game title'));
   const version=add(top,'version',t('Версия','Version'),64,false,'');
   version.placeholder=prior?.version||'1.0.0';name.required=version.required=true;
+  const media=mediaEditor(info,ui,request,prior,images,name,version);
   const row=el(info,'div','lib-pair');
   add(row,'genre',t('Жанр','Genre'));add(row,'players',t('Число игроков','Players'));
   add(info,'description',t('Описание','Description'),3000,true);
   add(info,'controls',t('Управление','Controls'));
   add(info,'requirements',t('Системные требования','System requirements'),1024,true);
   add(info,'changes',t('Что изменилось','Release notes'),3000,true,'');
-  const gallery=el(info,'div','lib-gallery');
-  const addImage=button(info,t('Добавить изображение','Add image'),()=>guarded(ui,async()=>{
-    const src=await request('art');if(src&&!images.includes(src)){images.push(src);paintArt();}
-  }));
-  function paintArt(){
-    gallery.replaceChildren();addImage.hidden=images.length>=10;
-    images.forEach((src,i)=>{
-      const item=el(gallery,'div','lib-shot'),image=el(item,'img');
-      image.src=src;image.alt=i===0?t('Обложка','Cover'):i===1?t('Фон','Background'):t('Скриншот','Screenshot')+' '+(i-1);
-      const line=el(item,'div','lib-line');
-      el(line,'small','',image.alt);
-      const remove=button(line,'×',()=>{images.splice(i,1);paintArt();},'lib-close');
-      remove.ariaLabel=t('Убрать','Remove')+' · '+image.alt;
-    });
-  }
-  paintArt();
-  el(info,'small','',t('Первое изображение — обложка, второе — фон. Ещё восемь можно использовать как скриншоты.','The first image is the cover and the second is the background. Add up to eight screenshots.'));
   el(files,'p','',t('Выберите отдельную папку готовой игры или ZIP. Проверьте, что туда не попали исходники, ключи, настройки профиля и сохранения.','Choose a standalone game folder or ZIP. Check for source files, secrets, personal settings and saved games.'));
   const roots=storagePicker(files,[...data.roots],prior?.rootId,request);
   if(updating){roots.add.hidden=true;roots.select.disabled=true;}
@@ -91,8 +76,7 @@ export function publisher({host,data,request,after,groupId},prior){
       };
       button(contents,t('Проверить запуск','Test launch'),()=>{
         const entry=executable.value;if(!entry)return;
-        confirm(host,t('Запустить тестовую копию?','Launch test copy?'),entry+'\n'+t('Программа получит права вашей учётной записи Windows.','This program will run with your Windows account permissions.'),
-          t('Запустить','Launch'),()=>request('test',{draft:build.draft,entry}));
+        confirmLaunch(host,null,()=>request('test',{draft:build.draft,entry}),entry);
       });
     })?.finally(()=>{if(build){roots.select.disabled=true;roots.add.disabled=true;}});
   }
@@ -127,6 +111,7 @@ export function publisher({host,data,request,after,groupId},prior){
     const hero=el(review,'div','lib-hero');art(hero,card(),true);
     el(hero,'small','',channel({channel:type.value})+' · '+version.value);
     el(hero,'h2','',name.value);el(hero,'p','',props.description.value);
+    if(images.length||media.current())el(review,'small','',t('Изображения','Images')+' · '+images.length+(media.current()?t('    Трейлер · ','    Trailer · ')+fileSize(media.current().size):''));
     el(review,'strong','',executable.value+' · '+fileSize(build.bytes));
     el(review,'p','',t('Друзей','Friends')+' · '+selected('friends').length+'     '+t('Групп','Groups')+' · '+selected('groups').length);
     for(const key of ['friends','groups'])el(review,'small','',data[key].filter(p=>selected(key).includes(p.id)).map(p=>p.name).join(', '));
@@ -134,7 +119,7 @@ export function publisher({host,data,request,after,groupId},prior){
     consent=check(review,t('Я проверил состав сборки и разрешаю доступ выбранным участникам.','I checked the build contents and allow access to the selected audience.'));
   }
   function change(index){
-    step=index;track.replaceChildren();ui.error.textContent='';
+    media.pause();step=index;track.replaceChildren();ui.error.textContent='';
     pages.forEach((page,i)=>{
       page.hidden=step!==i;
       const item=el(track,'span',step===i?'current':'',(i+1)+' · '+steps[i]);
@@ -155,7 +140,7 @@ export function publisher({host,data,request,after,groupId},prior){
     else if(!consent.checked)ui.error.textContent=t('Подтвердите состав сборки и доступ.','Confirm the build contents and access.');
     else guarded(ui,async()=>{
       const key=await prepare('publish',{...(prior?{key:prior.key}:{}),draft:build.draft,entry:executable.value,
-        card:card(),channel:type.value,friends:selected('friends'),groups:selected('groups'),until:expiry()});
+        card:card(),trailer:await media.bytes(),channel:type.value,friends:selected('friends'),groups:selected('groups'),until:expiry()});
       submitted=true;ui.dialog.close();await after(key);
     });
   },'primary','next');

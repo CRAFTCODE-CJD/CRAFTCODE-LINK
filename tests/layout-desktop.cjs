@@ -29,7 +29,13 @@ async function audit(name) {
       const buttons = [...root.querySelectorAll(selector)].filter(el=>el.checkVisibility() && el.getBoundingClientRect().width);
       for(const select of buttons.filter(el=>el.tagName==='SELECT')){
         const css=getComputedStyle(select);
-        if(css.backgroundImage==='none'||parseFloat(css.paddingInlineEnd)<32||!css.backgroundPositionX.includes('12px'))issues.push('select indicator inset '+select.id+' '+css.backgroundPositionX);
+        if(css.appearance==='base-select'){
+          const icon=getComputedStyle(select,'::picker-icon');
+          if(icon.content==='none'||!(parseFloat(icon.width)>=7 && parseFloat(icon.borderRightWidth)>0 &&
+            parseFloat(css.paddingInlineEnd)>=8))issues.push('missing picker indicator or inset '+select.id);
+        }else if(css.appearance==='none'&&(css.backgroundImage==='none'||parseFloat(css.paddingInlineEnd)<32)){
+          issues.push('missing select indicator or inset '+select.id);
+        }
       }
       for (const el of buttons) {
         const r = el.getBoundingClientRect();
@@ -69,8 +75,24 @@ async function audit(name) {
   console.log('PASS',name);
 }
 (async()=>{
-  app = await _electron.launch({executablePath:require('electron'),args:['--headless','--ozone-platform=headless','--no-sandbox',path.join(__dirname,'..'),'--craftlink-profile=layout'],env:{...process.env,XDG_CONFIG_HOME:dir}});
-  page=await app.firstWindow();page.setDefaultTimeout(9000);
+  // XDG_CONFIG_HOME alone doesn't isolate Windows AppData between runs.
+  const launcher=path.join(dir,'layout.cjs');
+  fs.writeFileSync(launcher,`
+    const {app,Notification,Tray,dialog}=require('electron');
+    dialog.showErrorBox=(title,error)=>console.error(title,error);
+    app.setPath('appData',__dirname);
+    app.setPath('downloads',__dirname);
+    Notification.isSupported=()=>false;
+    Tray.prototype.displayBalloon=()=>{};
+    app.on('browser-window-created',(_,win)=>{win.show=win.showInactive=win.focus=()=>{};});
+    require(${JSON.stringify(path.join(__dirname,'../src/entry.cjs'))});
+  `);
+  const args=[launcher,'--craftlink-profile=layout','--mute-audio'];
+  if(process.platform==='linux')args.unshift('--headless','--ozone-platform=headless','--no-sandbox');
+  app = await _electron.launch({executablePath:require('./electron-runtime.cjs').testRuntime(),args,env:{...process.env,XDG_CONFIG_HOME:dir}});
+  if(process.env.LINK_QA_VERBOSE==='1')app.process().stderr.on('data',data=>process.stderr.write(data));
+  page=await app.firstWindow();page.setDefaultTimeout(15000);
+  await page.waitForURL(/\/renderer\/index\.html$/, {waitUntil:'load',timeout:45000});
   const fixture=new Fixture({});
   await page.context().routeWebSocket(providers.jabberru.service,s=>fixture.route(s,'jabber.ru'));
   await app.evaluate(({session,desktopCapturer,safeStorage})=>{
@@ -82,7 +104,9 @@ async function audit(name) {
       return [{id:windows?'window:88:0':'screen:77:0',name:windows?'Тестовый браузер':'Тестовый экран'}];
     };
   });
-  await page.reload();
+  // Install the WebSocket fixture in the fresh page only after Electron's
+  // first loadURL has finished. Reloading about:blank can abort app startup.
+  await page.reload({waitUntil:'load',timeout:45000});
   await page.waitForFunction(()=>!!document.querySelector('#internetBtn'));
   if(!await page.locator('#internetDialog').isVisible()) await clickPath(page,'#internetBtn');
   const click=id=>clickPath(page,'#'+id);

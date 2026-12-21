@@ -27,7 +27,9 @@ async function list(lib,{selected,visible,hero}){
     const limit=key===selected?10:key===hero?2:cards.has(key)?1:0;
     const art=!limit||revoked&&!row.own?[]:lib.images(row,limit);
     const card=revoked&&!row.own?{title:h.card.title,version:row.current.version,description:'',requirements:'',changes:''}:h.card;
-    games.push({...card,art,artCount:revoked&&!row.own?0:h.card.art.length,key,gameId:h.gameId,publisher:h.publisher,channel:h.channel,revision:h.revision,buildId:h.buildId,
+    const media=revoked&&!row.own?null:row.trailer?.media;
+    const trailer=media?{size:media.size,mime:media.mime,count:media.blocks.length}:null;
+    games.push({...card,art,trailer,artCount:revoked&&!row.own?0:h.card.art.length,key,gameId:h.gameId,publisher:h.publisher,channel:h.channel,revision:h.revision,buildId:h.buildId,
       bytes:h.bytes,own:row.own,author,online:!revoked&&(row.own||!!lib.network.link(h.publisher,row.device)),favorite:!!row.favorite,
       installed:!!row.current,installedBuildId:row.current?.buildId,installedVersion:row.current?.version,update:!!row.current&&!revoked&&(row.current.buildId!==h.buildId||row.current.version!==h.card.version),
       rollback:!!row.previous,running:lib.running.has(key),lastPlayed:row.lastPlayed||0,sharing:!!row.sharing,revoked,
@@ -56,6 +58,13 @@ async function command(lib,raw,io){
   if(lib.closed||!raw||raw.op!=='list'&&raw.profile!==lib.profile)fail();
   const {op,key,rootId}=raw;
   if(op==='list')return list(lib,raw);
+  if(op==='cancel-video'){
+    const task=lib.videoRequest;
+    if(task&&task.key===key&&raw.operation&&task.operation===raw.operation){
+      task.controller.abort();lib.videoRequest=null;
+    }
+    return true;
+  }
   if(op==='limits'){
     const {kib,pausePlaying,pauseStreaming}=raw;
     if(!Number.isInteger(kib)||kib<0||kib>1048576||typeof pausePlaying!=='boolean'||typeof pauseStreaming!=='boolean')fail();
@@ -102,6 +111,7 @@ async function command(lib,raw,io){
   }
   const row=lib.rows.get(key);if(!row)fail();
   const h=row.envelope.header;
+  if(op==='video-block')return require('./trailer.cjs').load(lib,row,key,raw.revision,raw.index,raw.operation);
   if(op==='audience'&&row.own){
     if(lib.jobs.has(key))busy();
     const {friends,groups,until}=raw;
@@ -153,6 +163,8 @@ async function command(lib,raw,io){
   if(lib.rows.get(key)!==row||lib.closed||lib.jobs.has(key)||lib.running.has(key))busy();
   if(op==='reveal'){await io.reveal(await lifecycle.reveal(project.dir,row.current));return true;}
   if(op==='launch'){
+    if(!row.current||!raw.buildId||row.current.buildId!==raw.buildId||row.current.version!==raw.version)
+      throw Error('LIBRARY_VERSION_CHANGED');
     lib.running.set(key,true);
     try{await lifecycle.launch(project.dir,row.current,()=>lib.running.delete(key));}
     catch(error){lib.running.delete(key);throw error;}

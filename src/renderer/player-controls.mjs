@@ -16,13 +16,43 @@ export function visualSinkAllowed({visible,own,source,mode,focused}){
   return mode==='always'||mode==='auto'&&!!focused;
 }
 
-export function bindPlayerControls(stage,bar,enter,exit,onError,{pin,pinned,savePin}){
+export function bindPlayerControls(stage,bar,enter,exit,onError,{pin,pinned,savePin,gameSurface,gameToggle}){
   let timer,overBar=false,dragging=false,keyboard=false;
   const fullscreen=()=>document.fullscreenElement===stage;
+  const playing=()=>gameSurface&&!gameSurface.hidden&&document.activeElement===gameSurface;
+  // A mode change is local to this player. Clicking its controls must not
+  // transfer focus away from the trusted game surface, even for one frame.
+  for(const button of [enter,exit,gameToggle,pin])button?.addEventListener('pointerdown',event=>{
+    if(playing()&&event.button===0)event.preventDefault();
+  });
+  // Native range dragging also moves focus. During a turn keep pointer
+  // capture on this one local slider and leave the input surface focused.
+  const volume=bar.querySelector('input[type="range"]');
+  let adjusting=null;
+  function adjust(e){
+    if(!playing()||e.pointerId!==adjusting||volume.disabled)return;
+    const rect=volume.getBoundingClientRect();
+    const fraction=Math.max(0,Math.min(1,(e.clientX-rect.left-8)/Math.max(1,rect.width-16)));
+    volume.valueAsNumber=Number(volume.min)+fraction*(volume.max-volume.min);
+    volume.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  volume?.addEventListener('pointerdown',e=>{
+    if(!playing()||e.button!==0||volume.disabled||adjusting!==null)return;
+    e.preventDefault();adjusting=e.pointerId;volume.setPointerCapture(adjusting);adjust(e);
+  });
+  volume?.addEventListener('pointermove',adjust);
+  volume?.addEventListener('lostpointercapture',e=>{
+    if(e.pointerId!==adjusting)return;
+    adjusting=null;
+    if(playing())volume.dispatchEvent(new Event('change',{bubbles:true}));
+  });
   function show(){
     clearTimeout(timer);
     stage.classList.remove('controls-asleep');
     if(bar.hidden || pinned || overBar || dragging || (keyboard && bar.contains(document.activeElement)))return;
+    // During a turn only reveal the viewer strip at the lower edge. Other
+    // pointer motion belongs to the game, including after a mode switch.
+    if(playing()&&!keyboard){stage.classList.add('controls-asleep');return;}
     timer=setTimeout(()=>stage.classList.add('controls-asleep'),1800);
   }
   function drawPin(){
@@ -32,6 +62,9 @@ export function bindPlayerControls(stage,bar,enter,exit,onError,{pin,pinned,save
   }
   drawPin();
   pin.addEventListener('click',()=>{pinned=!pinned;drawPin();savePin(pinned);show();});
+  if(gameSurface)new MutationObserver(()=>{
+    overBar=keyboard=false;show();
+  }).observe(gameSurface,{attributes:true,attributeFilter:['hidden']});
   new MutationObserver(show).observe(bar,{attributes:true,attributeFilter:['hidden']});
   stage.addEventListener('pointermove',event=>{
     if(bar.hidden || event.pointerType==='touch')return;
@@ -46,15 +79,16 @@ export function bindPlayerControls(stage,bar,enter,exit,onError,{pin,pinned,save
   window.addEventListener('pointerup',release);
   window.addEventListener('pointercancel',release);
   document.addEventListener('keydown',event=>{
-    if(fullscreen() && event.key==='Escape'){event.preventDefault();document.exitFullscreen().catch(onError);return;}
+    if(fullscreen() && !playing() && event.key==='Escape'){event.preventDefault();document.exitFullscreen().catch(onError);return;}
     if(event.key==='Tab'){keyboard=true;if(fullscreen() || stage.contains(document.activeElement))show();}
   },true);
   bar.addEventListener('focusin',show);
   bar.addEventListener('focusout',()=>queueMicrotask(show));
   document.addEventListener('fullscreenchange',()=>{
     overBar=dragging=keyboard=false;show();
-    if(!fullscreen() && !enter.disabled && !document.fullscreenElement)enter.focus({preventScroll:true});
+    if(!playing() && !fullscreen() && !enter.disabled && !document.fullscreenElement)enter.focus({preventScroll:true});
   });
   enter.addEventListener('click',()=>stage.requestFullscreen().catch(onError));
   exit.addEventListener('click',()=>document.exitFullscreen().catch(onError));
+  gameToggle?.addEventListener('click',()=>{if(fullscreen())exit.click();else if(!document.fullscreenElement)enter.click();});
 }

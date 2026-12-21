@@ -16,7 +16,18 @@ async function fixture(t){
 }
 
 test('library modules are mandatory in the fixed inventory and fit the native helper',async t=>{
-  assert(files.size+1<=64,'maintenance inventory also requires BUILD-INFO.json');
+  // Check the limit enforced by the Windows maintenance helper, including
+  // its extra BUILD-INFO.json entry, rather than a stale second constant.
+  const source=await fs.readFile(path.join(root,'installer','care','integrity.go'),'utf8');
+  const limit=Number(/len\(inventory\)\s*>\s*(\d+)/.exec(source)?.[1]);
+  assert.equal(limit,128,'unexpected maintenance inventory limit');
+  const appSource=await fs.readFile(path.join(root,'src','install-integrity.cjs'),'utf8');
+  assert.equal(Number(/Object\.keys\(files\)\.length\+1>(\d+)/.exec(appSource)?.[1]),limit,
+    'application and Windows maintenance inventories must agree');
+  assert(files.size+1<=limit,'maintenance inventory also requires BUILD-INFO.json');
+  for(const name of ['overlay.cjs','overlay-preload.cjs','overlay.html','overlay.js','overlay.css']){
+    assert(files.has('resources/app/src/play/'+name),'missing overlay component '+name);
+  }
   await verifyLibraryInventory(root);
   for(const name of files){
     if(!/^resources\/app\/src\/(?:library\/|renderer\/library)/.test(name))continue;

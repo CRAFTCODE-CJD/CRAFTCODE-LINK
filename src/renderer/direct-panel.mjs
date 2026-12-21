@@ -1,4 +1,5 @@
 import {tr} from './locale.mjs';
+import {bindRoomInvites} from './room-hub.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {contactStatusLabel} from './contact-list.mjs';
 import {connectionMessage,contactConnectionNotice} from './connection-status.mjs';
@@ -147,7 +148,8 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
         const r=node('div','contact-card'),label=node('strong','contact-copy',c.name);label.title='ID: '+c.id;
         const yes=act(tr('Принять'),()=>answer(c,true));
         yes.className='button button-primary';
-        r.append(label,yes,act(tr('Отклонить'),()=>answer(c,false)),
+        const avatar=node('span','contact-avatar');avatar.ariaHidden='true';paintAvatar(avatar,c.name);
+        r.append(avatar,label,yes,act(tr('Отклонить'),()=>answer(c,false)),
           act('•••',()=>participant(c,()=>relation(c.id)==='incoming'),tr('Действия с заявкой')));return r;}
   function blockedCard(c){const line=node('div','blocked-row');line.append(node('span','',c.name),act(tr('Разблокировать'),async()=>{await cmd('unblock',{id:c.id,owner:data.me.id});await sync();}));return line;}
   let checkParticipantCard;
@@ -165,6 +167,18 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
       unknown:'Обменяйтесь карточками LINK лично. После принятия заявки откроется личный чат.'};
     const details=[node('p','field-help',tr(initial==='unknown'&&introduced()?
       'Карточка LINK проверена для этой комнаты. Отправьте заявку, чтобы стать друзьями.':initial==='unknown'&&nearby()?'Контакт найден в выбранной локальной сети.':descriptions[initial]||descriptions.unknown))];
+    const friend=initial==='friend'&&data.friends.find(c=>c.id===id&&c.state==='friend');
+    if(friend){
+      const cover=node('div','dm-profile-cover profile-cover contact-hero'),avatar=node('span','contact-avatar');
+      cover.ariaHidden='true';cover.dataset.cover=friend.cardStyle?.cover||'default';
+      paintAvatar(avatar,friend.name,friend.avatar);
+      cover.append(avatar);
+      details.unshift(cover);
+      details[1].textContent=contactStatusLabel(friend);
+      if(friend.cardStyle?.about){
+        const about=node('p','contact-bio',friend.cardStyle.about);about.dir='auto';details.push(about);
+      }
+    }
     if(id)details.push(node('small','participant-id','ID · '+id));
     if(initial==='friend'){
       add('Личный чат',()=>openChat(id));
@@ -202,7 +216,9 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     };
   }
   let formOwner;
+  const refreshInvites=bindRoomInvites({$,node,state,settings,snapshot:()=>data,sync,cmd,toast});
   function render(){
+    refreshInvites();
     checkParticipantCard?.();
     const me=data.paused?null:data.me;identityChanged();$('directReturn').hidden=!data.paused;if(data.paused)$('returnName').textContent=data.me.name;notifyRequests('direct',data.requests||[]);
     if(formOwner!==me?.id){
@@ -391,7 +407,7 @@ export function directPanel({showFriends,showRequests,showProfile,openChat,setMe
     data.outgoing?cmd('cancel',{id:data.outgoing.id}):undefined;
   bind('peerReject',declineDisplayed);
   $('peerCallDialog').addEventListener('cancel',e=>{e.preventDefault();run(declineDisplayed);});
-  return {open,render,sync,participant,openContact,bindContactContext,confirmContactChange,requestRoom:r=>cmd('request-room',{id:r.id,device:r.device,door:r.door,resume:r.canReturn===true}),contactCard:row,requestCard,blockedCard,raw:()=>data,name:()=>data.paused?null:data.me?.name,active:()=>!!data.me&&!data.paused,handle(e){
+  return {open,render,sync,refreshInvites,participant,openContact,bindContactContext,confirmContactChange,requestRoom:r=>cmd('request-room',{id:r.id,device:r.device,door:r.door,resume:r.canReturn===true}),contactCard:row,requestCard,blockedCard,raw:()=>data,name:()=>data.paused?null:data.me?.name,active:()=>!!data.me&&!data.paused,handle(e){
     if(!e.type.startsWith('direct-'))return false;
     if(e.type==='direct-host'){closeDialog('directDialog');run(()=>connect({direct:e.info}));}
     else if(e.type==='direct-join'&&!joining){joining=true;run(async()=>{try{const s=await cmd('state');if(s.incoming){

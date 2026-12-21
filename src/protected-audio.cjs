@@ -1,9 +1,9 @@
 'use strict';
 const {tr}=require('./native-language.cjs');
 const {spawn} = require('node:child_process');
-const path = require('node:path');
+const {helper,validOwner}=require('./window-sources.cjs');
 
-const signature=Buffer.from('CCPCM01\n');
+const systemHeader=Buffer.from('CCPCM01\n'),applicationHeader=Buffer.from('CCPCM02\n');
 // Keep the latest 30 ms of whole stereo frames if the consumer stalls. If a
 // read is already waiting, a late native burst can go directly to that reader
 // (up to 80 ms). It is not retained for an absent/slow reader.
@@ -29,23 +29,26 @@ function nativeReport(line, previous) {
 }
 
 class ProtectedAudio {
-  constructor(launch = () => spawn(path.join(__dirname,'..','bin','link-audio.exe'),[],{
+  constructor(launch = target => spawn(helper,target?['--window-audio']:[],{
     shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'],
   })) {
     this.launch=launch;
     this.current=null;
   }
-  start(token) {
+  start(token,target=null) {
     this.stop();
     return new Promise((resolve,reject)=>{
-      const child=this.launch();
+      if(target!==null&&!validOwner(target))return reject(stopped());
+      const signature=target?applicationHeader:systemHeader;
+      const child=this.launch(target);
       const s={token,child,ready:false,buffer:Buffer.alloc(0),partial:Buffer.alloc(0),waiter:null,flush:null,reject,
         peakFrames:0,discardedFrames:0};
       this.current=s;
       const end=()=>{if(this.current===s)this.stop(token);};
       s.timer=setTimeout(end,5500);
       child.on('error',end);child.once('exit',end);child.stdout.on('error',end);child.stdin.on('error',end);
-      // Old helpers emit only the CCPCM01 stream and remain compatible.
+      if(target)child.stdin.write(JSON.stringify(target)+'\n');
+      // System and app capture handshakes must never be interchangeable.
       // Over-long or malformed stderr lines are discarded, not buffered or
       // logged. No diagnostics may be associated with a replacement session.
       if(child.stderr){

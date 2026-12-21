@@ -230,3 +230,21 @@ test('RoomMedia integrates the advisor only into the local screen sender; CPU op
   const cpu=new RoomMedia({session:{role:'host',selfId:'host'},sendSignal(){},codecOptimization:false});
   assert.equal(cpu.screenCodec,null);cpu.close();
 });
+
+test('native game growing from a launcher to QHD gets one bounded encoder decision',async()=>{
+  const sender=senderFixture();
+  const manager=new ScreenSenderCodec(new ScreenCodecAdvisor({
+    encodingInfo:config=>capability(true,true,config.video.contentType.startsWith('video/H264')),
+  }));
+  const small={...q,width:1280,height:720};
+  await manager.update(sender,sender.track,small);
+  const advice=size=>manager.needsAdvice(sender,5000,size,60,32000000);
+  assert.equal(advice(small),false);
+  assert.equal(advice(q),true);
+  await manager.update(sender,sender.track,q);
+  assert.equal(advice(q),false);
+  assert.equal(sender.calls.length,1);
+  assert.equal(sender.calls[0].encodings[0].codec.mimeType,'video/H264');
+  manager.close();
+  assert.equal(advice(q),false);
+});

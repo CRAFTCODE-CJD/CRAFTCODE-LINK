@@ -47,6 +47,7 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
       e.preventDefault();const next=tabs[e.key==='Home'?0:e.key==='End'?1:1-i];showTab(next);next.focus();
     };
   }
+  $('gameQuickStatus').onclick=()=>{showTab(tabs[1]);tabs[1].focus();};
   const pending=new Set();
   let launchWorking=false;
   async function command(op,args={}){
@@ -272,6 +273,9 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
     $('gameRole').textContent=tr(r.host?'Вы организатор':'Игровая комната');
     $('gameLeave').textContent=tr(r.host&&r.roster.length>1?'Завершить LAN':'Выйти из LAN');
     $('gameConnection').dataset.phase=net.error?'error':net.phase;
+    const quick=$('gameQuickStatus');
+    quick.dataset.phase=net.error?'error':r.waiting?'waiting':net.phase;
+    quick.textContent=tr(net.error?'Нужна проверка':r.waiting?'Ожидание входа':net.phase==='ready'?'Сеть включена':net.phase==='starting'?'Подключаем…':'Только чат');
     $('gameFailure').textContent=net.error||'';
     $('gameFailure').hidden=!net.error||$('gameChatPane').hidden;
     $('gameDiagStatus').textContent='';

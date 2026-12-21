@@ -1,7 +1,7 @@
 {
   "name": "craftcode-link",
   "productName": "CRAFTCODE LINK",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Desktop voice and screen sharing with local profiles, LAN, HyperDHT, XMPP and WebRTC.",
   "main": "src/entry.cjs",
   "author": "CRAFTCODE",
@@ -13,6 +13,8 @@
     "test:desktop": "node tests/desktop-smoke.cjs",
     "pack:win": "node scripts/package-win.cjs",
     "check": "node scripts/check.cjs",
+    "build:wgc": "node scripts/build-wgc.cjs",
+    "build:play": "node scripts/build-play.cjs",
     "build:audio": "node scripts/build-audio.cjs",
     "build:peer-turn": "node scripts/build-peer-turn.cjs"
   },
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "electron": "45.2.3",
+    "node-api-headers": "1.9.0",
     "resedit": "3.1.0"
   },
   "engines": {

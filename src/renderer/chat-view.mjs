@@ -77,6 +77,27 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
   scroll.classList.add('chat-wallpaper');
   form.classList.add('link-chat-compose');
   const nearBottom=()=>scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<72;
+  // Return to the end of the current page. Earlier history has its own server-backed action.
+  const down=document.createElement('button');
+  down.type='button';down.className='chat-to-bottom';down.hidden=true;
+  down.title=down.ariaLabel=language==='en'?'Scroll to bottom':'В конец чата';
+  const arrow=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path=document.createElementNS(arrow.namespaceURI,'path');
+  arrow.setAttribute('viewBox','0 0 24 24');arrow.setAttribute('aria-hidden','true');
+  path.setAttribute('d','M12 4v15m-7-7 7 7 7-7');arrow.append(path);
+  down.append(arrow);form.append(down);
+  function showJump(){
+    const remaining=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop;
+    down.hidden=!scroll.clientHeight||!log.childElementCount||remaining<Math.max(100,Math.min(260,scroll.clientHeight*.45));
+  }
+  down.addEventListener('click',()=>{
+    scroll.scrollTop=scroll.scrollHeight;
+    if(!input.disabled)input.focus({preventScroll:true});
+    showJump();
+  },options);
+  const positionObserver=new ResizeObserver(showJump);
+  positionObserver.observe(scroll);positionObserver.observe(log);
+  scroll.addEventListener('scroll',showJump,{passive:true,...options});
   const renderEmpty=()=>{if(empty)empty.hidden=!!log.childElementCount;context.refresh();};
   function refresh(){
     if(draft.text!==input.value){draft.text=input.value;draft.clientId=null;}
@@ -155,6 +176,7 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
     refresh();
     const previous=draft;
     draft=next||blankDraft();
+    down.hidden=true;
     cached.clear();links.clear();metadataSize.disconnect();input.value=draft.text;log.replaceChildren();refresh();
     return previous.text||previous.pending?previous:null;
   }
@@ -188,6 +210,6 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
   return {append,replace,reset,refresh,
     invalidateDraft(){draft.clientId=null;},
     setEnabled(enabled){input.disabled=!enabled;refresh();},
-    destroy(){draft=blankDraft();events.abort();metadataSize.disconnect();},
+    destroy(){draft=blankDraft();events.abort();metadataSize.disconnect();positionObserver.disconnect();down.remove();},
   };
 }

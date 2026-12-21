@@ -81,15 +81,15 @@ async function copyProductionDependencies(appDirectory,arch) {
 }
 
 // The shipped integrity reader intentionally accepts only hardcoded paths.
-// Refuse to package a new library module until the source inventory covers it.
+// Refuse to package a new library or play module until the source inventory covers it.
 async function verifyLibraryInventory(applicationDirectory){
   const known=new Set(require('../src/install-integrity.cjs').integrityComponentNames);
-  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/renderer',/^library.*\.(?:mjs|css)$/]]){
+  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src/renderer',/^(?:library|play(?=[.-])).*\.(?:mjs|css)$/]]){
     const files=await fsp.readdir(path.join(applicationDirectory,folder),{recursive:true});
     for(const file of files){
       const name=file.split(path.sep).join('/');
       if(pattern.test(name)&&!known.has('resources/app/'+folder+'/'+name))
-        throw Error('Library file missing from installation inventory: '+name);
+        throw Error('Source file missing from installation inventory: '+name);
     }
   }
 }
@@ -135,6 +135,8 @@ async function main() {
   const applicationDirectory = path.join(output, 'resources', 'app');
   await fsp.mkdir(applicationDirectory, { recursive: true });
   await fsp.cp(path.join(root, 'src'), path.join(applicationDirectory, 'src'), { recursive: true });
+  require('./build-play.cjs').buildPlay(path.join(applicationDirectory,'bin'),arch);
+  require('./build-wgc.cjs').buildWgc(path.join(applicationDirectory,'bin'),arch);
   require('./build-audio.cjs').buildAudio(path.join(applicationDirectory,'bin'),arch);
   require('./build-game.cjs').buildGame(path.join(applicationDirectory,'bin'),arch);
   require('./build-peer-turn.cjs').buildPeerTurn(path.join(applicationDirectory,'bin'),arch);
@@ -145,6 +147,11 @@ async function main() {
     await fsp.copyFile(path.join(root, 'tests', name), path.join(testDirectory, name));
   }
   const runtimePackage = { ...appPackage };
+  if(process.argv.includes('--isolated-playtest')){
+    if(!argument('--output'))throw Error('Provide a separate test directory.');
+    runtimePackage.linkPlaytest=true;
+    runtimePackage.productName='CRAFTCODE LINK Playtest';
+  }
   delete runtimePackage.devDependencies;
   delete runtimePackage.scripts;
   await fsp.writeFile(path.join(applicationDirectory, 'package.json'), JSON.stringify(runtimePackage, null, 2) + '\n');

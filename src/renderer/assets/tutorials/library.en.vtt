@@ -3,20 +3,35 @@ WEBVTT
 00:00.000 --> 00:02.750
 Choose Games in LINK. This example uses demo data.
 
-00:02.750 --> 00:07.000
+00:02.750 --> 00:08.500
+Open Big screen. Browse games with the arrows and press ↓ to reach the actions.
+
+00:08.500 --> 00:12.750
 Select From friends and open an invitation.
 
-00:07.000 --> 00:10.250
+00:12.750 --> 00:16.000
 Check the publisher and game version, then select Install.
 
-00:10.250 --> 00:13.250
+00:16.000 --> 00:19.000
 Choose a library folder and check available disk space.
 
-00:13.250 --> 00:16.250
+00:19.000 --> 00:22.000
 Confirm installation. A source must be online to download.
 
-00:16.250 --> 00:19.500
+00:22.000 --> 00:25.250
 Use the game page to verify files or move the game.
 
-00:19.500 --> 00:23.250
-Select Play. Only confirm launching software from publishers you trust.
+00:25.250 --> 00:31.000
+Select Play. Check the version and publisher. Only launch the game if you trust the source.
+
+00:31.000 --> 00:34.500
+For your own playtest, choose Create game and enter a title and version.
+
+00:34.500 --> 00:41.000
+The first image is the cover and the second is the background. Select a thumbnail to change the cover.
+
+00:41.000 --> 00:45.500
+Use Add video for one MP4 or WebM up to 64 MiB. Preview it before publishing.
+
+00:45.500 --> 00:50.500
+Add the build, select recipients and review access. Keep LINK online for downloads.

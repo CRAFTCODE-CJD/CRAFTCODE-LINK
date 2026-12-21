@@ -12,7 +12,7 @@
 
 LINK is a desktop messenger for small, trusted groups of friends. Create a local profile, exchange a contact card once and accept the friend request. The same contact can then receive messages, files, calls and game invitations. There is no mandatory LINK cloud account or central message-history service.
 
-[What's new in 0.8.0](docs/RELEASE_0.8.0.md) · [Measured results and known limitations](QA_REPORT.md)
+[What's new in 0.9.0](docs/RELEASE_0.9.0.md) · [Measured results and known limitations](QA_REPORT.md)
 
 ![Direct chat in CRAFTCODE LINK with a demonstration conversation](docs/media/readme/chat.webp)
 
@@ -45,7 +45,7 @@ Use **? → Help** for the searchable Russian and English guide and four short, 
 
 ### Games and private playtests
 
-Open **Games** to browse the library, choose a drive or switch to **Big screen**. Both screenshots use demo profiles and games.
+Open **Games** to browse the library, choose a drive or switch to **Big screen**. Browse covers with the arrow keys or a controller’s D-pad and press down to reach the actions. In the main window, **Ctrl+K** finds a game, friend or group. Choosing a game opens its page. Both screenshots use demo profiles and games.
 
 ![Game library and filters](docs/media/readme/library-desktop.webp)
 
@@ -68,6 +68,20 @@ Accept a friend's call, return to their private chat while the room stays connec
 Choose **Watch** on the participant's card to receive their screen and system audio; **Stop watching** leaves the voice conversation connected. This selective delivery is available between compatible clients, while older clients retain their original behavior. In compatible direct rooms, LINK can restore an explicitly watched host screen after an authenticated reconnect to the same room and device, while the view remains open and the host is still sharing it. This does not automatically open cameras or other participants' screens.
 
 Screen sharing adjusts quality to real network and encoder conditions; screen-audio degradation alone is not a reason to add an extra video quality limit. For demanding high-frame-rate shares, LINK can choose an efficient codec from the already negotiated native formats, when local capabilities confirm it. See **Settings → Stream → Preview my screen** for Auto, Always and Off; the setting affects only the local presentation of your own screen. 1440p60 is a target, not a guarantee. A media room supports up to eight people including the host; two- and three-person media scenarios have the most extensive coverage. Larger media rooms are experimental. The host forwards streams and must be reachable.
+
+## Play together · in development for Windows
+
+For a private playtest, invite friends to a LINK room. Select **Play together → Choose game**, pick the game window and decide whether to share game audio. Guests can watch without installing the game or receiving its files.
+
+Press **Shift + Backquote** (above Tab) in the selected game to invite a friend to the room. Offer a turn separately by choosing a friend, seat and controls. The guest accepts while watching. A green border indicates control. Press **F** to toggle full screen. In exclusive full screen, the panel may be unavailable. Use Play together in the room instead. The host can press **Ctrl + Shift + F9** to stop control. The guest can press **Esc** to give it back. Stop sharing and leave the call separately.
+
+Minimizing the game releases inputs and keeps seats reserved until the host switches back. If sharing was stopped, choose **Resume sharing** and pick the same window again. Guests can press **P** to pause their own input and select **Resume** to return. Both sides need pause support. Switching games, revoking control or losing the connection requires a new invitation.
+
+**Play together is in beta.** Under **Customize** you can create local game profiles, remap a button, tune stick dead zones and show a small live controller during your turn. The last selected profile is remembered. Choose the appropriate profile when you change games.
+
+Check the live controller diagram or the 104/105-key keyboard in **Settings → Stream → Test controls**. **Button layout** in an invitation opens the same local test. Changing the diagram does not remap inputs. Press Esc to return.
+
+In games that accept window key events, guests can map a controller to the offered keys. Separate controller slots require [game integration](native/play/sdk/README.md). Before a call, guests can select **Settings → Stream → Restart for gaming** to request shorter buffering for all incoming video for one launch. Restart normally if video stutters or audio drifts. [Demo](src/renderer/assets/tutorials/play.mp4) · [Test coverage (Russian)](docs/REMOTE_PLAY_QA_RU.md).
 
 ## Play together with Game LAN
 
@@ -112,7 +126,7 @@ The release includes Setup, Portable, signed offline update, source archive and 
 
 The desktop application uses Electron, Node.js and WebRTC, with native Go helpers for Windows audio, the virtual game network, local media fallback and read-only route observation. The UI is built with HTML, CSS and JavaScript modules.
 
-For Windows x64 development, install Node.js 24 LTS and Go 1.25 or newer. From the repository root in PowerShell:
+For Windows x64 development, install Node.js 24 LTS and Go 1.25 or newer. For the native game capture module and Windows packages, install Visual Studio C++ Build Tools with the Windows SDK (10.0.22621 or later). From the repository root in PowerShell:
 
 ```powershell
 npm ci
@@ -121,6 +135,8 @@ go mod download
 go mod verify
 Pop-Location
 npm run build:audio
+npm run build:play
+npm run build:wgc
 npm run build:peer-turn
 node scripts/build-route-watch.cjs x64
 npm run check

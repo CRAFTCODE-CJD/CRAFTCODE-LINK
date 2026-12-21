@@ -133,6 +133,37 @@ async function run({a,b,open,create,apps}) {
   const c = await open('vera');
   await create(c,'Вера');
   await addFriend(a,c,'Вера');
+  if(process.env.LINK_QA_ROOM_INVITE==='1'){
+    await call(a.page,'Борис');
+    await b.page.click('#peerAccept');
+    await Promise.all([a,b].map(client=>count(client.page,2)));
+    assert.equal(await b.page.locator('#roomInviteShortcut').isVisible(),false);
+    const open=()=>a.page.click('#roomInviteShortcut'),results=a.page.locator('#roomInviteResults');
+    await open();
+    await results.getByText('Вера',{exact:true}).waitFor();
+    assert.equal(await results.locator('button').count(),1,'The current guest must not be in the list');
+    await a.page.fill('#roomInviteQuery','Борис');
+    assert.equal(await results.locator('button').count(),0);
+    await a.page.keyboard.press('Escape');
+    await a.page.keyboard.press('Escape');
+    await a.page.locator('#roomInvitePanel').waitFor({state:'hidden'});
+    assert.equal(await c.page.locator('#peerAccept').isVisible(),false);
+    await open();
+    await a.page.fill('#roomInviteQuery','вер');
+    await a.page.keyboard.press('ArrowDown');
+    assert(await results.locator('button').evaluate(el=>el===document.activeElement));
+    await a.page.keyboard.press('Enter');
+    await c.page.locator('#peerAccept').waitFor();
+    await count(a.page,2);
+    await c.page.click('#peerAccept');
+    await Promise.all([a,b,c].map(client=>count(client.page,3)));
+    await open();
+    assert.equal(await results.locator('button').count(),0);
+    await a.page.click('#roomInviteClose');
+    await a.page.click('#leaveBtn');await a.page.click('#confirmYesBtn');
+    console.log('PASS host-only invite panel in three clients, cancel, current guests excluded, keyboard invite, third client accepted and all three see the room.');
+    return;
+  }
   await addFriend(b,c,'Вера');
   console.log('Three isolated clients confirmed their contacts.');
   await call(a.page,'Борис');

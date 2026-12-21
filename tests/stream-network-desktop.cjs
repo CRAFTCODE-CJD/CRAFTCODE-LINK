@@ -1,5 +1,5 @@
 'use strict';
-// node tests/stream-network-desktop.cjs [sender-entry] [--game-scene] [--audio] [--voice] [--ordered] [--startup-only] [--qhd60] [--frame-source] [--prefer-h264]
+// node tests/stream-network-desktop.cjs [sender-entry] [--game-scene] [--audio] [--voice] [--ordered] [--startup-only] [--qhd60 | --fhd60] [--frame-source] [--prefer-h264]
 // LINK_QA_VIEWER_ENTRY selects a second product version for compatibility checks.
 
 const assert = require('node:assert/strict');
@@ -23,10 +23,12 @@ const withAudio = process.argv.includes('--audio');
 const withVoice = process.argv.includes('--voice');
 const ordered = process.argv.includes('--ordered');
 const gameScene = process.argv.includes('--game-scene');
+const fhd60 = process.argv.includes('--fhd60');
 const qhd60 = process.argv.includes('--qhd60');
+const highRate = fhd60 || qhd60;
 const frameSource = process.argv.includes('--frame-source');
 const preferH264 = process.argv.includes('--prefer-h264');
-const format = qhd60 ? {width: 2560, height: 1440, fps: 60} : {width: 1280, height: 720, fps: 30};
+const format = fhd60 ? {width:1920,height:1080,fps:60} : qhd60 ? {width: 2560, height: 1440, fps: 60} : {width: 1280, height: 720, fps: 30};
 
 function installMovingSource({gameScene, format, frameSource}) {
   navigator.mediaDevices.getDisplayMedia = async () => {
@@ -233,13 +235,13 @@ async function run(nat) {
     globalThis.qaDisplayRequest({frame: BrowserWindow.getAllWindows()[0].webContents.mainFrame, videoRequested: true},
       source => source?.video?.name === 'QA timing chart' ? resolve(true) : reject(Error('Test source was not selected'))))));
   await host.evaluate(installMovingSource, {gameScene, format, frameSource});
-  if (qhd60) {
+  if (highRate) {
     if (await host.locator('#studioBtn').isVisible()) await host.click('#studioBtn');
     else {
       await host.click('#settingsBtn');
       await host.click('[data-pane=stream]');
     }
-    await host.selectOption('#qualitySelect', '1440p60');
+    await host.selectOption('#qualitySelect', fhd60 ? '1080p60' : '1440p60');
     // Older packages have manual limits only. Run their QHD source at the same ceiling.
     const hasAuto = await host.locator('#bitrateSelect option[value="0"]').count();
     if (hasAuto) assert.equal(await host.inputValue('#bitrateSelect'), '0', 'New profiles should use automatic bitrate');
@@ -314,7 +316,7 @@ async function run(nat) {
     const restored = observations.find(o => o.rx.height >= format.height && o.rx.frames > first.rx.frames);
     const smoothWindows = observations.slice(1).map((o, i) => {
       const prev = observations[i].rx;
-      return (o.rx.frames - prev.frames) * 1000 / (o.rx.t - prev.t) >= (qhd60 ? 55 : 25);
+      return (o.rx.frames - prev.frames) * 1000 / (o.rx.t - prev.t) >= (highRate ? 55 : 25);
     });
     const smooth = smoothWindows.findIndex((good, i) => good && smoothWindows[i + 1] && smoothWindows[i + 2]);
     const encodedFrames = last.tx.frames - settled.tx.frames;
@@ -333,7 +335,7 @@ async function run(nat) {
         const values = observations.slice(-7).map(o => o.rx.detail[i]).sort((a,b) => a-b);
         return +values[3].toFixed(2);
       }) : undefined,
-      sourceFormat: format, testedFpsThreshold: qhd60 ? 55 : 25,
+      sourceFormat: format, testedFpsThreshold: highRate ? 55 : 25,
       firstSustainedFpsSeconds: smooth >= 0 ? +((observations[smooth + 1].rx.t - first.rx.t) / 1000).toFixed(1) : null,
       firstFullHeightSeconds: restored ? +((restored.rx.t - first.rx.t) / 1000).toFixed(1) : null,
       audioSamples: (last.rx.audioSamples - first.rx.audioSamples) || 0, audioBytes: (last.rx.audioBytes - first.rx.audioBytes) || 0,

@@ -1,0 +1,164 @@
+/* Input diagnostics stay in the local window. Only live states are drawn. */
+#inputLab {
+  width:min(796px,calc(100vw - 32px));max-height:calc(100dvh - 26px);padding:22px;
+  color:var(--text);border:1px solid var(--border);border-radius:20px;overflow:auto;background:var(--panel);
+}
+#inputLab.keys {width:min(1140px,calc(100vw - 26px))}
+#inputLab .modal-header {margin:0 0 16px;display:flex;align-items:center;justify-content:space-between}
+#inputTitle {font-size:20px;line-height:1.3;margin:0}
+#inputLocal,#inputGuide,#inputStatus {font-size:12px;line-height:1.5;color:var(--muted)}
+#inputLocal {margin-top:5px}
+#closeInputLab {align-self:flex-start;display:grid;place-items:center}
+#closeInputLab svg {fill:none;stroke:currentColor;stroke-width:1.8;width:18px;height:18px}
+.input-choices,.input-tabs,.input-results {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.input-tabs {border-radius:12px;background:var(--nav);padding:4px;gap:2px;margin-right:auto}
+.input-tabs button {font:inherit;font-size:13px;font-weight:600;cursor:pointer;background:transparent;color:var(--muted);border:0;border-radius:9px;padding:8px 14px}
+.input-tabs button[aria-pressed=true] {background:var(--soft);color:var(--accent)}
+#inputLab .input-choices select {min-width:0;width:auto;max-width:100%;font-size:13px;height:36px;border-radius:9px;border:1px solid var(--border);background-color:var(--nav);color:var(--text);padding-inline:12px 30px}
+#inputExtras:not([hidden]) {display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px}
+#inputExtras kbd {font:600 12px 'Segoe UI',sans-serif;padding:4px 8px;background:var(--nav);border:1px solid var(--border);border-radius:7px}
+#inputExtras [data-on] {background:#78f3cd;color:#052e26}
+.di-key[data-on] .pressure {fill:#07463e}
+#inputLab :is(button,select):focus-visible,#inputDrawing:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+#inputDrawing {
+  margin:16px 0;overflow:auto;position:relative;display:flex;align-items:center;
+  border-radius:16px;border:1px solid var(--border);padding:18px;
+  background:radial-gradient(ellipse at 50% 30%,#2a4157,transparent 72%),linear-gradient(145deg,#111f2d,#0d1620);
+}
+.pad-figure {display:block;margin:auto;overflow:visible;width:100%;max-width:620px;max-height:clamp(182px,48vh,380px);filter:drop-shadow(0 10px 8px #0005);font-family:'Segoe UI',sans-serif}
+.di-key[data-on] :is(circle,rect,path):not(.pressure):not(.symbol):not(.symbol-stroke) {fill:#69f3ce;stroke:#e1fff5}
+.di-key[data-on] text,.di-key[data-on] .symbol {fill:#073632}
+.di-key[data-on] .symbol-stroke {stroke:#073632}
+.di-key[data-on] {filter:drop-shadow(0 0 5px #40ffd391)}
+.di-key[data-move]>circle:first-child {stroke:#69f3ce;stroke-width:4}
+#inputLab.keys #inputDrawing {padding:14px;min-height:180px}
+.key-deck {display:grid;grid-template-columns:repeat(92,minmax(0,1fr));grid-template-rows:repeat(25,minmax(0,1fr));min-width:684px;width:100%;aspect-ratio:92/25;container-type:inline-size}
+.key-deck kbd {
+  margin:clamp(1px,.17cqw,2px);background:linear-gradient(#354557,#273546);border-radius:clamp(4px,.68cqw,8px);
+  border:1px solid #53677d;box-shadow:inset 0 -3px 0 #152332,0 1px 2px #080f18;
+  display:flex;align-items:center;justify-content:center;gap:.24cqw;min-width:0;min-height:0;
+  color:#f0f7ff;font:600 clamp(10px,1.22cqw,15px)/1 'Segoe UI',sans-serif;padding:0 0 2px;
+}
+.key-deck kbd span {font-size:.77em;color:#aabed2;align-self:flex-end;margin-bottom:15%}
+.key-deck .di-small {font-size:clamp(8px,1.02cqw,12px)}
+.key-deck .di-supported {border-color:#67cebf;background:linear-gradient(#25484b,#1d383d);color:#99f5de}
+.key-deck kbd[data-on] {color:#052e26;background:#78f3cd;border-color:#defdf1;box-shadow:0 0 10px #66ecba44;transform:translateY(1px)}
+.key-deck kbd[data-on] span {color:inherit}
+.input-results {justify-content:space-between;min-height:32px}
+#inputStatus {overflow-wrap:anywhere}
+#inputStatus.connected::before {content:'';display:inline-block;width:7px;height:7px;background:var(--accent);margin-right:7px;border-radius:50%}
+#inputCurrent {background:var(--soft);color:var(--accent);font-weight:650;font-size:13px;border-radius:9px;padding:7px 12px;overflow-wrap:anywhere}
+#inputGuide {margin:10px 0 0}
+#inputLabLink {margin:14px 0}
+#playInspect {background:transparent;color:var(--accent);border:0;padding:2px 0;cursor:pointer;font:inherit;font-weight:600;font-size:12px}
+#playPadBox .pad-head {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#playTestPad #playDiagram:not(:empty) {margin:8px 0 10px;border-radius:10px;padding:6px;background:radial-gradient(ellipse,#2c4052,#101b28)}
+#playDiagram .pad-figure {max-height:clamp(110px,calc(100dvh - 586px),176px);filter:none}
+#playDiagram .di-key[data-on] {filter:none}
+#playPadLights:not(:empty) {margin-top:8px}
+@media(min-width:760px) and (max-height:680px){
+  #playTestPad #playDiagram:not(:empty) {display:none}
+}
+@media(min-width:760px) and (min-height:681px){
+  #playGuest:has(#playTestPad:not([hidden])) #playPreview {height:clamp(166px,calc(100dvh - 484px),260px)}
+}
+@media(max-height:640px){
+  #inputLab {padding:14px}
+  #inputDrawing {padding:10px;margin:12px 0}
+  #inputLab .modal-header {margin-bottom:10px}
+  #inputGuide {margin-top:6px}
+}
+@media(max-width:780px){
+  #inputLab.keys #inputDrawing {padding:8px}
+  #inputLab {padding:14px}
+  .input-tabs {flex-basis:100%}
+  .input-tabs button {flex:1}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.reduce-motion) .key-deck kbd {transition:transform 55ms ease}
+}
+
+/* Local mapping workbench. Dialog keyboard access mirrors every SVG target. */
+#inputLab.configuring {width:min(1100px,calc(100vw - 28px))}
+#inputWorkbench,.input-monitor {min-width:0}
+#inputLab.configuring #inputWorkbench {display:grid;grid-template-columns:minmax(0,1fr) 316px;align-items:start;gap:20px;margin-top:12px}
+#inputLab.configuring #inputDrawing {margin-top:0}
+#inputEditor:not([hidden]) {display:grid;gap:11px;padding:15px;background:var(--nav);border:1px solid var(--border);border-radius:16px}
+.binding-row:not([hidden]) {display:flex;align-items:center;gap:8px;justify-content:space-between}
+#inputEditor .binding-field {display:grid;gap:5px;flex:1;min-width:0}
+#inputEditor :is(select,input[type=text]) {width:100%;min-width:0;font:inherit;font-size:13px;border-radius:8px;padding:7px 10px;color:var(--text);background-color:var(--panel);border:1px solid var(--border)}
+#inputEditor select {padding-right:25px}
+#inputEditor :is(span,label) {font-size:12px;color:var(--muted)}
+#inputEditor button,#inputCustomize,#playCustomize {border-radius:9px;color:var(--accent);background:var(--soft);border:1px solid transparent;padding:8px 11px;font:600 12px var(--font);cursor:pointer}
+#inputEditor button:disabled {opacity:.55;cursor:default}
+#inputEditor button:not(:disabled):hover,#inputCustomize:hover,#playCustomize:hover {border-color:var(--accent)}
+#inputEditor button[data-confirm=yes] {background:#662f3b;color:white}
+#inputEditor .mini-field {display:flex;align-items:center;gap:7px;line-height:1.35}
+#inputEditor .mini-field span {color:var(--text)}
+#inputEditor input {accent-color:var(--accent)}
+#inputEditor .zone-row {display:grid;gap:5px 12px;grid-template-columns:48px minmax(0,1fr);align-items:center;margin:6px 0}
+#inputEditor input[type=range] {min-width:0;width:100%;height:14px;padding:0;cursor:pointer}
+.zone-track {grid-row:span 2;display:grid;place-items:center;width:46px;height:46px;position:relative;border:1px solid #576d88;border-radius:50%;background:linear-gradient(#415266,#415266) 50% 50%/1px 100% no-repeat,linear-gradient(#415266,#415266) 50% 50%/100% 1px no-repeat,#131f2e}
+.zone-track i {position:absolute;background:#d9e7f2;border-radius:50%;width:7px;height:7px}
+.zone-track .zone-area {background:#79edcc33;border:1px solid #7ee2c1;aspect-ratio:1;height:auto}
+.zone-track.outside i:last-child {background:#75ffd4;box-shadow:0 0 7px #78f3cd}
+#inputDrawing .di-key[data-button]:not([data-button="16"],[data-button="17"]),#playDiagram .di-key {cursor:pointer}
+#inputDrawing .di-key:is(.editing,:hover)>:is(path,rect,circle):first-of-type:not(.symbol-stroke) {stroke:#82f6db;stroke-width:2.5}
+#inputDrawing .di-key.editing {filter:drop-shadow(0 0 6px #77fde2a0)}
+#playMini:not([hidden]) {display:block;position:absolute;z-index:8;pointer-events:none;bottom:clamp(54px,8%,90px);left:2%;width:clamp(112px,17%,214px);opacity:.90;padding:5px;border-radius:14px;background:#07101b85}
+#playMini .pad-figure {filter:none}
+#playMini .di-key[data-on] {filter:none}
+#playMini .di-key[data-on]>circle:first-of-type {stroke:#fff;stroke-width:3}
+#playCustomize {width:100%;font-size:12px;padding:4px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+#playTestPad {min-width:0}
+#playTestPad #playDiagram:not(:empty) {margin:6px 0;padding:4px}
+#playDiagram .pad-figure {max-height:clamp(90px,calc(100dvh - 620px),170px)}
+.prompt-icon {display:inline-block;height:22px;width:22px;vertical-align:middle;flex-shrink:0;overflow:visible}
+.prompt-caption {position:absolute!important;width:1px!important;height:1px!important;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#playGuest .play-keys kbd:has(svg),#libraryPage .lib-hint kbd:has(svg) {display:inline-flex;align-items:center;vertical-align:middle;gap:3px;padding:0;background:transparent;color:var(--accent);border:0;box-shadow:none}
+#libraryPage .lib-hint kbd .prompt-icon {width:1.8em;height:1.8em}
+#playGuest .play-keys .prompt-icon {width:26px;height:26px}
+#playPadLights kbd:has(svg) {display:flex;align-items:center;justify-content:center;gap:3px}
+#playPadLights kbd .prompt-icon {width:19px;height:19px}
+#playPadLights kbd {font-size:11px;line-height:1.2}
+@media(max-width:930px){
+  #inputLab.configuring #inputWorkbench {grid-template-columns:minmax(0,1fr) 268px;gap:10px}
+  #inputEditor:not([hidden]) {padding:10px}
+}
+@media(max-width:730px){#inputLab.configuring #inputWorkbench {grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.reduce-motion) .di-key:not([data-move])>circle,:root:not(.reduce-motion) .di-key>rect,:root:not(.reduce-motion) #playPadLights kbd {transition:fill 70ms ease,stroke 70ms ease,background-color 70ms ease,transform 70ms ease}
+  :root:not(.reduce-motion) .di-key[data-on]>circle:first-of-type {transform:scale(.94)}
+  :root:not(.reduce-motion) #playPadLights kbd[data-on] {transform:translateY(1px)}
+}
+
+/* Leader lines are in the same coordinate system as the physical controls. */
+#inputLab:not(.keys) {width:min(1110px,calc(100vw - 28px))}
+#inputLab.configuring {width:min(1410px,calc(100vw - 28px))}
+#inputDrawing:has(.pad-figure) {padding:8px 14px;background:radial-gradient(ellipse at 50% 46%,#182933 0%,transparent 67%),#0a1118}
+#inputDrawing .pad-figure {width:100%;max-width:1120px;min-width:660px;max-height:clamp(314px,56vh,518px);filter:none}
+.di-key .texture {opacity:.55;pointer-events:none}
+.di-key[data-on] .texture {opacity:.13}
+#inputDrawing [data-callout] {cursor:pointer}
+#inputDrawing [data-callout] .leader {pointer-events:none}
+#inputDrawing [data-empty] .assignment {fill:#96aabc;font-size:16px;font-weight:450}
+#inputDrawing [data-disabled] {pointer-events:none;opacity:.5}
+#inputDrawing [data-callout]:is(:hover,[data-selected],[data-active]) .leader {stroke:#73ecd1;stroke-width:2.6}
+#inputDrawing [data-callout]:is(:hover,[data-selected],[data-active]) .assignment {fill:#80ffe4}
+#inputDrawing [data-callout]:is(:hover,[data-selected],[data-active]) .badge {stroke:#83f2d8;fill:#214a48}
+#inputDrawing [data-callout][data-active] .badge {fill:#78efcf}
+#inputDrawing [data-callout][data-active] .tag {fill:#10252d}
+#inputDrawing .di-key:hover {filter:drop-shadow(0 0 7px #65ffc88a)}
+#inputDrawing .di-key[data-on] .symbol-stroke {stroke:#073632}
+#inputDrawing .di-key[data-move]>circle:first-of-type {stroke:#6df0ce}
+#inputDrawing .di-key[data-on] .texture {fill:#0c4b42;stroke:none}
+#inputDrawing .di-key[data-on]>rect.pressure:last-of-type {fill:#07463e}
+@media(max-width:1060px) {
+  #inputLab.configuring #inputWorkbench {grid-template-columns:1fr}
+  #inputEditor:not([hidden]) {grid-template-columns:repeat(2,minmax(0,1fr));align-items:center}
+  #inputDrawing .pad-figure {min-width:625px}
+}
+@media(max-width:630px){#inputEditor:not([hidden]) {grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) #inputDrawing :is(.leader,.badge,.assignment) {transition:fill 70ms ease,stroke 70ms ease}
+}

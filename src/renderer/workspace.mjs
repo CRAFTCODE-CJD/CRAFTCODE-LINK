@@ -6,11 +6,11 @@ import {groupPanel} from './groups.mjs';
 import {tr} from './locale.mjs';
 import {workspaceShell} from './workspace-shell.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
-import {selectContacts} from './contact-list.mjs';
+import {contactMatcher,selectContacts} from './contact-list.mjs';
 import {friendRooms} from './room-directory.mjs';
 import {createTransferCenter} from './transfer-center.mjs';
 
-export function createWorkspace({$, state, direct, internet, composer, closeStudio, openSettings, copyCard, removeRequest, action, actionError, confirmAction,openGroupVoice}) {
+export function createWorkspace({$, state, direct, internet, composer, libraryTogether, closeStudio, openSettings, copyCard, removeRequest, action, actionError, confirmAction,openGroupVoice}) {
   const shell = document.querySelector('.app-shell');
   const game=gamePanel({$,api:window.craftlink,direct,state,composer,actionError,confirmAction});
   const chats=privateChats({$,direct,api:window.craftlink,state,composer,confirmAction,onError:actionError,openGroup,openList:()=>layout.openDrawer(),selected:()=>layout.closeDrawer(),messageCue:()=>internet.play('message')});
@@ -20,7 +20,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       layout.closeDrawer();
       return state.session?.groupVoice?.group===group && state.session.groupVoice.channel===channel ? navigate('room') : openGroupVoice(group,channel);
     }});
-  const library=libraryPanel({$,api:window.craftlink,openChat,openGroup,openGame:()=>navigate('game'),openRoom:()=>navigate('room')});
+  const library=libraryPanel({$,api:window.craftlink,libraryTogether,openChat,openGroup,openGame:()=>navigate('game'),openRoom:()=>navigate('room')});
   $('groupGames').onclick=()=>{library.forGroup(groups.selected);navigate('library');};
   const sections = {library:'Игры',groups:'Группы',chats:'Чаты',game:'Игровая LAN',friends: 'Друзья', requests: 'Заявки', room: 'Комната',rooms:'Комнаты друзей'};
   $('openRoomWorkspace').onclick=()=>navigate('room');
@@ -53,6 +53,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       closeStudio();
       cinema = false;
     }
+    if(next!=='requests')$('requestQuery').value='';
     view = next;
     refresh();
     if (focus) {
@@ -185,25 +186,46 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
     $('internetBtn').title=$('internetBtn').textContent;
     $('workspaceBook').hidden = view !== 'friends';
     $('workspaceRequests').hidden = view !== 'requests';
-    const key = JSON.stringify([view,filter,query,sort,local,jabber,connection?.rowKey,contacts.map(c=>[c.id,c.name,c.avatarRev,c.alias,c.state,c.online,c.status,c.inCall,c.favorite,c.lastCall,c.onlineDevices,c.connectionIssue,c.jabber && internet.account.activity(c.id)]),incoming,blocked,state.session?.role,!!state.session?.internet,state.peers.map(p=>p.id),state.starting,direct.raw().outgoing?.id,internet.account.status,!!internet.room.pending,!!internet.room.joining,!!internet.room.outgoing,!!internet.access.pending, $('strictProxy').checked]);
+    const requestQuery=$('requestQuery').value.trim();
+    const key = JSON.stringify([view,filter,query,requestQuery,sort,local,jabber,connection?.rowKey,contacts.map(c=>[c.id,c.name,c.avatarRev,c.alias,c.state,c.online,c.status,c.inCall,c.favorite,c.lastCall,c.onlineDevices,c.connectionIssue,c.jabber && internet.account.activity(c.id)]),incoming,blocked,state.session?.role,!!state.session?.internet,state.peers.map(p=>p.id),state.starting,direct.raw().outgoing?.id,internet.account.status,!!internet.room.pending,!!internet.room.joining,!!internet.room.outgoing,!!internet.access.pending, $('strictProxy').checked]);
     if (key === lastBook) return;
     lastBook = key;
     const mark = (row,c) => {row.dataset.person=c.id;return row;};
     const card = c => mark(local ? direct.contactCard(c,false,true,connection) : internet.contactCard(c.record,false),c);
     if (view === 'requests') {
-      fill($('inRequests'),incoming.map(c=>mark(local ? direct.requestCard(c) : internet.requestCard(c.id),c)),'Входящих заявок пока нет.');
-      fill($('outRequests'),outgoing.map(c=>{
+      const matches=contactMatcher(requestQuery);
+      const received=incoming.filter(matches),sent=outgoing.filter(matches);
+      const total=(visible,all)=>requestQuery?visible.length+' / '+all.length:String(all.length);
+      $('incomingCount').textContent=total(received,incoming);
+      $('outgoingCount').textContent=total(sent,outgoing);
+      fill($('inRequests'),received.map(c=>mark(local ? direct.requestCard(c) : internet.requestCard(c.id),c)),requestQuery?'Ничего не найдено.':'Входящих заявок пока нет.');
+      fill($('outRequests'),sent.map(c=>{
         const row=document.createElement('div'),name=document.createElement('strong'),info=document.createElement('small'),remove=document.createElement('button');
         row.className='sent-request';name.textContent=c.name;info.textContent=tr('Ожидаем подтверждение');
         remove.className='button button-secondary';remove.type='button';remove.textContent=tr(local?'Отменить заявку':'Убрать из списка');
         remove.disabled=!local && internet.account.status!=='online';
         remove.onclick=()=>removeRequest(c,local);
-        row.append(name,info,remove);return mark(row,c);
-      }),'Отправленных заявок пока нет.');
+        const avatar=document.createElement('span');avatar.className='contact-avatar';avatar.ariaHidden='true';
+        paintAvatar(avatar,c.name);row.append(avatar,name,info,remove);return mark(row,c);
+      }),requestQuery?'Ничего не найдено.':'Отправленных заявок пока нет.');
     } else {
       const list = selectContacts(filter === 'blocked' ? blocked : friends,{query,sort,filter:filter === 'blocked'?'all':filter});
       fill($('workspaceContacts'),list.map(c=>filter==='blocked' ? mark(local ? direct.blockedCard(c) : internet.blockedCard(c.id),c) : card(c)),
         query ? 'Совпадений нет. Измените поиск или фильтр.' : filter==='all' ? 'Здесь появятся ваши друзья.' : filter==='blocked' ? 'Заблокированных контактов нет.' : filter==='online' ? 'Сейчас никого нет в сети.' : 'Здесь появятся избранные друзья.');
+      if(!list.length&&query){
+        const clear=document.createElement('button');clear.type='button';clear.className='entry-link';clear.textContent=tr('Сбросить поиск');
+        clear.onclick=()=>{$('bookQuery').value='';refresh();$('bookQuery').focus();};
+        $('workspaceContacts').querySelector('.collection-empty').append(clear);
+      }
+      if(!list.length&&!query&&filter==='all'){
+        const empty=$('workspaceContacts').querySelector('.collection-empty');
+        empty.prepend($('homeDirectory').querySelector('svg').cloneNode(true));
+        if(local){
+          const hint=document.createElement('small');
+          hint.textContent=tr('Отправьте другу свою карточку LINK или нажмите «Добавить друга», если у вас уже есть его карточка.');
+          empty.append(hint);
+        }
+      }
     }
   }
   function refresh() {
@@ -301,7 +323,10 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
         const heading=document.createElement('strong'),hint=document.createElement('small');
         avatar.className='dm-avatar';avatar.dataset.online='true';paintAvatar(avatar,person.name,person.avatar);
         copy.className='context-contact-label';heading.textContent=title;hint.textContent=detail;copy.append(heading,hint);
-        button.type='button';button.className='context-contact';button.append(avatar,copy);
+        button.type='button';button.className='context-contact';button.dataset.activity=section;
+        const icon=$(section==='rooms'?'navRoom':'navGame').querySelector('svg').cloneNode(true);
+        icon.setAttribute('aria-hidden','true');
+        button.append(avatar,copy,icon);
         button.onclick=()=>navigate(section);return button;
       };
       const active=[
@@ -315,7 +340,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
       $('lobbyRooms').hidden=!!session || !rooms.length;
       fill($('lobbyRoomList'),rooms.slice(0,3).map(r=>row(r)),'');
     }
-    $('copyInviteBtn').textContent=tr(view==='game'?'Пригласить в звонок':'Пригласить');
+    $('copyInviteBtn').textContent=tr(view==='game'?'Пригласить в звонок':view==='room'&&session?.direct?'Друзья в сети':'Пригласить');
     library.sync(view==='library',data.local?direct.raw().me?.id:null,!!session);
     if(view!=='library'){
       const updates=data.local?direct.raw().libraryUpdates||0:0;
@@ -342,7 +367,7 @@ export function createWorkspace({$, state, direct, internet, composer, closeStud
   $('homeDirectory').onclick=()=>navigate('friends');
   $('backToCall').onclick = () => navigate('room');
   $('bookFilters').addEventListener('click',e=>{if(e.target.dataset.filter){setFilter(e.target.dataset.filter);refresh();}});
-  $('bookQuery').oninput = $('bookSort').onchange = refresh;
+  $('requestQuery').oninput = $('bookQuery').oninput = $('bookSort').onchange = refresh;
   $('roomLabel').tabIndex = -1;
   $('cinemaBtn').onclick = () => {closeStudio();cinema=!cinema;refresh();};
   $('studioBtn').addEventListener('click',()=>{if(cinema){cinema=false;refresh();}},true);

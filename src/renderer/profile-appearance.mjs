@@ -76,6 +76,10 @@ export function bindProfileAppearance({$,api,direct,onError}){
     choices.append(radio);
   }
   about.oninput=()=>refresh();
+  $('undoProfileStyle').onclick=()=>{
+    if(saving||editOwner!==direct()?.raw().me?.id)return;
+    savedStyle=null;refresh();about.focus();
+  };
   function refresh(){
     const local=direct()?.active(),me=local?direct().raw().me:null;
     if(editOwner!==me?.id)editPhoto?.abort();
@@ -94,7 +98,11 @@ export function bindProfileAppearance({$,api,direct,onError}){
     $('profileCoverPreview').dataset.cover=cover;
     $('profileAboutPreview').textContent=about.value.trim();
     $('profileAboutPreview').hidden=!about.value.trim();
-    saveStyle.disabled=saving||!me||(cover===savedCover && about.value.trim()===savedAbout);
+    $('profileAboutLength').textContent=about.value.length+' / '+about.maxLength;
+    const changed=!!me&&(cover!==savedCover||about.value.trim()!==savedAbout);
+    $('undoProfileStyle').hidden=!changed;
+    $('undoProfileStyle').disabled=saving;
+    saveStyle.disabled=saving||!changed;
   }
   saveStyle.onclick=async()=>{
     if(saveStyle.disabled)return;

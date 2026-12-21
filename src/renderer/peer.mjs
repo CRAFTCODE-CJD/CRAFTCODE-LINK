@@ -1,3 +1,7 @@
+import {nativeGame} from './game-capture.mjs';
+import {gameReport,acceptsReport} from './game-latency.mjs';
+import {isFastGameTrack} from './stream-profile.mjs';
+import {PlayWire,playLabel} from './play-wire.mjs';
 import {tr} from './locale.mjs';
 /* CRAFTCODE LINK media plane. Host-owned star topology. Account calls use authorized ICE services. */
 import { WatchBuffer } from './watch-buffer.mjs';
@@ -113,7 +117,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], directUpgradeEnabled=false, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
+  constructor({ session, sendSignal, playEvent=null, playTurn=()=>null, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], directUpgradeEnabled=false, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -126,6 +130,8 @@ export class RoomMedia {
     this.onTrack = onTrack;
     this.onChat = onChat;
     this.onControl = onControl;
+    this.playEvent=playEvent;
+    this.playTurn=playTurn;
     this.onRouteEvent = onRouteEvent;
     this.watchBuffer = new WatchBuffer(screenOutputDelay);
     this.videoSources = new Map();
@@ -374,6 +380,12 @@ export class RoomMedia {
     }
   }
 
+  gameView(peerId) {
+    if(this.closed||this.isHost)return;
+    this.watchBuffer.interactive=peerId===this.session.hostId?peerId:null;
+    this.watchBuffer.update(this);
+  }
+
   watch(peerId, milliseconds) {
     this.watchBuffer.select(peerId, milliseconds);
     return this.watchBuffer.update(this);
@@ -519,6 +531,9 @@ export class RoomMedia {
     const pc = this.peerFactory(useIceServers ? this.session.iceServers || [] : []);
     const ep = { id, remoteSlot, pc, useIceServers, quality:new LinkQuality(), routeEvidence:new RouteRecoveryEvidence(), audioHistory:new Map(), createdAt:Date.now(), iceErrors:new Set(), queue: Promise.resolve(), encodingQueue: Promise.resolve(), candidates: [], candidateSet: new Set(), restartCount: 0, lastRestart: 0, recovery: false, videoHistory: new Map(), disconnectedTimer: null, connectionTimer: null };
     this.endpoints.set(id, ep);
+    if(this.endpoints.size===2&&nativeGame(this.actualTrack(this.selfSlot,'screen'))){
+      for(const other of this.endpoints.values())if(other!==ep)this.applyEncoding(other);
+    }
     if(this.requestLinkRelay && this.session.direct && !this.session.groupVoice && !this.session.internet && !this.session.relayOnly && useIceServers){
       ep.linkRelay=new MediaRelayRoute({request:reason=>this.requestLinkRelay({peerId:id,reason}),
         current:()=>!this.closed && this.endpoints.get(id)===ep});
@@ -545,10 +560,15 @@ export class RoomMedia {
           if(result==='verified')ep.directUpgrade?.verifyPath(nonce);
         }});
     }
+    if(this.playEvent&&this.session.direct&&!this.session.groupVoice){
+      ep.play=new PlayWire({host:this.isHost,pc,peer:id,notify:this.playEvent,
+        current:()=>!this.closed&&this.endpoints.get(id)===ep&&!ep.directRouteRevoked&&ep.channel?.readyState==='open'});
+    }
     if(this.isHost && (this.session.internet||this.files||this.screenSubscriptions.enabled))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
     if(!this.isHost)pc.ondatachannel=({channel})=>{
       if(this.closed||ep.directRouteRevoked||this.endpoints.get(id)!==ep){channel.close();return;}
+      if(ep.play&&playLabel(channel.label)){ep.play.attach(channel);return;}
       if(channel.label==='link-files-v1'&&this.files)this.files.attach(id,channel);else this.installChat(ep,channel);
     };
     pc.onicecandidate = e => {
@@ -605,6 +625,7 @@ export class RoomMedia {
       });
     };
     pc.onconnectionstatechange = () => {
+      ep.play?.sync();
       const state = pc.connectionState;
       this.onState({ peerId: id, state });
       this.iceStateChanged(ep);
@@ -614,7 +635,7 @@ export class RoomMedia {
         this.applyEncoding(ep).catch(() => {});
       }
     };
-    pc.oniceconnectionstatechange=()=>this.iceStateChanged(ep);
+    pc.oniceconnectionstatechange=()=>{ep.play?.sync();this.iceStateChanged(ep);};
     ep.connectionTimer = setTimeout(() => {
       if (!this.closed && pc.connectionState !== 'connected') {
         ep.iceTimeouts=(ep.iceTimeouts||0)+1;
@@ -631,6 +652,8 @@ export class RoomMedia {
     if (channel.label !== 'room-chat' || ep.channel) { channel.close(); return; }
     ep.channel = channel;
     channel.onclose=()=>{
+      ep.play?.close();
+      ep.gameReport=null;
       ep.directCheck?.cancel();
       ep.directUpgrade?.cancel();
       this.chatChanged?.();clearTimeout(ep.screenControlRetry);ep.screenControlRetry=null;ep.screenControlKey=null;
@@ -639,6 +662,8 @@ export class RoomMedia {
       if(this.endpoints.get(ep.id)===ep&&this.screenSubscriptions.channelClosed(ep))this.refreshScreenSubscriptions();
     };
     channel.onopen=()=>{
+      ep.play?.sync();
+      if(ep.play&&!this.isHost)this.sendControl(ep.id,{kind:'play-capable-v1'});
       this.sendRights(ep);this.chatChanged?.();ep.advertisedHeight=undefined;this.publishViewHeights();this.publishShareProfile();
       this.publishVideoSources(ep);
       ep.screenControlKey=null;this.publishScreenSubscriptions(ep);
@@ -653,7 +678,9 @@ export class RoomMedia {
         if (now-(ep.controlWindow ?? -Infinity)>2000) { ep.controlWindow=now; ep.controlCount=0; }
         if (++ep.controlCount>32) return;
         const {kind,nonce}=message.control;
-        if(kind==='room-rights'){
+        if(kind==='play-capable-v1'){
+          if(this.isHost&&Object.keys(message.control).length===1)ep.play?.create();
+        }else if(kind==='room-rights'){
           if(!this.session.groupVoice&&!this.isHost&&ep.id===this.session.hostId&&typeof message.control.moderated==='boolean'&&typeof message.control.voice==='boolean'){
             this.rightsKnown=true;this.moderated=message.control.moderated;this.allowedVoice=message.control.voice;this.rightsChanged();
           }
@@ -663,6 +690,11 @@ export class RoomMedia {
           ep.directCheck?.receive(message.control);
         }else if(kind==='direct-route-upgrade-v1'){
           ep.directUpgrade?.receive(message.control);
+        }else if(kind==='game-video-v1'){
+          if(this.isHost&&ep.play?.channel&&now-(ep.lastGameReport??-Infinity)>=1000&&
+            acceptsReport(message.control,this.playTurn(ep.id,ep.play.channel))){
+            ep.lastGameReport=now;ep.gameReport={at:now,packet:message.control};
+          }
         }else if(kind==='playout-pressure' && typeof message.control.rough==='boolean'){
           // Older peers use the aggregate rough flag. Newer peers separate
           // diagnostic audio signals from the general video feedback.
@@ -700,6 +732,9 @@ export class RoomMedia {
       ep.chatTimes.push(now);
       this.deliverChat(from,message.text,this.isHost).catch(e=>this.onError(e.message));
     };
+  }
+  sendPlay(packet){
+    return this.endpoints.get(packet.peer)?.play?.send(packet)??false;
   }
   sendControl(peerId,packet) {
     const ep=this.endpoints.get(peerId),channel=ep?.channel;
@@ -751,7 +786,7 @@ export class RoomMedia {
     if(this.isHost)this.publishViewHeights();
   }
   scaleFor(ep,slot,track,networkHeight=0) {
-    const height=(slot!==this.selfSlot && this.inputHeights.get(slot)) || track.getSettings?.().height || 0;
+    const height=(slot!==this.selfSlot && this.inputHeights.get(slot)) || nativeGame(track)?.height || track.getSettings?.().height || 0;
     const limit=Math.min(ep.viewHeight || Infinity,networkHeight || Infinity);
     return height ? Math.max(1,height/limit) : 1;
   }
@@ -1516,13 +1551,17 @@ export class RoomMedia {
       // one-time encoder choice cannot prevent their normal configuration.
       if(this.screenCodec&&!forwarded&&role==='screen'){
         const screen=active&&this.videoSource(slot)==='screen'&&this.actualTrack(slot,'screen')===track?track:null;
-        const settings=screen?.getSettings?.()||{};
+        const settings=nativeGame(screen)?.peak||screen?.getSettings?.()||{};
         codecWork.push({sender,track:screen,profile:{width:settings.width,height:settings.height,fps:this.fps,bitrate:this.bitrate}});
       }
-      const params = sender.getParameters();
-      if (!params.encodings?.length) continue;
       const origin=forwarded ? this.endpoints.get(peer?.id)?.shareProfile : this;
-      const limits=ep.quality?.limits(origin?.content || 'motion',mid??undefined) || {height:0,fps:60,bitrate:Infinity};
+      const game=!forwarded&&role==='screen'&&isFastGameTrack(track);
+      const limits=ep.quality?.limits(origin?.content || 'motion',mid??undefined,game) || {height:0,fps:60,bitrate:Infinity};
+      const capture=game&&nativeGame(track);
+      const gpuScale=capture&&await capture.adapt(this.endpoints.size,active?limits.height:0,active?ep.viewHeight:0);
+      if(capture&&(!current()||track!==sender.track))return;
+      const params = sender.getParameters();
+      if (!params.encodings?.length)continue;
       const ceiling=origin?.bitrate ?? 32000000;
       const wanted=active ? {
         active,
@@ -1534,11 +1573,13 @@ export class RoomMedia {
       let changed=false;
       if(active && videoRole(role)){
         wanted.maxFramerate=Math.min(origin?.fps ?? 60,limits.fps);
-        wanted.scaleResolutionDownBy=this.scaleFor(ep,slot,sender.track,limits.height);
+        wanted.scaleResolutionDownBy=gpuScale?1:this.scaleFor(ep,slot,sender.track,limits.height);
         // Chromium can stay at 180p after its startup estimate. Keep the
         // screen at source resolution on a healthy path and favour motion
         // once the link or encoder is under sustained pressure.
-        const favourMotion = origin?.content!=='detail' && (this.videoSource(slot)==='camera' || limits.height>0 || Number.isFinite(limits.bitrate));
+        // Never stack WebRTC spatial adaptation on top of a game scale.
+        // On this sender the resolution ladder belongs to LINK alone.
+        const favourMotion = !game && origin?.content!=='detail' && (this.videoSource(slot)==='camera' || limits.height>0 || Number.isFinite(limits.bitrate));
         const preference = !origin ? 'balanced' : favourMotion ? 'maintain-framerate' : 'maintain-resolution';
         if(params.degradationPreference!==preference){params.degradationPreference=preference;changed=true;}
       }
@@ -1688,8 +1729,44 @@ export class RoomMedia {
         const codecAdvice=!!this.screenCodec&&senders.some(({sender,mid},index)=>{
           const identity=this.endpointTrackIdentity(ep,index);
           return screens.has(mid)&&!unreadableSenders.has(mid)&&identity?.slot===this.selfSlot&&identity.role==='screen'&&
-            this.videoSource(this.selfSlot)==='screen'&&this.actualTrack(this.selfSlot,'screen')===sender.track&&this.screenCodec.needsAdvice(sender);
+            this.videoSource(this.selfSlot)==='screen'&&this.actualTrack(this.selfSlot,'screen')===sender.track&&
+            this.screenCodec.needsAdvice(sender,undefined,nativeGame(sender.track)?.peak,this.fps,this.bitrate);
         });
+        if(ep.play?.channel&&!this.isHost&&this.watchBuffer.interactive===ep.id){
+          const screen=rawVideos.find(v=>{
+            const lane=this.endpointMidIdentity(ep,v.mid);
+            return lane?.slot===ep.remoteSlot&&lane.role==='screen';
+          });
+          const packet=gameReport(this.playTurn(ep.id,ep.play.channel),screen);
+          if(packet)this.sendControl(ep.id,packet);
+        }
+        let gameTrack=null;
+        if(this.isHost&&ep.play){
+          const evidence=ep.gameReport;
+          ep.gameReport=null;
+          const lane=senders.find(({sender,mid},index)=>{
+            const identity=this.endpointTrackIdentity(ep,index);
+            return identity?.slot===this.selfSlot&&identity.role==='screen'&&isFastGameTrack(sender.track)&&
+              this.actualTrack(this.selfSlot,'screen')===sender.track;
+          });
+          if(lane&&screens.has(lane.mid)&&ep.play.channel&&this.playTurn(ep.id,ep.play.channel))gameTrack=lane.sender.track;
+          if(lane&&this.screenCodec){
+            const {sender,mid}=lane,track=sender.track;
+            const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&sender.track===track&&ep.pc.signalingState==='stable';
+            const video=activeRows.find(v=>v.mid===mid);
+            ep.encodingQueue=ep.encodingQueue.then(()=>this.screenCodec?.reviewGame(sender,{
+              turn:ep.play.channel?this.playTurn(ep.id,ep.play.channel):null,
+              report:evidence&&performance.now()-evidence.at<=3000?evidence.packet:null,
+              // A live software trial forces readback of shared GPU frames.
+              // Retain negotiated hardware here; real encoder stalls still
+              // use needsFallback below.
+              eligible:!nativeGame(track)&&this.endpoints.size===1&&screens.size===1&&screens.has(mid)&&this.fps===60&&
+                (globalThis.navigator?.hardwareConcurrency??0)>=8&&stable&&!unreadableSenders.has(mid),
+              video,pairId,rttMs:rtt===null?null:rtt*1000
+            },current)).catch(()=>{});
+            await ep.encodingQueue;
+          }
+        }
         const codecFallbacks=this.screenCodec?senders.filter(({sender,mid})=>screens.has(mid)&&!unreadableSenders.has(mid)&&this.screenCodec.needsFallback(sender,activeRows.find(v=>v.mid===mid))):[];
         if(codecFallbacks.length){
           const current=()=>!this.closed&&this.endpoints.get(ep.id)===ep&&ep.pc.signalingState==='stable';
@@ -1711,11 +1788,11 @@ export class RoomMedia {
         if((rough||voice||system||ep.reportedRough||ep.reportedVoicePressure||ep.reportedSystemPressure) && this.sendControl(ep.id,{kind:'playout-pressure',rough,general,voice,system})){
           ep.reportedRough=rough;ep.reportedVoicePressure=voice;ep.reportedSystemPressure=system;
         }
-        const changed=ep.quality.sample({pairId,available,rttMs:rtt===null?null:rtt*1000,active,activeMids:[...screens.keys()],
+        const changed=ep.quality.sample({pairId,available,gameTrack,rttMs:rtt===null?null:rtt*1000,active,activeMids:[...screens.keys()],
           video:outbound,receiverPressure:Date.now()<(ep.remotePressureUntil||0),audioTracks});
         if(changed||codecAdvice)await this.applyEncoding(ep);
       }
-      const adaptive=ep.quality?.limits(this.content);
+      const adaptive=ep.quality?.limits(this.content,undefined,isFastGameTrack(this.actualTrack(this.selfSlot,'screen')));
       const audioTx=outboundAudioSamples(report,ep.audioTxHistory||new Map(),activeAudio);
       ep.audioTxHistory=audioTx.next;
       const previous = this.statHistory.get(ep.id);
@@ -1777,6 +1854,7 @@ export class RoomMedia {
       ep.directUpgrade?.close();
       ep.linkRelay?.close();
       ep.routeEvidence?.reset();ep.recoveryExpected=null;
+      ep.play?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
@@ -1788,6 +1866,8 @@ export class RoomMedia {
       ep.pc.onconnectionstatechange = ep.pc.oniceconnectionstatechange = null;
       ep.pc.close();
       this.endpoints.delete(id); this.inputHeights.delete(slot); this.publishViewHeights();
+      if(!this.closed&&this.endpoints.size===1&&nativeGame(this.actualTrack(this.selfSlot,'screen')))
+        this.applyEncoding(this.endpoints.values().next().value);
       this.statHistory.delete(id);
     }
     this.speakers.delete(id);
@@ -1812,6 +1892,7 @@ export class RoomMedia {
       ep.directUpgrade?.close();
       ep.linkRelay?.close();
       ep.routeEvidence?.reset();ep.recoveryExpected=null;
+      ep.play?.close();
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);

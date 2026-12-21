@@ -1,6 +1,5 @@
-// This Windows x64/arm64 companion has exactly one capture source: WASAPI
-// process loopback excluding its parent and the entire parent process tree.
-// It accepts no PID, source, device or filename from external input.
+// Windows x64/arm64 WASAPI companion. Default: exclude LINK's process tree.
+// Scoped mode accepts only a revalidated top-level window over the parent pipe.
 package main
 
 import (
@@ -92,7 +91,7 @@ func enableCaptureMMCSS() uintptr {
 	return handle
 }
 
-func capture() error {
+func capture(selectedPID uint32) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 0)
@@ -109,6 +108,12 @@ func capture() error {
 	}
 	// AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK / EXCLUDE_TARGET_PROCESS_TREE.
 	params.kind, params.pid, params.mode = 1, uint32(parent), 1
+	signature := "CCPCM01\n"
+	if selectedPID != 0 {
+		// INCLUDE_TARGET_PROCESS_TREE. Never retry with the full mix.
+		params.pid, params.mode = selectedPID, 0
+		signature = "CCPCM02\n"
+	}
 	variant.vt, variant.size, variant.blob = 65, uint32(unsafe.Sizeof(params)), unsafe.Pointer(&params)
 	done, err := event()
 	if err != nil {
@@ -186,7 +191,7 @@ func capture() error {
 		stats.mmcssActive = 1
 		defer revertMMCSS.Call(task)
 	}
-	if _, err = os.Stdout.Write([]byte("CCPCM01\n")); err != nil {
+	if _, err = os.Stdout.Write([]byte(signature)); err != nil {
 		return err
 	}
 	// Observability must not stall capture if a consumer stops draining stderr.
@@ -260,6 +265,18 @@ func capture() error {
 }
 func main() {
 	if len(os.Args) == 2 {
+		if os.Args[1] == "--inspect-windows" {
+			if inspectWindows() != nil {
+				os.Exit(1)
+			}
+			return
+		}
+		if os.Args[1] == "--window-audio" {
+			if captureWindow() != nil {
+				os.Exit(1)
+			}
+			return
+		}
 		if err := runCheck(os.Args[1]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -271,7 +288,7 @@ func main() {
 	}
 	// Parent death closes stdin even if its audio stream is completely silent.
 	go func() { io.Copy(io.Discard, os.Stdin); os.Exit(0) }()
-	if err := capture(); err != nil {
+	if err := capture(0); err != nil {
 		// The desktop consumes scoped counters only; capture errors can include
 		// platform details and must not enter the session diagnostics stream.
 		os.Exit(1)

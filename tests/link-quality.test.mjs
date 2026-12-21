@@ -395,3 +395,32 @@ test('unchanged encoder limits do not reconfigure the encoder when a participant
 
   }finally{room.close();}
 });
+
+test('fast game track has one spatial policy, with viewer and CPU limits preserved',async()=>{
+  const {gameCadence}=await import('../src/renderer/stream-profile.mjs');
+  const room=new RoomMedia({session:{internet:true,role:'host',selfId:'host'},sendSignal(){}});
+  const track={kind:'video',readyState:'live',getSettings:()=>({height:1440}),getConstraints:()=>({}),applyConstraints:async()=>{}};
+  let params={encodings:[{}]};
+  const sender={track,getParameters:()=>structuredClone(params),async setParameters(next){params=next;}};
+  const pc={remoteDescription:{},signalingState:'stable',getTransceivers:()=>[{sender:{track:null}},{sender,mid:'1'}]};
+  const ep={pc,viewHeight:0,quality:new LinkQuality()};
+  try{
+    await room.setQuality({fps:60,bitrate:32000000,content:'motion'});
+    await gameCadence(track,{content:'motion',fps:60});
+    ep.quality.level=0;
+    await room.applyEncodingNow(ep);
+    assert.equal(params.degradationPreference,'maintain-resolution');
+    assert.equal(params.encodings[0].scaleResolutionDownBy,1440/540);
+    assert.equal(params.encodings[0].maxBitrate,430000);
+    assert.equal(params.encodings[0].maxFramerate,30);
+    ep.quality.level=4;ep.viewHeight=720;
+    await room.applyEncodingNow(ep);assert.equal(params.encodings[0].scaleResolutionDownBy,2);
+    ep.viewHeight=0;await room.applyEncodingNow(ep);
+    assert.equal(params.encodings[0].scaleResolutionDownBy,1);assert.equal(params.encodings[0].maxFramerate,60);
+    ep.quality.cpuAdaptation.limit=()=>({height:720,fps:45});
+    await room.applyEncodingNow(ep);
+    assert.equal(params.encodings[0].scaleResolutionDownBy,2);assert.equal(params.encodings[0].maxFramerate,45);
+    sender.track={...track};await room.applyEncodingNow(ep);
+    assert.equal(params.degradationPreference,'maintain-framerate');
+  }finally{room.close();}
+});

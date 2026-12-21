@@ -10,7 +10,7 @@
 
 ## Сборка и проверка
 
-Для публичного выпуска под Windows x64 используйте Git, Node.js с npm, Python 3.11+, Go 1.25+, NSIS 3.11 и 7-Zip. Добавьте их в PATH. Пример из корня репозитория:
+Для публичного выпуска под Windows x64 используйте Git, Node.js с npm, Python 3.11+, Go 1.25+, Visual Studio Build Tools с компонентами C++ и Windows SDK 10.0.22621+, NSIS 3.11 и 7-Zip. Добавьте их в PATH. Пример из корня репозитория:
 
 ```powershell
 python scripts/public-release.py v1.2.3 D:/LINK-Releases/v1.2.3 --signed-offline

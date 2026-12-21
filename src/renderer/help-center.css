@@ -20,7 +20,7 @@
 #helpVideoError{color:var(--warning)}
 #helpTopics #coffeeSupport{border-top:1px solid var(--border-soft);margin-top:20px;padding-top:16px}
 #helpTopics #coffeeQR{border:0;background:none;margin:0;padding:0}
-#helpTopics #helpConnectivity{margin-top:14px}
+
 #firstSteps:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:18px;margin-bottom:18px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
 #firstSteps>div:first-child{flex:1;min-width:180px}#firstSteps h2{font-size:17px;margin:0 0 6px}#firstSteps p{font-size:13px;line-height:1.5;color:var(--muted);margin:0;max-width:58ch}
 #firstSteps .welcome-actions{display:flex;gap:10px;flex-wrap:wrap}

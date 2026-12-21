@@ -1,3 +1,4 @@
+import {panorama} from './library-art.mjs';
 import {language} from './locale.mjs';
 import {fileSize,transferText} from './transfer-progress.mjs';
 
@@ -24,6 +25,7 @@ export function check(parent,label,value,id){
 export function describeError(e){
   const error=String(e?.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   const codes={
+    LIBRARY_VERSION_CHANGED:t('Установленная версия изменилась. Закройте это окно и проверьте версию перед запуском.','The installed version changed. Close this dialog and check the version before launching.'),
     LIBRARY_PATH_TOO_LONG:t('Слишком длинный путь. Выберите папку библиотеки ближе к корню диска и перенесите игру.','Path too long. Choose a library closer to the drive root and move the game there.'),
     LIBRARY_INVALID_BUILD:t('Проверьте сборку, права доступа и выбранную папку.','Check the build, permissions and selected folder.'),
     LIBRARY_BUSY:t('Игра или файлы сейчас используются. Закройте игру и повторите попытку.','The game or its files are in use. Close the game and retry.'),
@@ -57,15 +59,12 @@ export function meter(parent,g){
 export function art(parent,game,wide=false){
   const wrap=el(parent,'div','lib-art'),image=game.art?.[wide&&game.art[1]?1:0];
   wrap.setAttribute('aria-hidden','true');
+  const img=el(wrap,'img');img.alt='';img.decoding='async';img.loading=wide?'eager':'lazy';
   if(image&&/^data:image\/(png|jpeg|webp|avif);base64,/i.test(image)){
-    const img=el(wrap,'img');img.alt='';img.decoding='async';img.loading=wide?'eager':'lazy';img.src=image;
-    return;
+    img.src=image;return;
   }
   let seed=0;for(const c of game.gameId||game.title||'LINK')seed=(seed*31+c.codePointAt(0))>>>0;
-  wrap.style.setProperty('--hue',((seed*137)%360)+'deg');
-  wrap.dataset.scene=String(seed%5);
-  // Local illustration for projects without a custom cover. No external assets.
-  wrap.innerHTML='<i class="lib-sun"></i><i class="lib-ridge"></i><i class="lib-ridge near"></i><i class="lib-ridge front"></i>';
+  img.src=panorama(seed%5);
 }
 export function storagePicker(parent,roots,value,request,onChange=()=>{}){
   const row=el(parent,'div','lib-line');
@@ -115,9 +114,43 @@ export function guarded(ui,run){
   });
 }
 export function confirm(host,title,text,action,run,danger=false){
-  const ui=modal(host,title);el(ui.body,'p','',text);
+  const ui=modal(host,title);
+  if(typeof text==='function')text(ui.body);
+  else el(ui.body,'p','lib-confirm-text',text);
   const cancel=button(ui.footer,t('Отмена','Cancel'),()=>ui.dialog.close());
   button(ui.footer,action,()=>guarded(ui,async()=>{await run();ui.dialog.close();}),danger?'danger':'primary','confirm');
   cancel.focus();
+  return ui;
+}
+
+// Keep untrusted names separate from the explanation and action controls.
+export function confirmLaunch(host,game,run,entry='',together=false){
+  const testing=!!entry;
+  const title=testing?t('Запустить тестовую копию?','Launch test copy?'):t('Запустить игру?','Launch game?');
+  const ui=confirm(host,title,body=>{
+    const card=el(body,'section','lib-launch-card');
+    if(!testing)art(card,game);
+    const meta=el(card,'div','lib-launch-info');
+    const row=(label,value)=>{
+      const line=el(meta,'div','lib-launch-row');
+      el(line,'span','',label);
+      el(line,'bdi','',value);
+    };
+    if(testing)row(t('Файл','File'),entry);
+    else{
+      el(meta,'bdi','lib-launch-title',game.title);
+      row(t('Версия','Version'),game.installedVersion);
+      row(t('Автор','Publisher'),game.author||t('Неизвестен','Unknown'));
+    }
+    if(together)el(body,'p','lib-launch-note',t(
+      'Игра откроется на этом ПК. В комнате выберите окно для показа. Файлы игры останутся у вас.',
+      'The game opens on this PC. Choose its window in the room. Game files stay with you.'));
+    el(body,'p','lib-launch-note',t(
+      'Игра сможет читать и изменять файлы, доступные вам на этом компьютере. Запускайте её, только если доверяете источнику.',
+      'This game can read and change files you have access to on this PC. Only launch it if you trust the source.'));
+  },t('Запустить','Launch'),run);
+  ui.dialog.classList.add('lib-launch');
+  ui.body.id='libraryLaunchInfo';
+  ui.dialog.setAttribute('aria-describedby',ui.body.id);
   return ui;
 }

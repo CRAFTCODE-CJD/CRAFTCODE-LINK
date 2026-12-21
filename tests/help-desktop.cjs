@@ -22,6 +22,38 @@ module.exports=async({a,b,single=false})=>{
   async function checkPreviewSettings(client,english){
     const page=client.page;
     await page.click('#settingsBtn');await page.click('#settingsDialog [data-pane=stream]');
+    const tester=page.locator('#openInputLab');
+    assert.equal(await tester.innerText(),english?'Test controls':'Проверка управления');
+    await tester.focus();await page.keyboard.press('Enter');
+    await page.waitForSelector('#inputLab[open] .pad-figure');
+    await page.click('#inspectKeys');
+    await page.keyboard.down('KeyW');
+    assert.equal(await page.locator('#inputCurrent').innerText(),english?'W':'W / Ц');
+    await page.keyboard.up('KeyW');await page.keyboard.press('Escape');
+    await page.waitForSelector('#inputLab',{state:'hidden'});
+    assert.ok(await page.locator('#settingsDialog').isVisible());
+    await page.waitForSelector('#inputDrawing *',{state:'detached',timeout:2000});
+    if(process.platform==='win32'){
+      const button=page.locator('#restartPlayback');
+      await button.waitFor({state:'visible'});
+      assert.equal(await button.innerText(),english?'Restart for gaming':'Перезапустить для игры');
+      assert.ok(await button.isEnabled());
+      // Exercise the real renderer and IPC. Intercept exit and the child launch
+      // so this isolated profile can never spawn a non-test instance.
+      await client.app.evaluate(({app})=>{
+        const {quit,relaunch}=app;
+        globalThis.playbackRestart={restore(){Object.assign(app,{quit,relaunch});}};
+        app.relaunch=options=>{globalThis.playbackRestart.args=options.args;};
+        app.quit=()=>{globalThis.playbackRestart.exit=true;};
+      });
+      try{
+        await button.focus();await page.keyboard.press('Enter');
+        await page.waitForTimeout(300);
+        const result=await client.app.evaluate(()=>({exit:globalThis.playbackRestart.exit,args:globalThis.playbackRestart.args}));
+        assert(result.exit&&result.args.includes('--force-fieldtrials=WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:16/'));
+        assert.ok(result.args.includes('--craftlink-profile=alice'));
+      }finally{await client.app.evaluate(()=>{globalThis.playbackRestart.restore();delete globalThis.playbackRestart;});}
+    }
     const select=page.locator('#localScreenPreview');await select.scrollIntoViewIfNeeded();
     assert.equal(await select.inputValue(),'auto');
     assert.deepEqual(await select.locator('option').allTextContents(),english?
@@ -132,7 +164,7 @@ module.exports=async({a,b,single=false})=>{
       for(const width of [900,1100,1440]){await page.setViewportSize({width,height:800});assert(await page.locator('#networkDialog').evaluate(dialog=>dialog.scrollWidth<=dialog.clientWidth+1));}
       await page.emulateMedia({reducedMotion:'reduce'});await page.click('#helpExamplesTitle');
       assert(await page.locator('#helpVideo').evaluate(video=>video.paused&&!video.autoplay));
-      for(const name of ['chat','call','lan','group','library']){
+      for(const name of ['chat','call','lan','group','library','play']){
         await page.click('[data-clip='+name+']');
         const playback=await page.locator('#helpVideo').evaluate(async video=>{
           await video.play();await new Promise(resolve=>setTimeout(resolve,900));
@@ -149,7 +181,7 @@ module.exports=async({a,b,single=false})=>{
       console.log('PASS Help searches, responsive layout, keyboard focus/dismissal, local settings and native cleanup consent',language);
     }
     assert(!['ready','starting'].includes((await page.evaluate(()=>window.craftlink.direct({op:'state'}))).game.network.phase));
-    console.log('PASS single isolated profile Help RU/EN, all eight video/caption playbacks, preview/output settings and persisted first-run; two-profile demonstrations were not run in this mode.');
+    console.log('PASS single isolated profile Help RU/EN, all local videos and captions in both languages, preview/output settings and persisted first-run; two-profile demonstrations were not run in this mode.');
     return;
   }
   for(const client of [a,b]){
@@ -328,6 +360,8 @@ module.exports=async({a,b,single=false})=>{
     show(b);await point(b,'#peerAccept');markPoster();await pause(2000);
     cue('После принятия оба собеседника входят в комнату.','After acceptance, both participants enter the room.');
     await b.page.click('#peerAccept');await a.page.waitForFunction(()=>document.querySelector('#participantsCount').textContent==='2 / 8');show(a);await pause(2000);
+    cue('Кнопка «Пригласить» в комнате открывает список друзей в сети. Вы решаете, кому отправить приглашение.','Select Invite in the room to see available friends. Choose who to invite.');
+    await point(a,'#roomInviteShortcut');await pause(3100);
     cue('Анна переходит в личный чат. Разговор продолжается.','Anna switches to the direct chat. The call stays connected.');
     await click(a,'#roomConversation');await pause(1500);await a.page.fill('#dmInput','Я здесь, связь не прерывается.');await a.page.press('#dmInput','Enter');await pause(1500);
     cue('Чтобы вернуться к разговору, откройте «Комната».','To return to the call, open Room.');
@@ -346,6 +380,8 @@ module.exports=async({a,b,single=false})=>{
     cue('Договоритесь в чате. Игровая сеть ещё выключена.','Arrange the match in chat. The game network is still off.');
     await point(a,'#gameMessage');await a.page.fill('#gameMessage','Кто создаёт матч?');await a.page.press('#gameMessage','Enter');
     await b.page.fill('#gameMessage','Я создам.');await b.page.press('#gameMessage','Enter');await a.page.locator('#gameHistory').getByText('Я создам.',{exact:true}).waitFor();markPoster();await pause(3500);
+    cue('Нажмите «Только чат», чтобы посмотреть состояние сети. Для игры включите её отдельно на каждом ПК.','Choose Chat only to check network status. To play, enable the game network separately on each PC.');
+    await click(a,'#gameQuickStatus');await pause(3600);
   });
   await a.page.click('#navFriends');await a.page.click('#groupCreate');
   await a.page.fill('#groupField-name','Вечерняя мастерская');await a.page.click('#groupEditSubmit');
@@ -358,6 +394,9 @@ module.exports=async({a,b,single=false})=>{
   await record('group',a,async(markPoster,show,cue)=>{
     cue('Откройте группу слева. Личные сообщения остаются рядом с её каналами.','Open the group in the left rail. Direct messages remain alongside its channels.');
     await pause(1000);await click(a,demoGroup);await a.page.locator('#groupInput:enabled').waitFor();
+    cue('Нажмите заголовок списка каналов, чтобы свернуть его. Текущий канал останется виден.','Select a channel category to collapse it. The current channel stays visible.');
+    await click(a,'.channel-fold[data-category=text]');await pause(1600);
+    await click(a,'.channel-fold[data-category=text]');await pause(900);
     cue('В «Действиях группы» откройте «Оформление группы», выберите тему и сохраните.','In Group actions open Group appearance, choose a theme and save.');
     await pause(1500);await click(a,'#groupOptions');
     const appearance=a.page.locator('#groupManage').getByRole('button',{name:'Оформление группы',exact:true});
@@ -390,7 +429,7 @@ module.exports=async({a,b,single=false})=>{
     assert(Math.abs(times.end-times.duration)<=0.25,'captions must cover the example: '+name+' '+language);
   }
   await a.page.click('#networkHelpBtn');await a.page.click('#helpExamplesTitle');
-  for(const name of ['chat','call','lan','group','library']){
+  for(const name of ['chat','call','lan','group','library','play']){
     await a.page.click('[data-clip='+name+']');
     const playback=await a.page.locator('#helpVideo').evaluate(async video=>{
       await video.play();await new Promise(resolve=>setTimeout(resolve,900));
@@ -470,7 +509,7 @@ module.exports=async({a,b,single=false})=>{
   }
   await b.page.emulateMedia({reducedMotion:'reduce'});await b.page.click('#helpExamplesTitle');
   assert(await b.page.locator('#helpVideo').evaluate(video=>video.paused && !video.autoplay));
-  for(const name of ['chat','call','lan','group','library']){
+  for(const name of ['chat','call','lan','group','library','play']){
     await b.page.click('[data-clip='+name+']');
     const playback=await b.page.locator('#helpVideo').evaluate(async video=>{
       await video.play();await new Promise(resolve=>setTimeout(resolve,900));

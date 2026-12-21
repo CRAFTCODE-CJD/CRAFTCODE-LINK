@@ -59,6 +59,9 @@ export function groupFeed({$,openChat,showParticipant,manageMember}){
     if(previous===key)return;
     previous=key;const focused=roster.contains(document.activeElement)?document.activeElement?.dataset.person:null;
     const fragment=document.createDocumentFragment();
+    const header=node('div','feed-roster-title',tr('Участники'));
+    header.append(node('span','role-count',String(group.members.length)));
+    fragment.append(header);
     for(const [role,title] of roles){
       const persons=group.members.filter(m=>m.role===role).sort((a,b)=>collator.compare(a.name,b.name));
       if(!persons.length)continue;
@@ -75,12 +78,18 @@ export function groupFeed({$,openChat,showParticipant,manageMember}){
         const holder=node('span','feed-member-portrait'),avatar=node('span','feed-avatar');
         paintAvatar(avatar,m.name,identity(m)?.avatar);holder.append(avatar);
         const presence=status(m);
-        if(presence!=='unknown'){
+        const statusText=presence==='unknown'?'':contactStatusLabel({online:presence!=='offline',status:presence});
+        if(statusText){
           const badge=node('i','feed-presence '+presence);
-          badge.title=contactStatusLabel({online:presence!=='offline',status:presence});holder.append(badge);
+          badge.title=statusText;holder.append(badge);
         }
-        row.append(holder,node('span','feed-member-name',m.name));
-        if(m.id===data.me.id)row.append(node('small','',tr('Вы')));
+        const copy=node('span','feed-member-copy');
+        const name=node('span','feed-member-name',m.name);
+        name.title=m.name;
+        copy.append(name);
+        if(m.id===data.me.id)copy.append(node('small','',tr('Вы')));
+        else if(statusText)copy.append(node('small','',statusText));
+        row.append(holder,copy);
         section.append(row);
       }
       fragment.append(section);

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LINK · Play</title>
+  <link rel="stylesheet" href="overlay.css">
+  <script defer src="overlay.js"></script>
+</head>
+<body>
+  <header><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8Q5 5 8 6L12 7 16 6Q19 5 20 8L22 16Q22 21 18 18L15 15H9L6 18Q2 21 2 16Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2.8-2h.1"/></svg>
+    <h1 id="title"></h1><kbd id="toggle"></kbd>
+    <button id="side" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M15 5v14M11 12H6m2.5-2.5L6 12l2.5 2.5"/></svg></button>
+    <button id="close" type="button">×</button></header>
+  <nav><button id="room"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-15a3.5 3.5 0 0 1 0 6.5m2 3a5 5 0 0 1 4 5"/></svg><span></span><b></b></button>
+    <button id="invite"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m3-15v7m-3.5-3.5h7"/></svg><span></span></button></nav>
+  <main id="list"></main>
+  <div id="status" role="status" hidden></div>
+  <footer><span id="safety"></span><kbd>Ctrl + Shift + F9</kbd></footer>
+</body>
+</html>

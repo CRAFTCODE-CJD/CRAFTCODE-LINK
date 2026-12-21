@@ -3,7 +3,7 @@ const {tr}=require('./native-language.cjs');
 
 // This process is the only place with filesystem/network privileges. The local
 // renderer gets a small capability API through preload.cjs, never Node or IPC.
-const { app, BrowserWindow, Tray, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, session, safeStorage, shell, systemPreferences, powerMonitor } = require('electron');
+const { app, sharedTexture, BrowserWindow, Tray, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, session, safeStorage, shell, systemPreferences, powerMonitor } = require('electron');
 const { attachTray, reveal } = require('./tray.cjs');
 const os = require('node:os');
 const path = require('node:path');
@@ -35,15 +35,34 @@ let currentRoom = null;
 const {CameraConsent,promptCamera}=require('./files/camera-consent.cjs');
 const {LiveCameraConsent}=require('./files/live-camera-consent.cjs');
 const liveCamera=new LiveCameraConsent();
-let shelf=null, partialJournal=null;
+let shelf=null, partialJournal=null, play=null;
 function clearShelf(){const old=shelf;shelf=null;return old?.store.close();}
 let roomTransition = false;
 let roomGeneration = 0;
 const {randomUUID}=require('node:crypto');
 const {ProtectedAudio}=require('./protected-audio.cjs');
 const streamAudio=new ProtectedAudio();
+const {inspectSources,audioPlan,identical}=require('./window-sources.cjs');
+const linkProcesses=()=>new Set([process.pid,...app.getAppMetrics().map(m=>m.pid)]);
+let windowOwners=new Map();
 let captureSelection = null, audioGrant=null;
+function acceptSelection(selected){
+  play?.selection(selected.token,selected.together?selected.owner:null);
+  if(selected.plan.mode!=='off'&&environmentInfo().systemAudioSupported)audioGrant=selected;
+}
+const gameCapture=new (require('./game-capture.cjs').GameCapture)({
+  textures:sharedTexture,
+  inspect:async id=>(await inspectSources([id],linkProcesses())).get(id),
+  authorized:(selected,frame,pending)=>!quitting&&currentRoom&&direct?.active&&trustedFrame(frame)&&
+    currentRoom.getInfo().role==='host'&&selected.generation===roomGeneration&&
+    (!pending||(captureSelection===selected&&selected.request===sourceRequest&&selected.expires>=Date.now())),
+  commit:selected=>{captureSelection=null;acceptSelection(selected);},
+  deny:selected=>{if(captureSelection===selected)captureSelection=null;},
+});
 function clearCapture() {
+  gameCapture.stop();
+  play?.reset();
+  sourceRequest++;lastSources.clear();windowOwners.clear();
   captureSelection=null;audioGrant=null;streamAudio.stop();liveCamera.reset();
 }
 let lastSources = new Set();
@@ -55,11 +74,12 @@ let trayController;
 // An explicit, local profile option makes two-instance tests possible without
 // sharing Local Storage. It is not a URL, remote-debugging port, or IPC endpoint.
 const profileArg = process.argv.find((value) => value.startsWith('--craftlink-profile='));
-const windowsAppId = 'CRAFTCODE.Link.Desktop';
-app.setName('CRAFTCODE LINK');
+const isolatedPlaytest=app.isPackaged&&require('../package.json').linkPlaytest===true;
+const windowsAppId = isolatedPlaytest?'CRAFTCODE.Link.Playtest':'CRAFTCODE.Link.Desktop';
+app.setName(isolatedPlaytest?'CRAFTCODE LINK Playtest':'CRAFTCODE LINK');
 if (process.platform === 'win32') app.setAppUserModelId(windowsAppId);
-const profile = profileArg?.slice('--craftlink-profile='.length);
-const profileRoot = path.join(app.getPath('appData'), 'CRAFTCODE LINK');
+const profile = isolatedPlaytest?'trial':profileArg?.slice('--craftlink-profile='.length);
+const profileRoot = path.join(app.getPath('appData'), isolatedPlaytest?'CRAFTCODE LINK Playtest':'CRAFTCODE LINK');
 const named = profile && /^[a-zA-Z0-9_-]{1,48}$/.test(profile);
 let storageLocationController;
 {
@@ -228,6 +248,7 @@ async function openRoom(kind, options, adoptGuest) {
         queuedEvents.push(event);
         return;
       }
+      if(event.type==='network-reconnecting')play?.reset();
       if (event.type === 'closed') {
         currentRoom = null;
         interfaceObserver.stop();
@@ -282,9 +303,13 @@ function registerIPC() {
   direct=require('./direct/ipc.cjs').directIPC({handle,window:()=>mainWindow,journal:()=>partialJournal,cleanupDownloads:()=>pendingDownloads(true),
     downloads:()=>storageLocationController.downloads(),downloadRoots:()=>storageLocationController.downloadRoots(),
     emit:e=>{if(e.type==='game-invited'||e.type==='game-requested')trayController?.ring(e.type==='game-requested'?'game-request':'game',e);sendEvent(e);},room:()=>currentRoom?.getInfo(),roomToken:()=>currentRoom,openRoom,closeRoom,busy:()=>!!currentRoom||roomTransition,ring:(kind,info)=>trayController?.ring(kind,info),clearChatNotice:id=>trayController?.clearChatNotice(id)});
+  play=require('./play/ipc.cjs').playIPC({handle,route:peer=>direct?.playRoute(peer),emit:sendEvent,
+    focused:()=>!!mainWindow?.isFocused()&&mainWindow.isVisible()&&!mainWindow.isMinimized(),
+    overlay:options=>require('./play/overlay.cjs').createOverlay({...options,lobby:direct.playLobby()}),
+    shortcut:require('electron').globalShortcut});
   const updateBlocker=()=>currentRoom||roomTransition?'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.':direct.updateBlocker();
   updates=require('./release-update.cjs').registerUpdates({handle,app,dialog,window:()=>mainWindow,
-    allowed:()=>direct?.allowsPublicLookup()===true,updateBlocker,gameRoom:()=>direct.gameRoom,leaveGame:()=>direct.leaveGameForUpdate(),
+    allowed:()=>!isolatedPlaytest&&direct?.allowsPublicLookup()===true,updateBlocker,gameRoom:()=>direct.gameRoom,leaveGame:()=>direct.leaveGameForUpdate(),
     changed:state=>sendEvent({type:'release-updated',state}),announce:version=>!currentRoom&&!roomTransition&&trayController?.offerUpdate(version),
     openExternal:url=>shell.openExternal(url)});
   if(storageLocationController){
@@ -421,6 +446,16 @@ function registerIPC() {
   handle('language',value=>uiLanguage.save(app.getPath('userData'),value));
   handle('graphics-status', () => graphics.snapshot());
   handle('graphics-save', value => graphics.set(value));
+  handle('graphics-playback', enable => {
+    const choice=graphics.snapshot();
+    if(typeof enable!=='boolean'||!choice.canSwitch||enable===choice.early||quitting||updates?.launching)return false;
+    if(currentRoom||roomTransition)throw Error(tr('Сначала завершите звонок.'));
+    if(direct?.gameRoom||direct?.updateBlocker())throw Error(tr('Сначала завершите активные сеансы и передачи.'));
+    const args=require('./graphics.cjs').playbackArgs(app,named&&!isolatedPlaytest?profile:null,enable);
+    mainWindow.webContents.session.flushStorageData();
+    app.relaunch({args});app.quit();
+    return true;
+  });
   handle('graphics-restart', () => {
     const choice=graphics.snapshot();
     if(currentRoom||roomTransition)throw Error(tr('Сначала завершите звонок.'));
@@ -495,6 +530,7 @@ function registerIPC() {
     const room = roomRequired();
     if (type !== 'screen' && type !== 'window') throw new Error(tr('Выберите экран или окно.'));
     const request = ++sourceRequest;
+    windowOwners.clear();
     lastSources.clear();
     const sources = await desktopCapturer.getSources({
       types: [type],
@@ -504,10 +540,16 @@ function registerIPC() {
     if (currentRoom !== room) throw new Error(tr('Комната закрыта.'));
     if (request !== sourceRequest) return [];
     const limited = sources.filter(source => source.id.startsWith(type + ':')).slice(0, 200);
-    lastSources = new Set(limited.map(source => source.id));
+    const ids=limited.map(source=>source.id);
+    const owners=type==='window'?await inspectSources(ids,linkProcesses()):new Map();
+    if(currentRoom!==room||request!==sourceRequest)return [];
+    windowOwners=owners;
+    lastSources = new Set(ids);
     lastSourcesAt = Date.now();
     return limited.map((source) => ({
       id: source.id,
+      verifiedWindow:owners.has(source.id),
+      scopedAudio:owners.has(source.id)&&environmentInfo().systemAudioSupported,
       name: source.name,
       type: source.id.startsWith('screen:') ? 'screen' : 'window',
       thumbnail: source.thumbnail?.isEmpty() ? '' : source.thumbnail?.toDataURL() ?? '',
@@ -524,10 +566,20 @@ function registerIPC() {
     if (options.withAudio && !environmentInfo().systemAudioSupported) {
       throw new Error(tr('Системный звук в этой версии поддерживается только в Windows.'));
     }
+    const together=options.play===true;
+    if(together&&(!direct?.active||roomRequired().getInfo().role!=='host'||!windowOwners.has(id)))
+      throw new Error(tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.'));
+    const plan=audioPlan(options,id,windowOwners);
+    if(!plan)throw new Error(tr('Выберите режим звука.'));
     audioGrant=null;
     const token=randomUUID();
-    captureSelection = { id, token, generation: roomGeneration, withAudio: options.withAudio, expires: Date.now() + CAPTURE_SELECTION_TTL_MS };
+    captureSelection = { id, token, request:sourceRequest, generation: roomGeneration, owner:windowOwners.get(id), together, plan, expires: Date.now() + CAPTURE_SELECTION_TTL_MS };
     return {token};
+  });
+  handle('game-capture',raw=>{
+    const options=objectArgument(raw);
+    if(options.op==='start')return gameCapture.start(options,captureSelection,mainWindow.webContents.mainFrame);
+    return gameCapture.command(options);
   });
   handle('stream-audio', raw=>{
     const {op,token}=objectArgument(raw);
@@ -537,8 +589,8 @@ function registerIPC() {
     if(op==='read')return streamAudio.read(token);
     if(op==='read-timing')return streamAudio.readWithTiming(token);
     if(op==='start' && audioGrant?.token===token && audioGrant.generation===roomGeneration && audioGrant.expires>=Date.now()){
-      audioGrant=null;
-      return streamAudio.start(token);
+      const {plan}=audioGrant;audioGrant=null;
+      return streamAudio.start(token,plan.target);
     }
     throw new Error(tr('Сначала выберите источник трансляции.'));
   });
@@ -588,6 +640,7 @@ function configurePermissions(appSession) {
     callback(permission === 'display-capture' || otherAllowedPermissions.has(permission));
   });
   appSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    if(gameCapture.active?.selection===captureSelection){callback(null);return;}
     const selected = captureSelection;
     captureSelection = null; // Every selection authorizes at most one request.
     if (!trustedFrame(request.frame) || !request.videoRequested || !selected || selected.expires < Date.now()) {
@@ -601,11 +654,13 @@ function configurePermissions(appSession) {
         fetchWindowIcons: false,
       });
       const source = sources.find((candidate) => candidate.id === selected.id);
-      if (!source || !currentRoom || selected.generation !== roomGeneration || !trustedFrame(request.frame)) {
+      const owner=source&&selected.owner?(await inspectSources([source.id],linkProcesses())).get(source.id):null;
+      if (!source || (selected.owner&&!identical(selected.owner,owner)) || selected.expires<Date.now() ||
+          !currentRoom || selected.request !== sourceRequest || captureSelection || selected.generation !== roomGeneration || !trustedFrame(request.frame)) {
         callback(null);
         return;
       }
-      if(selected.withAudio && environmentInfo().systemAudioSupported) audioGrant=selected;
+      acceptSelection(selected);
       callback({video:source});  // No endpoint loopback, even if a renderer requests audio.
 
     } catch {
@@ -629,34 +684,8 @@ function configurePermissions(appSession) {
 
 async function createWindow() {
   const appSession = session.defaultSession;
-  const area = require('electron').screen.getPrimaryDisplay().workAreaSize;
-  // Headless or disconnected displays can temporarily report a 1 × 1 work area.
-  const {width, height} = area.width >= 320 && area.height >= 240 ? area : {width:1440, height:940};
-  mainWindow = new BrowserWindow({
-    title: 'CRAFTCODE LINK',
-    icon: path.join(__dirname,'renderer','assets',process.platform==='win32'?'craftlink.ico':'craftlink.png'),
-    width: Math.min(1440, width),
-    height: Math.min(940, height),
-    minWidth: Math.min(800, width),
-    minHeight: Math.min(560, height),
-    backgroundColor: '#101312',
-    show: false,
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      nodeIntegrationInWorker: false,
-      nodeIntegrationInSubFrames: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      webviewTag: false,
-      backgroundThrottling: false,
-      devTools: !app.isPackaged,
-      session: appSession,
-    },
-  });
+  mainWindow = require('./main-window.cjs').create(appSession);
+  if(isolatedPlaytest){mainWindow.on('page-title-updated',e=>e.preventDefault());mainWindow.setTitle('CRAFTCODE LINK · PLAYTEST');}
   const stopNote=()=>{liveCamera.reset();shelf?.camera.reset();direct?.camera?.reset();direct?.lanCamera.reset();sendEvent({type:'window-hidden'});};
   // backgroundThrottling=false keeps the media engine alive even when this
   // window is minimized. Explicit native visibility hints let the renderer
@@ -665,7 +694,7 @@ async function createWindow() {
   mainWindow.on('hide',stopNote);
   mainWindow.on('show',resumePreview);
   mainWindow.on('restore',resumePreview);
-  mainWindow.on('blur',()=>sendEvent({type:'window-blurred'}));
+  mainWindow.on('blur',()=>{play?.blur();sendEvent({type:'window-blurred'});});
   mainWindow.on('focus',()=>{sendEvent({type:'window-focused'});updates?.announceAvailable();});
   mainWindow.on('enter-full-screen',()=>trayController?.hideUpdate());
   mainWindow.on('leave-full-screen',()=>updates?.announceAvailable());
@@ -697,7 +726,10 @@ async function createWindow() {
   contents.on('will-navigate', (event) => event.preventDefault());
   contents.on('will-frame-navigate', (event) => event.preventDefault());
   contents.on('will-attach-webview', (event) => event.preventDefault());
+  contents.on('did-start-navigation',(_,url,inPlace,main)=>{if(main&&!inPlace)gameCapture.stop();});
   contents.on('render-process-gone', () => {
+    gameCapture.stop();
+    play?.reset();
     direct?.endGame();closeRoom().catch(() => {}); // Renderer died: tear down all live network access.
   });
   configurePermissions(appSession);

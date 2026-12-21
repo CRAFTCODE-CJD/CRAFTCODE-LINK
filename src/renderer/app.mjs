@@ -1,3 +1,4 @@
+import {playPanel} from './play-panel.mjs';
 import {chatComposer} from './chat-composer.mjs';
 import {bindAttachmentDraft} from './attachment-draft.mjs';
 import {createChatView} from './chat-view.mjs';
@@ -17,7 +18,8 @@ import {participantSoundMenu} from './participant-sound-menu.mjs';
 import {attachVideo, bindPlayerControls, localPreviewMode, visualSinkAllowed} from './player-controls.mjs';
 import {rememberHostWatch, restoreHostWatch} from './watch-resume.mjs';
 import {localCaptureFormat, outgoingScreens, videoFormat, playbackProbe} from './stream-inspector.mjs';
-import {bitrateChoice, streamProfile} from './stream-profile.mjs';
+import {captureGame,nativeGame,stopVisual} from './game-capture.mjs';
+import {bitrateChoice, streamProfile, gameCadence} from './stream-profile.mjs';
 import { RoomMedia, ROLES } from './peer.mjs';
 import {RoomMicrophoneChoice} from './room-microphone.mjs';
 import { AudioMixer, Microphone, volumeLimit } from './audio.mjs';
@@ -36,12 +38,12 @@ import {language,localizeStatic} from './locale.mjs';
 const api = window.craftlink;
 let internet, direct, workspace, projectUpdates;
 const defaults = { identityMode:"auto",playerPinned:false,dnd:false,systemNotices:true,hideNoticeNames:false,streamerPrivacy:false,jabberBlocked:{},directoryFilter:'all',directorySort:'available',jabberFavorites:{},jabberRecent:{}, accountIntroSeen:false, registrationService:'', viewHeight:0, accountProvider:'', publicStun:true, cueEnabled:true, cueVolume:35, proxyOnly:false, name: '', profileNames:{}, address: '', port: 45831, micDevice: '', outputDevice: '', roomOutputVolume:100, micGain: 100, streamGain: 100,
-  cueMessages:true,echoCancellation: true, noiseSuppression: true, autoGainControl: true, quality: '1080p30', content: 'motion', bitrate: 0,localScreenPreview:'auto' };
+  cueMessages:true,cueJoined:true,cueEnded:true,echoCancellation: true, noiseSuppression: true, autoGainControl: true, quality: '1080p30', content: 'motion', gameSpeed:true, bitrate: 0,localScreenPreview:'auto' };
 let settings = { ...defaults };
 try {
   const saved = JSON.parse(localStorage.getItem('craftlink.settings.v1') || '{}');
   for (const key of Object.keys(defaults)) if (typeof saved[key] === typeof defaults[key]) settings[key] = saved[key];
-  if(typeof saved.cueMessages!=='boolean')settings.cueMessages=settings.cueEnabled;
+  for(const key of ['cueMessages','cueJoined','cueEnded'])if(typeof saved[key]!=='boolean')settings[key]=settings.cueEnabled;
 } catch { /* Storage is optional, never required for a call. */ }
 for(const k of ['jabberFavorites','jabberRecent'])if(!settings[k]||Array.isArray(settings[k]))settings[k]={};
 if (!settings.profileNames || Array.isArray(settings.profileNames)) settings.profileNames={};
@@ -76,6 +78,24 @@ const micProfile = () => direct?.active() ? 'link/' + direct.raw().me.id :
 const roomMic = new RoomMicrophoneChoice(localStorage, micProfile);
 let micRequest = null;
 let captureOwner = null;
+const together=playPanel({$,state,api,toast,choose:()=>openSources('game').catch(errorToast),
+  view:selectStage,visible:roomViewing,invite:()=>workspace.invite(),
+  gameView:peer=>{state.media?.gameView(peer);if(state.session)renderStage();}});
+function endPlaySource(park=false){
+  const token=state.playToken;
+  state.playToken=null;
+  if(token)void api.play({op:park?'park':'end',token}).catch(()=>{});
+}
+async function libraryTogether(){
+  workspace.navigate('room');
+  if(state.session?.direct&&state.session.role==='host'&&!state.session.groupVoice)return together.show();
+  if(state.session||state.starting||!direct.active()){
+    toast(tr('Создайте свою комнату с профилем LINK, чтобы пригласить друзей в игру.'));return;
+  }
+  if(!await confirmAction(tr('Играть вместе'),tr('Создать комнату LINK? Игра останется на вашем ПК. Вы сами выберете окно для показа и кому дать ход.'),tr('Создать комнату')))return;
+  state.playAfterRoom=true;
+  try{await api.direct({op:'host'});}catch(e){state.playAfterRoom=false;errorToast(e);}
+}
 const cameraPreview=cameraCapture({api,current:()=>!!state.session && !!state.media?.allowed(state.media.selfSlot,'screen') &&
   !state.controlLost && $('sourceDialog').open && state.sourceType==='camera',changed:renderCameraPreview});
 const callPip=callPictureInPicture({stage:$('streamStage'),swap:id=>selectStage(id)});
@@ -314,6 +334,8 @@ async function prepareMedia(info){
     shelf.scope=scope;shelf.view=(id,v)=>composer.view(shelf,id,v);
     const media=state.media = new RoomMedia({
       screenSubscriptions:true,
+      playTurn:(peer,channel)=>state.media===media&&state.session===info?together.playing(peer,channel):null,
+      playEvent:api.play?event=>{if(state.media===media&&state.session===info)together.wire(event);}:null,
       codecOptimization:graphics?.applied!==false,
       screenOutputDelay:id=>mixer.screenOutputDelay(id),
       onRouteEvent:event=>{if(state.routeTimeline===timeline&&state.session===info)timeline?.add(event);},
@@ -446,6 +468,9 @@ async function connectRoom(friend) {
     renderAll();
     for (const event of state.queuedEvents.splice(0)) enqueueEvent(event);
     await eventQueue;
+    if(state.playAfterRoom&&state.session===info&&info.direct&&info.role==='host'){
+      state.playAfterRoom=false;together.show();
+    }
     startSavedMic();
     if (!friend && state.session?.role === 'host') {
       $('inviteOutput').value = info.invite;
@@ -469,7 +494,7 @@ async function connectRoom(friend) {
 async function handleEvent(event) {
   if (!state.ready) { if (state.starting) state.queuedEvents.push(event); return; }
   if (!state.session) return;
-  if (event.type === 'tray-stop-sharing') { if(state.sharing) await stopCapture(); return; }
+  if (event.type === 'tray-stop-sharing') { if(state.sharing) await stopCapture(true); return; }
   if (event.type === 'tray-leave') { if(!document.getElementById('confirmActionTitle')) $('leaveBtn').click(); return; }
   if (event.type === 'roster') {
     const before = state.peers;
@@ -494,6 +519,7 @@ async function handleEvent(event) {
     await syncRemoteAudio();
     renderAll();
   } else if(event.type==='network-reconnecting'){
+    endPlaySource();together.reset();
     if(!state.controlLost){
       state.routeTimeline?.add({phase:'control-lost',reason:event.timedOut===true?'timeout':'outage'});
       const peer=state.peers.find(p=>p.id===state.screenViewerId);
@@ -563,6 +589,7 @@ async function handleEvent(event) {
 }
 
 async function disconnectRoom(notify = true, nativeAlreadyClosed = false) {
+  state.playAfterRoom=false;endPlaySource();together.reset();
   composer.clearFor('room');
   if(micCheck)stopMicCheck();
   internet?.hub.reset();
@@ -576,14 +603,14 @@ async function disconnectRoom(notify = true, nativeAlreadyClosed = false) {
   cameraPreview.stop();
   releaseCaptureSound();
   state.captureBusy = false;
-  state.pendingScreenStream?.getTracks().forEach(track => track.stop());
+  stopVisual(state.pendingScreenStream);
   state.pendingScreenStream = null;
   state.sources = [];
   $('sourcesGrid').replaceChildren();
   state.media?.close();
   state.media = null;
   validateRoomAttachment();
-  state.screenStream?.getTracks().forEach(t => t.stop());
+  stopVisual(state.screenStream);
   state.screenStream = null; api.libraryStream?.(false).catch(()=>{});
   state.sharing = false;
   state.shareTitle = '';
@@ -821,8 +848,10 @@ function selectStage(id){
   state.screenViewerId=needsView(p)?id:null;
   state.selectedPeerId=id;renderStage();
   if(state.screenViewerId)$('closeScreenView').focus({preventScroll:true});
+  together.viewSelected(id);
 }
 function closeScreenView(focus=true){
+  if(state.screenViewerId)together.leaveView(focus);
   state.pendingHostWatch=null;
   const selected=state.screenViewerId;
   state.screenViewerId=null;
@@ -856,7 +885,7 @@ function renderStage() {
   const remote = selected && selected.id !== state.session?.selfId ? selected.id : null;
   const buffer = state.media?.watch(remote);
   if (!remote || !buffer?.available || buffer.forwarding) mixer.releaseScreenMeter();
-  $('watchBufferBox').hidden = !remote || !buffer?.available;
+  $('watchBufferBox').hidden = !remote || !buffer?.available || !!buffer.interactive;
   $('watchBuffer').disabled = !!buffer?.forwarding;
   $('watchBuffer').value = String(buffer?.forwarding ? 0 : buffer?.requested || 0);
   const hint = buffer?.forwarding ? tr('При пересылке третьему участнику создатель смотрит в режиме «Авто».') : tr('Буфер только для экрана и его звука на вашем ПК. Голос остаётся в реальном времени.');
@@ -920,6 +949,7 @@ function renderStage() {
     : tr('Создайте комнату и пригласите друзей или введите код приглашения.');
   $('fullscreenBtn').disabled = !track;
   if(!selected && document.fullscreenElement===$('streamStage')) document.exitFullscreen().catch(()=>{});
+  together.stageChanged();
   $('studioBtn').hidden=!state.session;
   portraits.screens(shares,selected?.id);
   renderAvailability();
@@ -936,7 +966,7 @@ function renderStudio() {
   const capture=track.getSettings();
   $('studioCapture').textContent=localCaptureFormat(capture,state.media?.selfSlot,state.stats,state.shareStarted)||tr('Определяем…');
   $('studioSource').textContent=state.shareTitle;
-  $('studioSound').textContent=state.withSound?(settings.streamGain===0?tr('Громкость 0%'):tr('Включён')):state.audioLost?tr('Недоступен'):tr('Выключен');
+  $('studioSound').textContent=state.withSound?(settings.streamGain===0?tr('Громкость 0%'):state.captureSoundMode==='game'?tr('Только звук игры'):state.captureSoundMode==='application'?tr('Звук приложения'):tr('Звук компьютера')):state.audioLost?tr('Недоступен'):tr('Выключен');
   const send=outgoingScreens(state.peers,state.session,state.stats,state.shareStarted);
   const target=$('studioSend'), key=JSON.stringify(send);
   if(target.dataset.stats===key)return;
@@ -955,7 +985,15 @@ function renderStudio() {
   });
   target.replaceChildren(...rows);
 }
-function stageFormat(value,presentation) {
+function stageFormat(value,presentation,received) {
+  const signal=$('playSignal');
+  signal.hidden=!received?.height||!Number.isFinite(received.fps);
+  if(!signal.hidden){
+    const text=received.height+'p · '+Math.round(received.fps)+' FPS';
+    if(signal.lastElementChild.textContent!==text)signal.lastElementChild.textContent=text;
+    signal.classList.toggle('slow',received.fps<30);
+    signal.title=value;
+  }
   $('stageStats').textContent=value;
   $('playerFormat').textContent=value;
   const detail=presentation?value+' · '+tr('Отображение проигрывателем (оценка)')+' · '+videoFormat(0,0,presentation.fps):value;
@@ -979,7 +1017,7 @@ function renderStatistics() {
   } else {
     const endpoint=state.stats.get(state.session.role==='host'?participant.id:state.session.hostId);
     const video=endpoint?.state==='connected' && endpoint.videos.find(v=>String(v.mid)===String(participant.slot*3+1));
-    stageFormat(video?.width?videoFormat(video.width,video.height,video.fps)+tr(' · приём'):tr('Ожидание кадров…'),presentation);
+    stageFormat(video?.width?videoFormat(video.width,video.height,video.fps)+tr(' · приём'):tr('Ожидание кадров…'),presentation,video);
   }
 }
 
@@ -1100,6 +1138,7 @@ function syncTrayState(){
   }
 }
 function renderControls() {
+  together.refresh();
   const connected = Boolean(state.session);
   void syncTrayState();
   workspace?.schedule();
@@ -1117,6 +1156,8 @@ function renderControls() {
   $('joinBtn').hidden = connected;
   $('copyInviteBtn').hidden = !state.session || !!state.session.groupVoice || (!state.session.internet && state.session.role!=='host');
   $('copyInviteBtn').disabled=Boolean(state.session?.internet && state.peers.length>=3);
+  $('roomInviteShortcut').hidden=$('copyInviteBtn').hidden||!state.session?.direct||!connected;
+  if($('roomInvitePanel').open)direct?.refreshInvites();
   for (const id of ['deafenBtn', 'shareBtn', 'leaveBtn']) $(id).disabled = !connected;
   const media=state.media;
   $('roomOptionsBtn').hidden=!media?.isHost||!!state.session?.groupVoice;
@@ -1155,14 +1196,19 @@ function appendChat(message) {
 async function openSources(type='screen') {
   if(state.media&&!state.media.allowed(state.media.selfSlot,'screen'))return;
   if (!state.session || state.captureBusy) return;
-  state.sourceType=type==='camera'?'camera':'screen';
+  state.playPicking=type==='game';
+  $('gameSpeedRow').hidden=$('playWindowHint').hidden=!state.playPicking;
+  $('sourceTabs').hidden=state.playPicking;
+  $('gameSpeed').checked=settings.gameSpeed!==false;
+  state.sourceType=state.playPicking?'window':type==='camera'?'camera':'screen';
+  $('sourceTitle').textContent=state.playPicking?tr('Показ игры'):tr('Что показать друзьям?');
+  $('screenTabBtn').hidden=$('cameraTabBtn').hidden=state.playPicking;
+  $('audioScope').options[0].textContent=state.playPicking?tr('Только звук игры'):tr('Только это приложение');
   const env = state.environment;
   $('withSystemAudio').disabled = !env?.systemAudioSupported;
   state.sourceChoice=null;
   $('withSystemAudio').checked=Boolean(env?.systemAudioSupported && (!state.sharing || state.withSound));
-  $('captureSoundHint').textContent=env?.systemAudioSupported
-    ? tr('Игры, музыка и другие приложения. Голоса из звонка исключаются.')
-    : tr('На этой системе доступен показ без звука компьютера. Микрофон работает отдельно.');
+  $('audioScope').value='application';
   renderChoice();
   showDialog('sourceDialog');
   await refreshSources();
@@ -1184,8 +1230,19 @@ async function refreshSources() {
   $('sourcesGrid').replaceChildren(node('p', 'field-help', windows ? tr('Ищем открытые окна…') : tr('Ищем экраны…')));
   $('refreshSourcesBtn').disabled = true;
   try {
-    const sources = state.sourceType==='camera' ? (await navigator.mediaDevices.enumerateDevices()).filter(device=>device.kind==='videoinput').map((device,index)=>({id:device.deviceId,name:device.label||tr('Камера')+' '+(index+1),type:'camera'})) : await api.sources(state.sourceType);
+    let sources = state.sourceType==='camera' ? (await navigator.mediaDevices.enumerateDevices()).filter(device=>device.kind==='videoinput').map((device,index)=>({id:device.deviceId,name:device.label||tr('Камера')+' '+(index+1),type:'camera'})) : await api.sources(state.sourceType);
     if(stale())return;
+    // Windows can return an empty list while a game changes presentation
+    // mode. Refresh just the list. Never select, start or retry a denial.
+    if(windows&&state.playPicking){
+      for(const delay of [300,700]){
+        if(sources.some(s=>s.type==='window'&&s.verifiedWindow===true))break;
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        if(stale())return;
+        sources=await api.sources('window');
+        if(stale())return;
+      }
+    }
     state.sources = sources;
     if(state.sourceType==='camera'){
       $('cameraDevice').replaceChildren(...sources.map(source=>{const entry=node('option','',source.name);entry.value=source.id;return entry;}));
@@ -1211,6 +1268,10 @@ function renderSources() {
     const button = node('button', 'source-card');
     button.type = 'button';
     button.title = source.name;
+    if(state.playPicking&&source.verifiedWindow!==true){
+      button.disabled=true;
+      button.title=tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.');
+    }
     if (source.thumbnail) {
       const image = node('img', 'source-thumbnail');
       image.src = source.thumbnail;
@@ -1222,6 +1283,7 @@ function renderSources() {
       button.append(placeholder);
     }
     button.append(node('span', 'source-name', source.name));
+    if(button.disabled)button.append(node('span','window-unavailable',tr('Окно недоступно')));
     button.dataset.sourceId=source.id;
     button.setAttribute('aria-pressed', String(state.sourceChoice?.id===source.id));
     button.addEventListener('click', () => {state.sourceChoice=source;renderChoice();});
@@ -1229,14 +1291,33 @@ function renderSources() {
   }
 }
 
+function captureSoundMode(){
+  if(state.sourceType==='camera'||!$('withSystemAudio').checked||!state.environment?.systemAudioSupported)return 'off';
+  return state.sourceType==='window'?$('audioScope').value:'system';
+}
+function renderSoundChoice(){
+  const windows=state.sourceType==='window',available=!!state.environment?.systemAudioSupported;
+  const scoped=windows&&$('audioScope').value==='application';
+  const unavailable=scoped&&state.sourceChoice?.scopedAudio===false;
+  $('audioScopeRow').hidden=!windows||!available;
+  $('audioScope').disabled=state.captureBusy;
+  const toggle=$('withSystemAudio');
+  toggle.disabled=state.captureBusy||!available||unavailable;
+  if(unavailable)toggle.checked=false;
+  $('captureSoundTitle').textContent=scoped?tr('Звук приложения'):tr('Звук компьютера');
+  $('captureSoundHint').textContent=!available?tr('На этой системе доступен показ без звука компьютера. Микрофон работает отдельно.'):
+    unavailable?tr('Не удалось проверить окно. Можно показать его без звука или выбрать другое окно.'):
+    scoped?tr('Будут слышны все окна и дочерние процессы этого приложения. Микрофон управляется отдельно.'):
+    tr('Игры, музыка и другие приложения. Голоса из звонка исключаются.');
+}
 function renderChoice() {
   const camera=state.sourceType==='camera';
   $('sourcesGrid').hidden=camera;$('cameraPreviewPanel').hidden=!camera;$('withSystemAudio').closest('label').hidden=camera;
   $('startShare').textContent=state.captureBusy?tr('Начинаем показ…'):camera?tr('Включить видео'):state.sharing?tr('Сменить источник'):tr('Начать показ');
   for(const id of ['closeSourceDialog','screenTabBtn','windowTabBtn','cameraTabBtn'])$(id).disabled=state.captureBusy;
-  $('withSystemAudio').disabled=state.captureBusy || !state.environment?.systemAudioSupported;
+  renderSoundChoice();
   $('startShare').disabled=state.captureBusy || (camera?!cameraPreview.stream:!state.sourceChoice);
-  $('sourceSelection').textContent=camera?tr('Проверьте изображение перед включением видео.'):state.sourceChoice?.name || tr('Выберите экран или окно');
+  $('sourceSelection').textContent=camera?tr('Проверьте изображение перед включением видео.'):state.sourceChoice?.name || tr(state.playPicking?'Выберите окно запущенной игры':'Выберите экран или окно');
   for(const button of $('sourcesGrid').querySelectorAll('.source-card'))
     button.setAttribute('aria-pressed',String(button.dataset.sourceId===state.sourceChoice?.id));
 }
@@ -1261,7 +1342,9 @@ async function startCapture(source) {
   if ((!source&&!camera) || !state.session || state.captureBusy || (camera&&!cameraPreview.stream)) return;
   if(camera)source={id:$('cameraDevice').value,name:tr('Камера')+' · '+($('cameraDevice').selectedOptions[0]?.textContent||tr('По умолчанию')),type:'camera'};
   const epoch = state.roomEpoch;
-  const audioRequested=!camera && $('withSystemAudio').checked && state.environment.systemAudioSupported;
+  const play=!!state.playPicking;
+  if(play&&(source.type!=='window'||source.verifiedWindow!==true))return;
+  const audioMode=play&&captureSoundMode()==='application'?'game':captureSoundMode(),audioRequested=audioMode!=='off';
   const captureEpoch = ++state.captureEpoch;
   state.captureBusy = true; $('refreshSourcesBtn').disabled=true;
   for (const button of $('sourcesGrid').querySelectorAll('button')) button.disabled = true;
@@ -1271,20 +1354,30 @@ async function startCapture(source) {
   state.captureAbort=controller;
   let stream, sound, committed=false;
   try {
-    const token=camera?null:(await api.selectSource({id:source.id, withAudio:audioRequested})).token;
-    const q = camera?quality('720p30','motion'):quality();
-    stream = camera?cameraPreview.take():await navigator.mediaDevices.getDisplayMedia({
+    const token=camera?null:(await api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play})).token;
+    const fastGame=play&&$('gameSpeed').checked;
+    const q = camera?quality('720p30','motion'):fastGame?quality(settings.quality.replace(/p30$/,'p60'),'motion'):quality();
+    if(fastGame)stream=await captureGame(api,token,q,controller.signal);
+    if(controller.signal.aborted||epoch!==state.roomEpoch||captureEpoch!==state.captureEpoch){stopVisual(stream);return;}
+    if(!stream)stream = camera?cameraPreview.take():await navigator.mediaDevices.getDisplayMedia({
       video: captureConstraints(q),
       audio:false, systemAudio:'exclude', selfBrowserSurface:'exclude',
     });
     if(!stream)return;
-    if (epoch !== state.roomEpoch || captureEpoch !== state.captureEpoch || !state.media || !state.media.allowed(state.media.selfSlot,'screen')) { stream.getTracks().forEach(t => t.stop()); return; }
+    if (epoch !== state.roomEpoch || captureEpoch !== state.captureEpoch || !state.media || !state.media.allowed(state.media.selfSlot,'screen')) { stopVisual(stream); return; }
+    endPlaySource();
     state.pendingScreenStream = stream;
     const video = stream.getVideoTracks()[0];
     if (!video || video.readyState !== 'live') throw new Error(tr('Выбранное окно не отдаёт изображение. Попробуйте оконный режим игры или захват экрана.'));
     captureFormats.set(video,captureFormat(q));
     video.contentHint = q.content;
     removeDisplayAudio(stream);
+    if(fastGame){
+      await gameCadence(video,q);
+      if(controller.signal.aborted||captureEpoch!==state.captureEpoch||epoch!==state.roomEpoch){
+        stopVisual(stream);return;
+      }
+    }
     // Tear down the preceding audio before a new source can reach a sender.
     state.protectedSound?.close();state.protectedSound=null;state.withSound=false;
     if(audioRequested) {
@@ -1298,12 +1391,12 @@ async function startCapture(source) {
       } catch { /* Video remains available when the protected capture cannot be opened. */ }
     }
     const system=sound?.track.readyState==='live' ? sound.track : null;
-    if(controller.signal.aborted || captureEpoch!==state.captureEpoch){stream.getTracks().forEach(t=>t.stop());return;}
+    if(controller.signal.aborted || captureEpoch!==state.captureEpoch){stopVisual(stream);return;}
     const previous = state.screenStream;
     const media = state.media;
     await media.setLocalVisual(video,system,camera?'camera':'screen',()=>epoch===state.roomEpoch&&captureEpoch===state.captureEpoch&&state.session&&media===state.media);
     if (epoch !== state.roomEpoch || captureEpoch !== state.captureEpoch || !state.session) {
-      stream.getTracks().forEach(t => t.stop());
+      stopVisual(stream);
       return;
     }
     state.pendingScreenStream = null;
@@ -1312,35 +1405,52 @@ async function startCapture(source) {
     internet?.hush();
     state.sharing = true;
     state.captureKind=camera?'camera':'screen';
+    state.captureSoundMode=audioMode;
+    state.fastGame=fastGame;
+    if(play&&settings.gameSpeed!==fastGame){settings.gameSpeed=fastGame;saveSettings();}
+    if(play){
+      const available=await api.play({op:'share',token});
+      if(epoch!==state.roomEpoch||captureEpoch!==state.captureEpoch){if(available)void api.play({op:'end',token}).catch(()=>{});return;}
+      if(available)state.playToken=token;
+    }
     state.shareTitle = source.name.slice(0, 160);
     state.shareStarted=Date.now();
     state.selectedPeerId=camera&&state.peers.length===2?state.peers.find(p=>p.id!==state.session.selfId&&p.sharing&&!needsView(p))?.id||state.session.selfId:state.session.selfId;
     state.pendingHostWatch=null;
     if(!camera)state.screenViewerId=null;
-    video.addEventListener('ended', () => { if (state.screenStream === stream) stopCapture().catch(errorToast); });
-    previous?.getTracks().forEach(t => t.stop());
-    await setLiveQuality(camera ? quality('720p30','motion') : quality());
+    video.addEventListener('ended', () => { if (state.screenStream === stream) stopCapture(play===true).catch(errorToast); });
+    stopVisual(previous);
+    if(video.readyState!=='live'){await stopCapture(play===true);return;}
+    await setLiveQuality(q);
     if (captureEpoch !== state.captureEpoch) return;
     if (!$('studioDock').hidden) fillQualitySettings();
     await sendPresence();
     if (captureEpoch !== state.captureEpoch) return;
     closeDialog('sourceDialog');
     renderStage();
+    if(play&&state.playToken){
+      if(together.hasSeats())toast(tr('Места сохранены. Вернитесь в игру, чтобы продолжить.'));
+      else together.show();
+    }
+    if(play&&!state.playToken)toast(tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.'));
     if (!state.withSound && audioRequested) {
-      toast(tr('Windows не открыла защищённый звук. Показ идёт без звука компьютера. Микрофон работает отдельно.'), true);
+      toast(audioMode==='application'||audioMode==='game'?tr('Не удалось записать звук приложения. Показ продолжается без звука. Выберите источник заново.'):tr('Windows не открыла защищённый звук. Показ идёт без звука компьютера. Микрофон работает отдельно.'), true);
     } else toast(camera?tr('Камера включена. Микрофон управляется отдельно.'):state.withSound ? tr('Трансляция со звуком началась.') : tr('Трансляция началась. Системный звук выключен.'));
   } catch (error) {
     if (stream) {
-      stream.getTracks().forEach(t => t.stop());
+      stopVisual(stream);
       if (epoch === state.roomEpoch && captureEpoch === state.captureEpoch) {
+        endPlaySource();
         // Replacement may have reached only some senders. Stop both generations.
-        state.screenStream?.getTracks().forEach(t => t.stop());
+        stopVisual(state.screenStream);
         releaseCaptureSound();state.screenStream = null; api.libraryStream?.(false).catch(()=>{}); state.sharing = false; state.shareTitle = '';
         await Promise.allSettled([state.media?.setLocalVisual(null,null,'screen')]);
         await sendPresence();
         renderStage();
       }
     }
+    if (play&&!stream&&(error.name==='NotReadableError'||error.name==='TrackStartError'||error.message==='Could not start video source'))
+      throw new Error(tr('Не удалось получить кадр игры. Попробуйте обычный оконный режим с рамкой, заново выберите окно и нажмите «Начать показ».'));
     if (error.name === 'NotAllowedError') throw new Error(tr('Захват не разрешён или отменён. Выберите источник снова и разрешите запись экрана.'));
     throw error;
   } finally {
@@ -1355,18 +1465,19 @@ async function startCapture(source) {
   }
 }
 
-async function stopCapture() {
+async function stopCapture(park=false) {
+  endPlaySource(park===true);state.fastGame=false;
   state.captureEpoch++;
   cameraPreview.stop();
   releaseCaptureSound();
-  state.pendingScreenStream?.getTracks().forEach(track => track.stop());
+  stopVisual(state.pendingScreenStream);
   state.pendingScreenStream = null;
   const previous = state.screenStream;
   state.screenStream = null; api.libraryStream?.(false).catch(()=>{});
   state.sharing = false;
   state.shareTitle = '';
   const media = state.media;
-  previous?.getTracks().forEach(t => t.stop());
+  stopVisual(previous);
   const results = await Promise.allSettled([media?.setLocalVisual(null,null,'screen')]);
   if (media !== state.media) return;
   await sendPresence();
@@ -1580,6 +1691,12 @@ function renderGraphics() {
   $('graphicsNext').hidden=!changed;
   $('graphicsNext').textContent=busy?tr('Выбор сохранён. Он вступит в силу после завершения звонка и перезапуска приложения.'):tr('Выбор сохранён. Для применения перезапустите приложение.');
   $('graphicsRestart').hidden=!changed||busy;
+  $('gamePlayback').hidden=!g.canSwitch||!api.restartPlayback;
+  $('gamePlaybackTitle').textContent=tr(g.early?'Игровой приём видео включён':'Игровой приём видео');
+  $('gamePlaybackInfo').textContent=tr('Сокращает ожидание кадра у гостя для всех входящих видео до следующего обычного запуска LINK. При потере пакетов возможны рывки и рассинхрон со звуком.')+
+    (busy?' '+tr('Сначала завершите звонок.'):'');
+  $('restartPlayback').disabled=busy||graphicsPending;
+  $('restartPlayback').textContent=tr(g.early?'Перезапустить в обычном режиме':'Перезапустить для игры');
 }
 async function refreshGraphics(){
   if(graphicsPending)return;
@@ -1624,6 +1741,10 @@ function fillSettings() {
 }
 function activeShareQuality() {
   const camera=state.captureKind==='camera' ? state.screenStream?.getVideoTracks()[0] : null;
+  if(state.fastGame&&state.screenStream){
+    const game=state.screenStream.getVideoTracks()[0];
+    return quality(captureFormats.get(game)||settings.quality,game?.contentHint||'motion');
+  }
   return camera ? quality(captureFormats.get(camera) || '720p30',camera.contentHint || 'motion') : quality();
 }
 function showAutoBitrate(format) {
@@ -1651,8 +1772,8 @@ const captureFormat=q=>q.height+'p'+q.fps;
 let qualityTail=Promise.resolve(),qualityRevision=0;
 function applyQuality(id) {
   const camera=state.captureKind==='camera' && state.screenStream?.getVideoTracks()[0];
-  if(id==='qualitySelect' && !camera)settings.quality=$('qualitySelect').value;
-  if(id==='shareContent' && !camera)settings.content=$('shareContent').value;
+  if(id==='qualitySelect' && !camera&&!state.fastGame)settings.quality=$('qualitySelect').value;
+  if(id==='shareContent' && !camera&&!state.fastGame)settings.content=$('shareContent').value;
   if(id==='bitrateSelect')settings.bitrate=Number($('bitrateSelect').value);
   showAutoBitrate($('qualitySelect').value);
   saveSettings();
@@ -1669,7 +1790,13 @@ function setLiveQuality(q) {
       if(track.contentHint!==q.content)track.contentHint=q.content;
     }
     if(track && captureFormats.get(track)!==captureFormat(q)){
-      try{await track.applyConstraints(captureConstraints(q));captureFormats.set(track,captureFormat(q));}
+      try{
+        const native=nativeGame(track);
+        if(native){if(!await native.resize(q))throw Error('capture resize');}
+        else await track.applyConstraints(captureConstraints(q));
+        captureFormats.set(track,captureFormat(q));
+        if(current()&&state.fastGame)await gameCadence(track,q);
+      }
       catch{captureLimited=true;}
     }
     if(!current())return;
@@ -1705,7 +1832,12 @@ function help(network=false){
   const installation=installationMessage(state.environment?.installation);
   $('installationStatus').hidden=!installation;$('installationStatus').textContent=installation;
   $('networkTitle').textContent=network?tr('Диагностика связи'):tr('Справка LINK');
-  showDialog('networkDialog');if(network)renderStatistics();
+  showDialog('networkDialog');
+  $(network?'helpNetwork':'helpTopics').scrollTop=0;
+  if(network){
+    renderStatistics();
+    $('helpHome').focus({preventScroll:true});
+  }else $('helpSearch').focus({preventScroll:true});
 }
 function openUpdates(){
   showDialog('updatesDialog');
@@ -1795,7 +1927,7 @@ function bindUI() {
   $('cameraDevice').addEventListener('change',()=>{cameraPreview.stop();$('cameraPreviewError').textContent='';});
   action('startShare',()=>startCapture(state.sourceChoice));
   $('sourceDialog').addEventListener('cancel',e=>{if(state.captureBusy)e.preventDefault();});
-  action('stopShareBtn', stopCapture);
+  action('stopShareBtn',()=>stopCapture(true));
   action('settingsBtn', openSettings);
   const retryRoutes=()=>{
     if(!state.session?.internet && !state.session?.usePeerIce)return;
@@ -1815,8 +1947,8 @@ function bindUI() {
   action('showLinkExecutable',()=>api.internet({op:'show-executable'}));
   $('technicalReport').addEventListener('toggle',()=>{if($('technicalReport').open)renderStatistics();});
   action('helpHome',()=>help());action('helpConnectivity',()=>help(true));
-  action('helpCopyCard',async()=>{if(direct.active()){await api.direct({op:'copy'});$('helpCardStatus').textContent=tr('Карточка скопирована. Отправьте её другу лично.');}else if(internet.account.id){await api.copyText(internet.account.id);$('helpCardStatus').textContent=tr('Адрес скопирован.');}else{closeDialog('networkDialog');direct.open('copy');}});
-  action('helpAddCard',()=>{closeDialog('networkDialog');if(internet.account.id)internet.openFriends(true);else direct.open('add');});
+  action('helpCopyCard',async()=>{if(direct.active()){await api.direct({op:'copy'});$('helpCardStatus').textContent=tr('Карточка скопирована. Отправьте её другу лично.');}else if(internet.account.id){await api.copyText(internet.account.id);$('helpCardStatus').textContent=tr('Адрес скопирован.');}else{closeDialog('networkDialog');closeDialog('settingsDialog');direct.open('copy');}});
+  action('helpAddCard',()=>{closeDialog('networkDialog');closeDialog('settingsDialog');if(internet.account.id)internet.openFriends(true);else direct.open('add');});
   action('routeHelp',()=>help(true));
   const enableStun=()=>{settings.publicStun=true;$('publicStun').checked=true;saveSettings();renderAvailability();retryRoutes();};
   action('useStun',enableStun);action('stageStun',enableStun);
@@ -1853,9 +1985,11 @@ function bindUI() {
     action(id, () => {
       if (state.sourceType === type) return;
       state.sourceType = type;
+      $('audioScope').value='application';
       return refreshSources();
     });
   }
+  $('audioScope').addEventListener('change',renderSoundChoice);
   action('refreshSourcesBtn', refreshSources);
   for(const event of ['input','change'])$('playerVolume').addEventListener(event,()=>{
     const p=state.peers.find(peer=>peer.sharing && peer.id===state.selectedPeerId);
@@ -1868,7 +2002,7 @@ function bindUI() {
     if(!$('studioDock').hidden){closeStudio();setSidebar(true);}else setSidebar($('roomSidebar').hidden);
     if(compactRoom&&!$('roomSidebar').hidden)($('chatInput').disabled?$('closeRoomChat'):$('chatInput')).focus({preventScroll:true});
   });
-  bindPlayerControls($('streamStage'),$('playerBar'),$('fullscreenBtn'),$('exitPlayer'),errorToast,{pin:$('pinPlayer'),pinned:settings.playerPinned,savePin:value=>{settings.playerPinned=value;saveSettings();}});
+  bindPlayerControls($('streamStage'),$('playerBar'),$('fullscreenBtn'),$('exitPlayer'),errorToast,{gameSurface:$('playSurface'),gameToggle:$('playFullscreen'),pin:$('pinPlayer'),pinned:settings.playerPinned,savePin:value=>{settings.playerPinned=value;saveSettings();}});
   $('graphicsDetails').addEventListener('toggle',()=>{if($('graphicsDetails').open)refreshGraphics().catch(errorToast);});
   $('graphicsAuto').addEventListener('change',async()=>{
     if(graphicsPending)return;
@@ -1878,6 +2012,12 @@ function bindUI() {
     finally{graphicsPending=false;renderGraphics();$('graphicsAuto').disabled=false;}
   });
   action('graphicsRestart',()=>api.restartGraphics());
+  action('restartPlayback',async()=>{
+    if(!graphicsState?.canSwitch||graphicsPending||state.session||state.starting)return;
+    $('restartPlayback').disabled=true;
+    try{await api.restartPlayback(!graphicsState.early);}
+    finally{renderGraphics();}
+  });
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!document.fullscreenElement&&!$('studioDock').hidden&&!document.querySelector('dialog:modal')){
       closeStudio();$('studioBtn').focus();e.preventDefault();
@@ -1968,7 +2108,11 @@ async function init() {
   bindUI();
   bindSettingsNavigation($);
   storageControls=bindStorageControls($,api);
-  bindHelpCenter({$,showDialog,closeDialog});
+  const guide=bindHelpCenter({$,showDialog,closeDialog});
+  action('supportUpdates',openUpdates);
+  action('supportNetwork',()=>help(true));
+  action('supportHelp',()=>help());
+  action('gameLearn',()=>{help();guide.openArticle('lan');});
   function changeLanguage(value){
     if(!['ru','en'].includes(value))return;
     localStorage.setItem('craftcode.language',value);
@@ -2046,7 +2190,7 @@ async function init() {
   internet=internetPanel({showRequests:()=>workspace.navigate('requests'),routeCue: sound => state.session && mixer.routeLocal(sound),localActive:()=>direct?.active(),switchFromLink,identityChanged,notifyRequests,contactMenu,api,$,node,showDialog,closeDialog,confirmAction,action,state,settings,saveSettings,connect:connectRoom,disconnect:disconnectRoom,openManual:openRoomDialog,
     event:e=>{if(!state.ready){if(state.starting)state.queuedEvents.push(e);}else if(state.session?.internet)enqueueEvent(e);},errorToast,toast,connectionChanged:renderAvailability});
   direct=directPanel({openChat:id=>workspace.openChat(id),showProfile:()=>openSettings('profile'),showFriends:filter=>workspace.showFriends(filter),showRequests:id=>workspace.showRequests(id),setMethod,identityChanged,inviteFriends:()=>workspace.invite(),notifyRequests,contactMenu,disconnect:disconnectRoom,api,$,state,settings,saveSettings,connect:connectRoom,internet:()=>internet,node,showDialog,closeDialog,confirmAction,toast});
-  workspace=createWorkspace({$, state, direct, internet, composer, closeStudio, openSettings, confirmAction, action, actionError:errorToast, openGroupVoice, removeRequest:async(c,local)=>{
+  workspace=createWorkspace({$, state, direct, internet, composer, libraryTogether, closeStudio, openSettings, confirmAction, action, actionError:errorToast, openGroupVoice, removeRequest:async(c,local)=>{
     try{
       if(local){await direct.confirmContactChange(c,'cancel-request');return;}
       if(!await confirmAction(tr('Убрать отправленную заявку?'),c.name+' · '+tr('Друг мог уже получить уведомление.'),tr('Убрать из списка')))return;
@@ -2072,6 +2216,11 @@ async function init() {
     try{await api.direct({op:'policy',strict:!!settings.proxyOnly,dnd:settings.dnd});await direct.sync();}catch(e){errorToast(e);}
   });
   api.onEvent(event => {
+    if(event.type==='play-packet'){
+      if(!state.media?.sendPlay(event))together.wire({op:'drop',peer:event.peer,channel:event.channel});
+      return;
+    }
+    if(event.type==='play-status'){together.changed(event.snapshot);return;}
     if(event.type==='release-updated'){projectUpdates?.draw(event.state);return;}
     if(event.type==='tray-update'){openUpdates();return;}
     if(event.type==='release-offer'){

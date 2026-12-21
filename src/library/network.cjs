@@ -38,7 +38,7 @@ class LibraryNetwork{
   constructor(library){
     this.lib=library;this.s=library.s;this.pending=new Map();this.next=new WeakMap();this.cache=new Map();this.offers=new Map();this.nextByte=0;
     this.wire=new LibraryWire('library',l=>this.allowed(l),(l,op,a)=>this.remote(l,op,a),undefined,
-      (l,op,a)=>op==='seed-block'?!!this.seeder(l,a):!['card','manifest','block','access','image'].includes(op)||!!this.publication(l,a));
+      (l,op,a)=>op==='seed-block'?!!this.seeder(l,a):!['card','manifest','block','access','image','trailer'].includes(op)||!!this.publication(l,a));
   }
   allowed(l){
     return !!(l?.library&&!this.lib.closed&&!this.s.hidden&&this.s.groups.fileAllowed(l));
@@ -92,7 +92,7 @@ class LibraryNetwork{
     }
     if(op==='sources')return [...this.offers].filter(([peer,keys])=>peer!==l&&this.allowed(peer)&&keys.has(a.key)&&
       this.eligible(row,peer.card.id)).slice(0,8).map(([peer])=>peer.card.id);
-    if(op==='card')return {envelope:row.envelope,until:row.until,groups:row.groups.filter(id=>{
+    if(op==='card')return {envelope:row.envelope,trailer:row.trailer,until:row.until,groups:row.groups.filter(id=>{
       const r=this.s.groups.records.get(id);
       return (r?.group||r?.view)?.members?.some(m=>m.id===l.card.id);
     })};
@@ -102,6 +102,12 @@ class LibraryNetwork{
     }
     const edition=await this.lib.edition(row);
     this.publication(l,a);
+    if(op==='trailer'){
+      const {sha,size}=require('./trailer.cjs').block(row.trailer?.media,a.index);
+      const data=await this.serveBlock(l,row,a,{store:edition.store,blocks:new Map([[sha,size]])});
+      this.publication(l,a);
+      return data;
+    }
     if(op==='image'){
       if(!row.envelope.header.card.art.includes(a.sha)||!Number.isSafeInteger(a.offset)||a.offset<0||a.offset%CHUNK)fail();
       const bytes=await edition.store.read(a.sha);
@@ -157,7 +163,7 @@ class LibraryNetwork{
       if(!this.allowed(l)||keyOf(h)!==ref.key||h.buildId!==ref.buildId||h.revision!==ref.revision||
         !Number.isSafeInteger(response.until)||response.until<0||!Array.isArray(response.groups)||response.groups.length>64)fail();
       const groups=response.groups.filter(id=>typeof id==='string'&&this.s.groups.records.has(id));
-      this.lib.received(ref.key,response.envelope,groups,response.until,l.card.device);
+      this.lib.received(ref.key,response.envelope,groups,response.until,l.card.device,response.trailer);
     }
     if(this.allowed(l))for(const [key,row] of this.lib.rows){
       if(!row.own&&!row.revoked&&row.device===l.card.device&&row.envelope.header.publisher===publisher&&!seen.has(key))
@@ -168,6 +174,21 @@ class LibraryNetwork{
     const l=this.link(row.envelope.header.publisher,row.device);
     if(!l||row.revoked||row.until&&row.until<=Date.now())fail();
     return l;
+  }
+  async video(row,index,sha,size,signal){
+    const data=Buffer.alloc(size);
+    const ref=this.ref(row);
+    let next=0;
+    const fetch=async()=>{
+      while(next<size){
+        if(signal.aborted||row!==this.lib.rows.get(ref.key))fail();
+        const offset=next;next+=CHUNK;
+        const raw=await this.wire.request(this.source(row),'trailer',{...ref,index,sha,offset},signal);
+        from64(raw,Math.min(CHUNK,size-offset)).copy(data,offset);
+      }
+    };
+    try{await Promise.all([fetch(),fetch(),fetch()]);}finally{next=size;}
+    return data;
   }
   async image(row,sha,signal){
     const parts=[];

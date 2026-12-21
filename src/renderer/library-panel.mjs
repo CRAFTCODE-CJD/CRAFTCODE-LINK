@@ -1,15 +1,18 @@
-import {t,el,button,field,check,modal,guarded,confirm,storagePicker,art,channel,when,status,meter,describeError} from './library-ui.mjs';
+import {gameGallery,viewer} from './library-media.mjs';
+import {t,el,button,field,check,modal,guarded,confirm,confirmLaunch,storagePicker,art,channel,when,status,meter,describeError} from './library-ui.mjs';
 import {publisher} from './library-publish.mjs';
 import {bigScreen} from './library-pad.mjs';
 import {fileSize} from './transfer-progress.mjs';
 
-export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
+export function libraryPanel({$,api,libraryTogether,openChat,openGroup,openRoom,openGame}){
   const host=$('libraryPage'),badge=$('libraryBadge');
+  const backdrop=el(host,'div','lib-backdrop');
   const head=el(host,'header','lib-line lib-head');
   const title=el(head,'h1','',t('Библиотека игр','Game library'));title.id='libraryTitle';title.tabIndex=-1;
   const room=button(head,t('Вернуться в звонок','Return to call'),()=>leave(openRoom),'quiet');
   const create=button(head,t('＋ Создать игру','＋ Create game'),()=>publish());
   const big=button(head,t('Большой экран','Big screen'),toggleFull);
+  big.classList.add('lib-expand');
   const hint=el(host,'small','lib-hint'),tabs=el(host,'nav','lib-tabs'),groupLine=el(host,'div','lib-line lib-group');
   const filters=el(host,'div','lib-line lib-filters'),query=el(filters,'input');
   query.type='search';query.placeholder=query.ariaLabel=t('Игра или автор','Game or publisher');query.maxLength=100;
@@ -17,15 +20,19 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
   for(const [v,label] of [['recent',t('Недавние','Recent')],['name',t('По названию','Title')],['size',t('По размеру','Size')]])sort.add(new Option(label,v));
   const compact=button(filters,'',()=>{list=!list;preferences();draw();});
   const search=button(head,t('Поиск и фильтры','Search & filters'),()=>{
-    host.classList.toggle('lib-searching');
-    if(host.classList.contains('lib-searching'))query.focus();
+    const open=host.classList.toggle('lib-searching');
+    search.ariaExpanded=String(open);
+    if(open){query.focus();query.select();}
+    else{query.value='';draw();search.focus();}
   },'lib-tv-search');
   const settings=button(filters,t('Хранилище и сеть','Storage & network'),options,'quiet');
   const error=el(host,'div','lib-error');error.setAttribute('role','alert');
   const content=el(host,'div','lib-content');
   const message=el(host,'div','lib-message');message.setAttribute('role','status');
   let active=false,profile='',epoch=0,last='',pending=0,groupId=null,selected=null,tab='home',list=false,data=null;
-  let timer,noticeTimer,returnTo=null;
+  let timer,noticeTimer,returnTo=null,artTimer,focusGame,desktopPick;
+  const onTV=()=>document.fullscreenElement===host;
+  const tvPicks=new Map();
   const routes=[
     ['home',t('Обзор','Overview'),()=>true],['installed',t('Установленные','Installed'),g=>g.installed],
     ['invites',t('От друзей','From friends'),g=>!g.own&&!g.revoked],['own',t('Мои проекты','My projects'),g=>g.own],
@@ -51,10 +58,15 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     }catch{toast(t('Полноэкранный режим недоступен','Full screen unavailable'));}
   }
   document.addEventListener('fullscreenchange',()=>{
-    host.classList.remove('lib-searching');
-    big.textContent=document.fullscreenElement===host?t('Выйти из полноэкранного режима','Leave full screen'):t('Большой экран','Big screen');
+    if(document.fullscreenElement&& !onTV())return;
+    host.classList.toggle('lib-searching',onTV()&&!!query.value);
+    search.ariaExpanded=String(host.classList.contains('lib-searching'));
+    big.textContent=onTV()?t('Выйти из полноэкранного режима','Leave full screen'):t('Большой экран','Big screen');
+    big.title=big.ariaLabel=big.textContent;
+    if(active){draw();host.scrollTop=0;void refresh();}
   });
   function back(){
+    if(host.classList.contains('lib-searching')&&!selected){search.click();return;}
     if(selected){
       selected=null;draw();
       if(returnTo){
@@ -64,13 +76,28 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     }else if(groupId)leave(()=>openGroup(groupId));
     else if(document.fullscreenElement===host)leave(()=>{});
   }
-  bigScreen(host,{back,hint});
+  bigScreen(host,{back,hint,search,tabs});
   host.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!e.defaultPrevented&&!host.querySelector('dialog[open]')&&!e.target.matches('input,textarea,select')&&(selected||groupId)){
       e.preventDefault();back();
     }
   });
-  query.oninput=()=>draw();sort.onchange=()=>{preferences();draw();};
+  query.oninput=()=>{draw();queueArt();};
+  query.onkeydown=e=>{
+    if(e.key==='Escape'){
+      e.preventDefault();e.stopPropagation();
+      if(query.value){query.value='';draw();queueArt();}
+      else if(onTV())back();
+    }else if(e.key==='Enter'||e.key==='ArrowDown'){
+      e.preventDefault();content.querySelector('.lib-picker [aria-current=true],.lib-cover,.lib-hero button')?.focus();
+    }
+  };
+  function queueArt(){
+    clearTimeout(artTimer);
+    artTimer=setTimeout(()=>{if(active)void refresh();},180);
+  }
+  host.addEventListener('scroll',queueArt,{passive:true});
+  sort.onchange=()=>{preferences();draw();};
   function context(){
     const identity=profile,serial=epoch;
     return {host,data,groupId,
@@ -96,6 +123,7 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
       toast(t('Оформление игры ещё загружается. Повторите попытку через несколько секунд.','Game artwork is still loading. Try again in a few seconds.'));
       void refresh();return;
     }
+    clearTimeout(noticeTimer);message.replaceChildren();
     publisher(context(),g);
   }
   async function call(op,g,args={}){
@@ -167,11 +195,13 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     }
     void estimate();
   }
-  function launch(g){
-    confirm(host,t('Запустить игру?','Launch game?'),
-      [g.title+' · '+(g.installedVersion||g.version),g.author,
-        t('Игра получит права вашей учётной записи Windows. Запускайте только сборки от авторов, которым доверяете.','The game will run with your Windows account permissions. Only run builds from publishers you trust.')].join('\n'),
-      t('Запустить','Launch'),()=>call('launch',g));
+  function launch(g,together=false){
+    const c=context();
+    confirmLaunch(host,g,async()=>{
+      await c.request('launch',{key:g.key,buildId:g.installedBuildId,version:g.installedVersion});
+      await c.after();
+      if(together)leave(libraryTogether);
+    },'',together);
   }
   function transferControls(parent,g){
     meter(parent,g);
@@ -186,22 +216,93 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     if(g.running)return el(parent,'strong','',status(g));
     if(g.update&&!g.revoked)button(parent,t('Обновить','Update'),()=>location(g),'primary');
     if(g.installed){
-      button(parent,g.update?t('Играть в текущую','Play current version'):t('Играть','Play'),()=>launch(g),g.update?'':'primary');
+      button(parent,g.update?t('Играть в текущую','Play current version'):t('Играть','Play'),()=>launch(g),g.update?'lib-start':'primary lib-start');
     }else if(!g.revoked&&!g.update)button(parent,t('Установить','Install'),()=>location(g),'primary');
   }
   function detail(key){
     returnTo={top:host.scrollTop,control:document.activeElement?.dataset.control};selected=key;
-    draw();void refresh();host.scrollTop=0;content.querySelector('h2')?.focus({preventScroll:true});
+    draw();void refresh();host.scrollTop=0;
+    const target=onTV()?content.querySelector('.lib-hero button:not(:disabled)'):content.querySelector('h2');
+    target?.focus({preventScroll:true});
   }
-  function hero(game,more){
-    const h=el(content,'section','lib-hero');
-    h.dataset.hero=game.key;art(h,game,true);
-    el(h,'small','',[channel(game),game.author,game.version,status(game)].filter(Boolean).join('   ·   '));
+  function hero(game,more,parent=content){
+    const h=el(parent,'section','lib-hero');
+    h.dataset.hero=game.key;
+    if(parent===content)art(h,game,true);
+    const top=el(h,'div','lib-byline');
+    el(top,'span','lib-kind',channel(game));
+    el(top,'span','',game.author);
+    el(top,'span','',game.version);
+    el(top,'span','lib-state',status(game));
     el(h,'h2','',game.title).tabIndex=-1;
+    const info=[game.genre,game.players&&t('Игроки · ','Players · ')+game.players,game.controls,fileSize(game.bytes)].filter(Boolean);
+    el(h,'div','lib-facts',info.join('   /   '));
     if(game.description)el(h,'p','',game.description);
     const line=el(h,'div','lib-line');mainAction(line,game);
+    if(game.trailer&&(game.online||game.own))button(line,t('Трейлер','Trailer'),()=>viewer(context(),game,game.art.length),'lib-start','trailer:'+game.key);
     if(more)button(line,t('Подробнее','Details'),()=>detail(game.key),'','hero:'+game.key);
     button(line,game.favorite?'★':'☆',guard(()=>call('favorite',game)),'lib-star','favorite:'+game.key).ariaLabel=game.favorite?t('Убрать из избранного','Remove from favorites'):t('В избранное','Add to favorites');
+  }
+  function showcase(items,position){
+    const shelf=el(content,'section','lib-showcase');
+    const strip=el(shelf,'div','lib-picker');
+    strip.ariaLabel=t('Выбор игры','Choose a game');
+    strip.setAttribute('role','group');
+    const stage=el(shelf,'div','lib-spotlight');
+    const featured=items.find(g=>g.key===tvPicks.get(tab))||items.find(g=>g.key===desktopPick)||
+      items.find(g=>g.installed&&g.lastPlayed)||items[0];
+    const tiles=[];
+    function display(game,tile){
+      if(stage.dataset.gameKey===game.key)return;
+      tvPicks.set(tab,game.key);
+      stage.dataset.gameKey=game.key;
+      stage.replaceChildren();
+      hero(game,true,stage);
+      for(const b of tiles)b.setAttribute('aria-current',String(tile===b));
+      const src=game.art?.[1]||game.art?.[0]||'';
+      const current=backdrop.dataset.custom==='true'?backdrop.lastElementChild?.querySelector('img')?.getAttribute('src'):'';
+      if(backdrop.dataset.gameKey!==game.key||current!==src){
+        const changed=backdrop.dataset.gameKey!==game.key;
+        backdrop.dataset.gameKey=game.key;backdrop.dataset.custom=String(!!src);
+        while(backdrop.childElementCount>1)backdrop.firstElementChild.remove();
+        art(backdrop,game,true);
+        const layer=backdrop.lastElementChild;
+        layer.classList.toggle('lib-arrive',changed);
+        const old=layer.previousElementSibling;
+        if(old){
+          const remove=()=>old.remove();
+          layer.addEventListener('animationend',remove,{once:true});
+          setTimeout(remove,550);
+        }
+      }
+      if(game.online&&Math.min(2,game.artCount)>game.art.length)queueArt();
+    }
+    for(const game of items){
+      const tile=button(strip,'',()=>detail(game.key),'lib-pick','pick:'+game.key);
+      tiles.push(tile);tile.dataset.game=game.key;
+      tile.title=tile.ariaLabel=game.title+' · '+status(game);
+      art(tile,game);
+      el(tile,'strong','',game.title);
+      if(game.update||game.favorite||game.transfer)el(tile,'span','lib-pick-mark',game.transfer?'↓':game.update?'↑':'★');
+      tile.onfocus=()=>display(game,tile);
+      tile.onpointermove=event=>{
+        if(event.pointerType!=='mouse'||!(event.movementX||event.movementY)||host.querySelector('dialog[open]')||
+            document.activeElement.matches('input,textarea,select')||tile===document.activeElement)return;
+        tile.focus({preventScroll:true});
+      };
+    }
+    const chosen=tiles[items.indexOf(featured)];
+    display(featured,chosen);
+    const centered=Math.max(0,chosen.offsetLeft-strip.offsetLeft-strip.clientWidth/2+chosen.offsetWidth/2);
+    strip.scrollLeft=position?.key===featured.key&&position.width===strip.clientWidth?position.left:centered;
+    strip.onscroll=queueArt;
+    strip.addEventListener('wheel',e=>{
+      if(e.ctrlKey||e.shiftKey||e.deltaX||!e.deltaY||strip.scrollWidth<=strip.clientWidth)return;
+      const before=strip.scrollLeft;
+      strip.scrollLeft+=e.deltaY*(e.deltaMode===1?32:e.deltaMode===2?strip.clientWidth:1);
+      if(strip.scrollLeft!==before)e.preventDefault();
+    },{passive:false});
+    focusGame=()=>strip.querySelector('[aria-current=true]')?.focus({preventScroll:true});
   }
   function details(g){
     button(content,t('← К библиотеке','← Back to library'),back,'quiet');
@@ -209,6 +310,7 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     const line=el(content,'div','lib-line lib-manage');
     const action=(op,label,fn=guard(()=>call(op,g)),style='')=>button(line,label,fn,style,op);
     if(g.installed){
+      if(libraryTogether&&!g.transfer)action('together',t('Играть вместе','Play together'),()=>g.running?leave(libraryTogether):launch(g,true));
       action('reveal',t('Открыть папку','Open folder'));
       if(!g.running&&!g.transfer){
         action('verify',t('Проверить файлы','Verify files'),guard(async()=>{
@@ -241,6 +343,7 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
         }));
       }
     }
+    gameGallery(content,context(),g);
     const meta=el(content,'div','lib-specs');
     for(const [label,value] of [
       [t('Автор','Publisher'),g.author],[t('Размер','Size'),fileSize(g.bytes)],
@@ -254,17 +357,6 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     for(const [label,value] of [[t('Об игре','About'),g.description],[t('Что изменилось','Release notes'),g.changes],[t('Системные требования','System requirements'),g.requirements]]){
       if(!value)continue;
       el(content,'h3','',label);el(content,'p','lib-text',value);
-    }
-    if(g.art?.length>2){
-      el(content,'h3','',t('Скриншоты','Screenshots'));
-      const gallery=el(content,'div','lib-gallery');
-      g.art.slice(2).forEach((src,i)=>{
-        const b=button(gallery,'',()=>{
-          const view=modal(host,g.title);view.dialog.classList.add('lib-zoom');
-          const picture=el(view.body,'img');picture.alt=g.title;picture.src=src;
-        },'lib-shot','screenshot'+i);
-        const thumb=el(b,'img');thumb.src=src;thumb.alt=t('Скриншот','Screenshot')+' '+(i+1);
-      });
     }
     if(g.own)button(content,t('Доступ к игре','Game access'),()=>access(g),'quiet','access');
     if(!g.revoked)button(content,t('Скопировать приглашение','Copy invitation'),guard(async()=>{
@@ -329,7 +421,11 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
       el(info,'small',g.update?'lib-update':'',status(g)+(g.sharing?' · '+t('Раздача','Sharing'):''));
       const actions=el(card,'div','lib-line');
       if(tab==='downloads'||g.transfer)mainAction(actions,g);
-      else if(g.update&&!g.running)button(actions,t('Обновить','Update'),()=>location(g),'primary','update:'+g.key);
+      else if(g.update&&!g.running&&!g.revoked)button(actions,t('Обновить','Update'),()=>location(g),'primary','update:'+g.key);
+      else if(g.installed&&!g.revoked&&!g.running){
+        const start=button(actions,t('Играть','Play'),()=>launch(g),'lib-start','play:'+g.key);
+        start.ariaLabel=t('Играть','Play')+' · '+g.title;
+      }
     }
   }
   function empty(none){
@@ -342,17 +438,22 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     if(none)button(actions,t('Создать игру','Create game'),()=>publish(),'primary');
     else button(actions,t('Сбросить фильтры','Reset filters'),()=>{tab='home';groupId=null;query.value='';draw();},'primary');
   }
-  function draw(){
-    const focused=host.contains(document.activeElement)?document.activeElement?.dataset.control:null;
+  function draw(restore=true){
+    const focused=restore&&host.contains(document.activeElement)?document.activeElement?.dataset.control:null;
     const top=host.scrollTop,enabled=!!data?.active&&!!profile;
     const g=data?.games.find(g=>g.key===selected);
     if(!g)selected=null;
+    const strip=restore&&content.querySelector('.lib-picker');
+    const position=strip&&{key:strip.querySelector('[aria-current=true]')?.dataset.game,left:strip.scrollLeft,width:strip.clientWidth};
+    focusGame=null;
+    host.classList.remove('lib-browsing');
     compact.textContent=list?t('Обложки','Covers'):t('Список','List');
     tabs.hidden=filters.hidden=!enabled||!!selected;
     create.hidden=!enabled;search.hidden=!enabled||!!selected;
     groupLine.hidden=!groupId||!enabled;
     groupLine.replaceChildren();tabs.replaceChildren();content.replaceChildren();
     if(!enabled){
+      backdrop.replaceChildren();delete backdrop.dataset.gameKey;
       el(content,'p','lib-text',!profile?t('Войдите в профиль LINK, чтобы открыть библиотеку.','Sign in to a LINK profile to open your library.'):data?t('Библиотека недоступна для этого профиля.','The library is unavailable for this profile.'):t('Открываем библиотеку…','Opening library…'));
       return;
     }
@@ -365,7 +466,7 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
       const games=data.games.filter(item=>(!groupId||item.groups?.includes(groupId))&&(!item.revoked||item.installed||item.own));
       for(const [id,label,match] of routes){
         const count=games.filter(match).length;
-        const b=button(tabs,label+(count&&['updates','downloads'].includes(id)?'  '+count:''),()=>{tab=id;draw();},'quiet',id);
+        const b=button(tabs,label+(count&&['updates','downloads'].includes(id)?'  '+count:''),()=>{tab=id;draw(!onTV());queueArt();if(onTV())focusGame?.();},'quiet',id);
         b.setAttribute('aria-pressed',String(tab===id));
       }
       const [,label,match]=routes.find(([id])=>id===tab);
@@ -373,14 +474,31 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
       const items=games.filter(match).filter(g=>[g.title,g.author,g.genre].some(s=>s?.toLowerCase().includes(q)))
         .sort((a,b)=>sort.value==='size'?b.bytes-a.bytes:sort.value==='name'?a.title.localeCompare(b.title):(b.lastPlayed||0)-(a.lastPlayed||0));
       if(!items.length)empty(!games.length);
-      else if(tab==='home'&&!q&&sort.value==='recent'){
-        const featured=items.find(g=>g.installed&&g.lastPlayed)||items.find(g=>g.update)||items[0];
+      else if(onTV()&&tab!=='downloads'){
+        host.classList.add('lib-browsing');
+        showcase(items,position);
+      }else if(tab==='home'&&!q&&sort.value==='recent'){
+        const featured=items.find(g=>g.key===desktopPick)||items.find(g=>g.installed&&g.lastPlayed)||items.find(g=>g.update)||items[0];
         hero(featured,true);
+        if(items.length>1){
+          const pos=items.indexOf(featured);
+          const pager=el(content.querySelector('.lib-hero'),'div','lib-pager');
+          for(const direction of [-1,1]){
+            if(direction===1)el(pager,'span','',(pos+1)+' / '+items.length);
+            const name=direction===1?t('Следующая игра','Next game'):t('Предыдущая игра','Previous game');
+            const change=button(pager,direction===1?'›':'‹',()=>{
+              desktopPick=items[(pos+direction+items.length)%items.length].key;
+              draw();queueArt();
+            },'','page:'+direction);
+            change.title=change.ariaLabel=name;
+          }
+        }
         const rest=items.filter(g=>g!==featured);
         section(t('Моя коллекция','My collection'),rest.sort((a,b)=>Number(!!b.update)-Number(!!a.update)));
 
       }else section(label,items);
     }
+    if(!focusGame){backdrop.replaceChildren();delete backdrop.dataset.gameKey;}
     if(focused&&!host.querySelector('dialog[open]'))[...host.querySelectorAll('button')].find(b=>b.dataset.control===focused)?.focus({preventScroll:true});
     host.scrollTop=top;
   }
@@ -390,7 +508,7 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     let loadingArt=false;
     try{
       const visible=[...content.querySelectorAll('[data-game]')].filter(el=>{
-        const box=el.getBoundingClientRect();return box.bottom>=-200&&box.top<=innerHeight+200;
+        const box=el.getBoundingClientRect();return box.bottom>=-200&&box.top<=innerHeight+200&&box.right>=-200&&box.left<=innerWidth+200;
       }).map(el=>el.dataset.game);
       const hero=content.querySelector('[data-hero]')?.dataset.hero;
       const next=await api.library({op:'list',visible,selected,hero});
@@ -419,11 +537,13 @@ export function libraryPanel({$,api,openChat,openGroup,openRoom,openGame}){
     const changed=profile!==identity;
     active=shown;host.hidden=!shown;profile=identity;++epoch;++pending;clearTimeout(timer);
     if(!shown||changed){
+      clearTimeout(artTimer);backdrop.replaceChildren();delete backdrop.dataset.gameKey;host.classList.remove('lib-browsing');
       if(document.fullscreenElement===host)document.exitFullscreen().catch(()=>{});
       for(const d of host.querySelectorAll('dialog[open]'))d.close();
       error.replaceChildren();message.replaceChildren();last='';data=null;content.replaceChildren();
     }
     if(changed){
+      tvPicks.clear();desktopPick=focusGame=null;
       selected=groupId=returnTo=null;query.value='';tab='home';badge.hidden=true;
     }
     if(shown){draw();void refresh(true);}
