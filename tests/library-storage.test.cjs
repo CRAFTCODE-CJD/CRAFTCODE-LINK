@@ -267,3 +267,113 @@ test('film requests enforce publication access, exact offsets and integrity befo
   row.revoked=true;
   await assert.rejects(get({}));
 });
+
+async function installedCopies(t){
+  const f=await fixture(t),{lib,first}=f;
+  const author=seed(),gameId=randomUUID();
+  const common=Buffer.from('same');
+  let key,project,previous;
+  for(const revision of [1,2]){
+    const data=[common,Buffer.from('rev'+revision)];
+    const files=data.map((b,i)=>({path:i?'Version.txt':'Demo.exe',size:b.length,sha:digest(b),parts:[digest(b)]}));
+    const build={entry:'Demo.exe',platform:'win32-x64',files,bytes:8};
+    const e=publish(author,{gameId,revision,card,build});
+    key=keyOf(e.envelope.header);
+    project=await lib.project(first,key);
+    const id=randomUUID(),dir=path.join(project.versions,id);
+    await fs.mkdir(dir);
+    for(const [i,b] of data.entries()){
+      await project.store.put(digest(b),b);
+      await fs.writeFile(path.join(dir,files[i].path),b);
+    }
+    await lib.writeDocument(project.dir,e.envelope.header.buildId,e.document);
+    const current={id,version:String(revision),build,buildId:e.envelope.header.buildId};
+    lib.commit(key,{own:false,rootId:first,envelope:e.envelope,current,previous});
+    previous=current;
+  }
+  return {...f,project,key,common,row:lib.rows.get(key)};
+}
+
+test('library preview never deletes; cleanup keeps saves, version history, offline moves and verified reads',async t=>{
+  const {lib,run,key,project,row,common,second}=await installedCopies(t);
+  const own=await run('cache-size');
+  assert.equal(own.bytes,12);
+  assert.equal((await fs.readdir(project.store.directory)).length,3);
+  const save=path.join(project.versions,row.current.id,'save.dat');
+  await fs.writeFile(save,'custom');
+  const unrelated=path.join(project.store.directory,digest(Buffer.from('unrelated')));
+  await fs.writeFile(unrelated,'unrelated');
+  await assert.rejects(run('clear-cache',{token:randomUUID()}),/BUSY/);
+  const done=await run('clear-cache',{token:own.token});
+  assert.deepEqual(done,{bytes:12,games:1,skipped:0,token:null});
+  await assert.rejects(run('clear-cache',{token:own.token}),/BUSY/);
+  assert.equal((await run('cache-size')).bytes,0);
+  assert.equal(await fs.readFile(save,'utf8'),'custom');
+  assert.deepEqual(await fs.readdir(project.store.directory),[path.basename(unrelated)]);
+  const edition=await lib.edition(lib.rows.get(key));
+  assert.deepEqual(await edition.store.read(digest(common),4),common);
+  await run('rollback',{key});
+  assert.deepEqual(await run('verify',{key}),{valid:true});
+  await run('move',{key,rootId:second});
+  assert.deepEqual(await run('verify',{key}),{valid:true});
+  assert.equal((await fs.readdir((await lib.project(second,key)).store.directory)).length,0);
+  assert.equal(await fs.readFile(save,'utf8'),'custom');
+  await run('rollback',{key});
+  assert.deepEqual(await run('verify',{key}),{valid:true});
+  await run('remove',{key});
+  assert.equal(await fs.readFile(unrelated,'utf8'),'unrelated');
+});
+
+test('cleanup skips publishers, jobs, changed selections, paused downloads, modified files and hard links',async t=>{
+  const {lib,run,key,project,row,common,release,install}=await installedCopies(t);
+  const author=await release('1');await install(author);
+  for(const status of ['sharing','task','running','jobs','changed']){
+    const {token,bytes}=await run('cache-size');assert.equal(bytes,12);
+    if(status==='sharing')row.sharing=true;
+    if(status==='task')row.task={status:'paused'};
+    if(status==='running')lib.running.set(key,true);
+    if(status==='jobs')lib.jobs.set(key,{});
+    if(status==='changed')lib.commit(key,{...row});
+    assert.equal((await run('clear-cache',{token})).bytes,0);
+    row.sharing=false;row.task=null;lib.running.delete(key);lib.jobs.delete(key);lib.commit(key,row);
+  }
+  await fs.writeFile(path.join(project.versions,row.current.id,'Demo.exe'),'edit');
+  assert.equal((await run('clear-cache',await run('cache-size'))).bytes,0);
+  assert.equal(await fs.readFile(project.store.file(digest(common)),'utf8'),'same');
+  const link=path.join(project.dir,'extra-copy');
+  await fs.link(project.store.file(digest(common)),link);
+  assert.equal((await run('cache-size')).bytes,0);
+  assert.equal(await fs.readFile(link,'utf8'),'same');
+  assert.equal(lib.jobs.size,0);
+});
+
+test('compact games after restart reuse installed bytes offline and never serve a changed block',async t=>{
+  const {lib,run,project,key,row,common}=await installedCopies(t);
+  const review=await run('cache-size');
+  assert.equal((await run('clear-cache',review)).bytes,12);
+  await lib.close();
+  assert.equal(lib.cacheReview,null);assert.equal(lib.editions.size,0);
+  const again=new Library(lib.s);
+  t.after(()=>again.close());await again.recovered;
+  const edition=await again.edition(again.rows.get(key));
+  const plan=()=>require('../src/library/install.cjs').plan(edition.store,edition.build);
+  assert.equal((await plan()).download,0);
+  assert.deepEqual(await edition.store.read(digest(common),4),common);
+  await fs.writeFile(path.join(project.versions,row.current.id,'Demo.exe'),'edit');
+  assert.equal((await plan()).download,4);
+  await assert.rejects(edition.store.read(digest(common),4),{code:'ENOENT'});
+});
+
+test('only the active cleanup ticket can interrupt deletion and the next scan can resume',async t=>{
+  const {lib,run,project}=await installedCopies(t);
+  const review=await run('cache-size');
+  const removing=run('clear-cache',review);
+  assert.equal(await run('stop-cache',{token:randomUUID()}),null);
+  assert.deepEqual(await run('cache-progress',review),{bytes:0,stopping:false});
+  assert.deepEqual(await run('stop-cache',review),{bytes:0,stopping:true});
+  assert.equal((await removing).stopped,true);
+  assert.equal(lib.cleaning,null);assert.equal(lib.jobs.size,0);
+  assert.equal(await run('cache-progress',review),null);
+  assert.equal((await fs.readdir(project.store.directory)).length,3);
+  assert.equal((await run('clear-cache',await run('cache-size'))).bytes,12);
+});

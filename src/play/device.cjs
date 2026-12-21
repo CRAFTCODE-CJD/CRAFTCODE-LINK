@@ -76,18 +76,19 @@ function openDevice({target,mode,slot,signal,lost},launch=spawn){
     child.stdin.write(JSON.stringify(target)+'\n'+JSON.stringify({mode,slot})+'\n');
   });
 }
-function availableSeats(target,launch=spawn){
+function availableSeats(target,signal,launch=spawn){
   return new Promise(resolve=>{
-    if(!validOwner(target))return resolve(null);
+    if(signal?.aborted||!validOwner(target))return resolve(null);
     const child=launch(adapter,[],opts);
     let status='',done=false;
+    const abort=()=>finish(null);
     const finish=value=>{
       if(done)return;
-      done=true;clearTimeout(timer);
+      done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);
       if(child.exitCode===null)child.kill();
       resolve(value);
     };
-    const timer=setTimeout(()=>finish(null),1700);
+    const timer=setTimeout(abort,1700);
     for(const io of [child,child.stdin,child.stdout])io.once('error',()=>finish(null));
     child.stdout.setEncoding('ascii');
     child.stdout.on('data',data=>{status+=data;if(status.length>32)finish(null);});
@@ -95,6 +96,7 @@ function availableSeats(target,launch=spawn){
       const match=code===0&&/^seats (\d|1[0-5])$/.exec(status.trim());
       finish(match?Number(match[1]):code===0&&status.trim()==='turn'?'turn':code===0&&status.trim()==='unsupported'?'unsupported':null);
     });
+    signal?.addEventListener('abort',abort,{once:true});
     child.stdin.end(JSON.stringify(target)+'\n'+JSON.stringify({mode:'seats',slot:1})+'\n');
   }).catch(()=>null);
 }

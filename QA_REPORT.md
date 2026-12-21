@@ -1,5 +1,11 @@
 # CRAFTCODE LINK QA
 
+## 0.9.1 · Windows
+
+- PASS on a Windows test window. Six consecutive overlay hotkey registrations succeeded. All twelve tracked window and seat helpers exited. Two local clients exchanged 66 input commands and decoded 50 feedback frames. See the [Play together test log](docs/REMOTE_PLAY_QA_RU.md).
+- PASS for cache review, cancellation, stopping an active cleanup, offline reuse after restart, rollback, moving a game and preserving unrelated files. Russian and English help and keyboard controls were exercised on isolated profiles.
+- NOT TESTED on two separate PCs with physical controllers for this build. Play together remains in beta.
+
 ## 0.8.0 (2026-12-13)
 
 - PASS on one Windows PC with isolated profiles. [Games and media QA](docs/LIBRARY_QA_RU.md) covers real ZIP publication, private invitation, install, confirmed launch, repair, cached update, rollback and removal. A separate TLS test transferred only the changed final block.

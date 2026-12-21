@@ -64,11 +64,15 @@ export function armGameSurface({element,video,mode,sample,stop,live,controller,t
   let keepAlive,disposed=false,mask=0,xy=[32768,32768],last=-Infinity,frame,neutral=mode!=='pad'&&!mapped,padMask=0;
   let previous=null,moveTimer=null,pointer=null;
   // 12 ms keeps continuous pointer/axis motion inside the 88 Hz budget.
-  const motionInterval=12;
+  const motionInterval=12,captured=new Set();
   const cancel=new AbortController(),on=(kind,fn)=>element.addEventListener(kind,fn,{signal:cancel.signal});
   function close(){
     if(disposed)return;
-    disposed=true;preview?.(null);clearInterval(keepAlive);clearTimeout(moveTimer);cancel.abort();cancelAnimationFrame(frame);element.hidden=true;
+    disposed=true;clearInterval(keepAlive);clearTimeout(moveTimer);cancel.abort();cancelAnimationFrame(frame);
+    for(const id of captured){
+      try{if(element.hasPointerCapture(id))element.releasePointerCapture(id);}catch{} // Already detached.
+    }
+    captured.clear();pointer=null;element.hidden=true;preview?.(null);
   }
   function release(reason='focus'){if(!disposed){close();stop(reason);}}
   function scheduleMove(){
@@ -146,7 +150,7 @@ export function armGameSurface({element,video,mode,sample,stop,live,controller,t
   on('click',e=>e.stopPropagation());
   if(mode==='pointer'||mode==='both'){
     on('contextmenu',e=>e.preventDefault());
-    const neutralPointer=()=>{if(mask&3){mask&=~3;report();}};
+    const neutralPointer=e=>{captured.delete(e.pointerId);if(mask&3){mask&=~3;report();}};
     on('pointercancel',neutralPointer);
     on('lostpointercapture',neutralPointer);
     // Raw movement can precede the compositor's coalesced pointermove.
@@ -164,7 +168,8 @@ export function armGameSurface({element,video,mode,sample,stop,live,controller,t
       const p=point(video,e.clientX,e.clientY),bit=e.button===0?1:2;
       if(name==='pointerdown'){
         if(!p)return;
-        element.setPointerCapture(e.pointerId);mask|=bit;
+        try{element.setPointerCapture(e.pointerId);}catch{return;}
+        captured.add(e.pointerId);mask|=bit;
       }else mask&=~bit;
       if(!p&&pointer)xy=point(video,...pointer)||xy;
       pointer=null;xy=p||xy;report();

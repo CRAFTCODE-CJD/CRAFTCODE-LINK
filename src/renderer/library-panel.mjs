@@ -4,6 +4,31 @@ import {publisher} from './library-publish.mjs';
 import {bigScreen} from './library-pad.mjs';
 import {fileSize} from './transfer-progress.mjs';
 
+async function clearGameCache(prompt,request,review){
+  const ticket={token:review.token};
+  const box=el(prompt.body,'div','lib-cache-work');
+  const gauge=el(box,'progress');gauge.max=review.bytes;gauge.value=0;
+  gauge.ariaLabel=t('Освобождено','Freed');
+  const text=el(box,'small','',t('Сверяем копии…','Verifying copies…'));
+  const stop=button(box,t('Остановить','Stop'),async()=>{
+    stop.disabled=true;
+    try{await request('stop-cache',ticket);}
+    catch{stop.disabled=false;}
+  },'','stop-cache');
+  stop.focus();
+  let timer;
+  const progress=async()=>{
+    const state=await request('cache-progress',ticket).catch(()=>null);
+    if(!state||!box.isConnected)return;
+    gauge.value=state.bytes;
+    text.textContent=state.stopping?t('Останавливаем…','Stopping…'):t('Освобождено ','Freed ')+fileSize(state.bytes);
+    timer=setTimeout(progress,400);
+  };
+  timer=setTimeout(progress,300);
+  try{return await request('clear-cache',ticket);}
+  finally{clearTimeout(timer);box.remove();}
+}
+
 export function libraryPanel({$,api,libraryTogether,openChat,openGroup,openRoom,openGame}){
   const host=$('libraryPage'),badge=$('libraryBadge');
   const backdrop=el(host,'div','lib-backdrop');
@@ -148,6 +173,37 @@ export function libraryPanel({$,api,libraryTogether,openChat,openGroup,openRoom,
     button(ui.body,t('Добавить папку','Add folder'),()=>guarded(ui,async()=>{
       const root=await request('add-root');if(root){showRoot(root);await after();}
     }));
+    const cache=el(ui.body,'section','lib-cache-review');
+    const heading=t('Кэш игр','Game cache');
+    el(cache,'h3','',heading);
+    el(cache,'p','',t('Проверим, какие части загрузок уже есть в установленных играх. Ваши публикации, сохранения и версии для отката останутся на месте.','Check which downloaded parts are already present in installed games. Your publications, saves and rollback versions stay in place.'));
+    const line=el(cache,'div','lib-line');
+    const result=el(line,'small','',t('Проверка по запросу','Check on demand'));
+    result.setAttribute('role','status');
+    const skipped=n=>n?t(' · Пропущено игр: ',' · Games skipped: ')+n:'';
+    const scan=button(line,t('Проверить кэш','Check cache'),()=>guarded(ui,async()=>{
+      result.textContent=t('Ищем копии…','Looking for copies…');
+      let review;
+      try{review=await request('cache-size');}
+      catch(e){result.textContent=t('Проверка не завершена','Check incomplete');throw e;}
+      if(!review.bytes){
+        result.textContent=t('Нет лишних копий','No redundant copies')+skipped(review.skipped);return;
+      }
+      const amount=t('Можно освободить до ','Free up to ')+fileSize(review.bytes);
+      result.textContent=amount+skipped(review.skipped);
+      if(!ui.dialog.open)return;
+      const prompt=confirm(host,heading,body=>{
+        el(body,'h3','',amount);
+        el(body,'p','lib-confirm-text',t('Игр с копиями: ','Games with copies: ')+review.games+skipped(review.skipped));
+        el(body,'p','lib-confirm-text',t('LINK сверит данные и удалит только совпадающие копии. Запущенные игры, раздачи и незаконченные загрузки пропускаются. Для восстановления повреждённых файлов позже может понадобиться автор в сети.','LINK verifies each copy before removing it. Running games, active shares and unfinished downloads are skipped. Repairing damaged files later may require the publisher to be online.'));
+      },t('Очистить кэш','Clear cache'),async()=>{
+        const cleared=await clearGameCache(prompt,request,review);
+        result.textContent=(cleared.stopped?t('Остановлено · ','Stopped · '):'')+
+          t('Освобождено ','Freed ')+fileSize(cleared.bytes)+skipped(cleared.skipped);
+        await after();
+      });
+      prompt.dialog.addEventListener('close',()=>scan.focus(),{once:true});
+    }),'quiet','cache-review');
     el(ui.body,'h3','',t('Фоновая передача','Background transfers'));
     const limits=data.limits||{};
     const speed=field(ui.body,t('Лимит, КиБ/с · 0 без ограничения','Limit, KiB/s · 0 for unlimited'),'kib',limits.kib||0,'number');

@@ -56,11 +56,12 @@ function createOverlay(options,watch=watchGame){
   const {target,lobby,status}=options;
   if(!lobby)return null;
   const {BrowserWindow,screen}=require('electron');
-  let opening=false,win=null,rect=null,closed=false,timer=null,generation=0;
+  let opening=false,win=null,rect=null,closed=false,timer=null,generation=0,checking=null;
   let suspended=false,restorePanel=null,left=false;
   function hide(){
     suspended=false;restorePanel=null;
     generation++;opening=false;
+    checking?.abort();checking=null;
     clearInterval(timer);timer=null;
     const old=win;win=null;
     if(old&&!old.isDestroyed())old.destroy();
@@ -76,7 +77,9 @@ function createOverlay(options,watch=watchGame){
       y:Math.max(work.y,Math.min(area.y+16,work.y+work.height-h))};
   }
   async function show(ticket){
-    const seats=await availableSeats(target);
+    const request=new AbortController();checking=request;
+    const seats=await availableSeats(target,request.signal);
+    if(checking===request)checking=null;
     if(ticket!==generation||!rect||closed)return;
     if(seats!=='turn'&&!Number.isInteger(seats)){status('unavailable');return;}
     const model=panelModel(options,seats);
@@ -137,6 +140,7 @@ function createOverlay(options,watch=watchGame){
     if(closed)return;
     if(kind==='active'||kind==='busy'||kind==='inactive')options.foreground?.(kind!=='inactive');
     if(kind==='unavailable')options.gone?.();
+    if(closed)return;
     if(kind==='toggle'){
       if(!rect)return;
       if(win||opening){opening=false;hide();return;}
@@ -172,7 +176,11 @@ function createOverlay(options,watch=watchGame){
   if(!listener)return null;
   return {
     park(){hide();rect=null;listener.park?.();},
-    close(){closed=true;hide();listener.close();}
+    close(){
+      if(closed)return;
+      closed=true;rect=null;
+      try{hide();}finally{listener.close();}
+    }
   };
 }
 module.exports={createOverlay,panelModel};

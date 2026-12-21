@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mappedButtons,gamepadState} from '../src/renderer/play-input.mjs';
+import {mappedButtons,gamepadState,armGameSurface} from '../src/renderer/play-input.mjs';
 import {playbackArgs,createGraphics} from '../src/graphics.cjs';
 import {EventEmitter} from 'node:events';
 import {input} from '../src/play/protocol.cjs';
@@ -126,4 +126,52 @@ test('native remap keeps trigger pressure separate and applies per-stick radial 
   assert.deepEqual(normalize(p).buttons,defaults().buttons);
   assert.deepEqual(axes(NaN,1,0),[0,0]);
   assert.ok(Math.abs(Math.hypot(...axes(1,1,.25))-1)<1e-8);
+});
+
+test('guest teardown releases held pointer, animation frame and all handlers without sending late input',async t=>{
+  const handlers=new Map(),captured=new Set(),sent=[],frames=new Set();
+  const element={
+    focus(){},addEventListener(kind,listener,{signal}){
+      handlers.set(kind,listener);
+      signal.addEventListener('abort',()=>handlers.delete(kind),{once:true});
+    },
+    setPointerCapture:id=>captured.add(id),hasPointerCapture:id=>captured.has(id),
+    releasePointerCapture:id=>captured.delete(id)
+  };
+  const globals={
+    window:{isSecureContext:false},document:{activeElement:element,hasFocus:()=>true},
+    requestAnimationFrame:cb=>{frames.add(cb);return cb;},
+    cancelAnimationFrame:cb=>frames.delete(cb)
+  };
+  for(const [key,value] of Object.entries(globals)){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  const video={videoWidth:100,videoHeight:100,getBoundingClientRect:()=>({left:0,top:0,width:100,height:100})};
+  const close=armGameSurface({element,video,mode:'pointer',sample:v=>sent.push(v),live:()=>true,stop:()=>assert.fail()});
+  t.after(close);
+  handlers.get('pointerdown')({isTrusted:true,button:0,pointerId:7,clientX:10,clientY:20,preventDefault(){},stopPropagation(){}});
+  assert(captured.has(7));assert.equal(sent[0][0],1);assert.equal(frames.size,1);
+  close();close();await Promise.resolve();
+  assert(element.hidden);assert.equal(captured.size+handlers.size+frames.size,0);
+  assert.equal(sent.length,1);
+});
+
+test('closing a play wire frees both channels even after the room bridge has shut down',async()=>{
+  const {PlayWire}=await import('../src/renderer/play-wire.mjs');
+  const closed=[];
+  const pc={connectionState:'connected',iceConnectionState:'connected',
+    createDataChannel:(label,args)=>({label,...args,readyState:'open',close(){
+      closed.push(label);if(closed.length===1)throw Error('already gone');
+    }})};
+  const wire=new PlayWire({host:true,pc,peer:'guest',current:()=>true,notify:event=>{
+    if(event.op==='drop')throw Error('bridge closed');
+  }});
+  wire.create();
+  const lanes=[...wire.lanes.values()];
+  assert(wire.live());wire.close();wire.close();
+  assert.equal(wire.channel,'');assert.equal(wire.lanes.size,0);
+  assert.equal(new Set(closed).size,2);
+  for(const lane of lanes)for(const key of ['onclose','onmessage','onopen','onerror'])assert.equal(lane[key],null);
 });

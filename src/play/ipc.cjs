@@ -5,9 +5,19 @@ const {validOwner,identical}=require('../window-sources.cjs');
 const stopKey='Control+Shift+F9';
 
 function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),open=openDevice,seats=availableSeats,overlay}){
-  let pending=null,activeToken='',timer=null,registered=false,probe=null,panel=null,overlayState='',snapshot;
+  let pending=null,expiry=null,activeToken='',timer=null,registered=false,probe=null,panel=null,overlayState='',snapshot;
+  function clearPending(){
+    clearTimeout(expiry);expiry=null;pending=null;
+  }
+  function expireSelection(){
+    clearPending();
+    if(!session.sharing)session.select(null);
+  }
   function closePanel(){
-    const old=panel;panel=null;overlayState='';old?.close();
+    // Invalidate callbacks before destroying the native window and its watcher.
+    const old=panel;panel=null;activeToken='';overlayState='';
+    probe?.controller.abort();probe=null;
+    try{old?.close();}catch{} // The game or overlay may have already exited.
   }
   function offer(peer,channel,mode,slot){
     if(!session.sharing||overlay&&!panel)return false;
@@ -21,10 +31,10 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
     const token=activeToken;
     const valid=()=>token&&token===activeToken&&!!session.target;
     try{
-      panel=overlay({target:session.target,
+      const next=overlay({target:session.target,
         read:()=>valid()?snapshot:null,
         foreground:active=>{if(valid())session.hostState(session.sharing,active);},
-        gone:()=>{if(valid()){session.stopAll('window');session.select(null);}},
+        gone:()=>{if(valid()){closePanel();session.stopAll('window');session.select(null);}},
         offer:(peer,channel,mode,slot)=>valid()&&offer(peer,channel,mode,slot),
         revoke:(peer,grant)=>{if(valid())session.stop(peer,grant);},
         status:value=>{
@@ -32,7 +42,10 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
           overlayState=value;session.notify();
         }
       });
+      if(!valid()){next?.close();return;}
+      panel=next;
     }catch{panel=null;}
+    if(!valid())return;
     if(!panel){
       overlayState='unavailable';
       // Without a window watcher there is no trustworthy resume event.
@@ -60,22 +73,25 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
     }
   });
   const poll=()=>{
-    if(pending&&now()>=pending.until){pending=null;if(!session.sharing)session.select(null);}
+    if(pending&&now()>=pending.until)expireSelection();
     session.poll();
     if(activeToken&&!session.sharing&&![...session.peers.values()].some(e=>e.grant)){
-      closePanel();activeToken='';probe=null;session.select(null);
+      closePanel();session.select(null);
     }
     if(!session.peers.size){clearInterval(timer);timer=null;}
   };
   function reset(){
-    closePanel();pending=null;probe=null;activeToken='';clearInterval(timer);timer=null;
+    closePanel();clearPending();clearInterval(timer);timer=null;
     session.close();unregister();
   }
   function selection(token,owner){
     const same=!session.sharing&&identical(session.target,owner);
-    closePanel();activeToken='';probe=null;
+    closePanel();clearPending();
     if(!same)session.select(null);
-    pending=validOwner(owner)?{token,owner,until:now()+15000}:null;
+    if(validOwner(owner)){
+      pending={token,owner,until:now()+15000};
+      expiry=setTimeout(expireSelection,15000);expiry.unref();
+    }
   }
   handle('play',raw=>{
     if(!raw||typeof raw!=='object')return false;
@@ -85,27 +101,30 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
       activeToken=pending.token;
       if(identical(session.target,pending.owner))session.hostState(true,false);
       else session.select(pending.owner);
-      pending=null;startPanel();
+      clearPending();startPanel();
       return true;
     }
     if(op==='seats'){
       const target=session.target;
       if(!target||!activeToken||raw.token!==activeToken||!focused())return null;
       if(probe?.target===target&&now()-probe.at<1000)return probe.result;
-      const result=Promise.resolve(seats(target)).then(value=>session.target===target&&activeToken===raw.token?value:null);
-      probe={target,result,at:now()};
+      probe?.controller.abort();
+      const controller=new AbortController();
+      const result=Promise.resolve(seats(target,controller.signal)).then(value=>
+        !controller.signal.aborted&&session.target===target&&activeToken===raw.token?value:null,()=>null);
+      probe={target,result,controller,at:now()};
       return result;
     }
     if(op==='park'){
       if(!activeToken||raw.token!==activeToken||!session.sharing)return false;
       if(![...session.peers.values()].some(e=>e.grant?.retain&&e.grant.phase!=='offered')){
-        closePanel();activeToken='';probe=null;session.select(null);return true;
+        closePanel();session.select(null);return true;
       }
       session.hostState(false,session.foreground);panel?.park?.();return true;
     }
     if(op==='end'){
       if(!activeToken||raw.token!==activeToken)return false;
-      closePanel();activeToken='';probe=null;session.select(null);return true;
+      closePanel();session.select(null);return true;
     }
     if(op==='emergency'){emergency();return true;}
     if(typeof peer!=='string'||!peer.length||peer.length>128)return false;

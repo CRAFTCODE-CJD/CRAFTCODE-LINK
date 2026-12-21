@@ -65,6 +65,17 @@ async function command(lib,raw,io){
     }
     return true;
   }
+  if(op==='cache-size')return storage.cacheReview(lib);
+  if(op==='cache-progress'||op==='stop-cache'){
+    const task=lib.cleaning;
+    if(!task?.token||task.token!==raw.token)return null;
+    if(op==='stop-cache')task.stop=true;
+    return {bytes:task.bytes,stopping:task.stop};
+  }
+  if(op==='clear-cache'){
+    if(typeof raw.token!=='string'||raw.token.length!==36)fail();
+    return storage.cacheReview(lib,raw.token);
+  }
   if(op==='limits'){
     const {kib,pausePlaying,pauseStreaming}=raw;
     if(!Number.isInteger(kib)||kib<0||kib>1048576||typeof pausePlaying!=='boolean'||typeof pauseStreaming!=='boolean')fail();
@@ -126,6 +137,7 @@ async function command(lib,raw,io){
   if(op==='favorite'){row.favorite=!row.favorite;lib.save();return true;}
   if(op==='revoke'&&row.own){lib.withdrawn(key);lib.network.notify();return true;}
   if(op==='share'&&!row.own&&row.current&&!row.revoked){
+    if(!row.sharing&&lib.jobs.has(key))busy();
     row.sharing=!row.sharing;lib.save();
     await Promise.resolve().then(()=>lib.network.volunteer(row)).catch(()=>{});return true;
   }

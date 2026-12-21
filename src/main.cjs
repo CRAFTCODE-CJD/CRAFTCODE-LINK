@@ -313,7 +313,10 @@ function registerIPC() {
     changed:state=>sendEvent({type:'release-updated',state}),announce:version=>!currentRoom&&!roomTransition&&trayController?.offerUpdate(version),
     openExternal:url=>shell.openExternal(url)});
   if(storageLocationController){
-    const storageControls=require('./storage-controls.cjs').createStorageControls({location:storageLocationController,session:()=>mainWindow.webContents.session,updates,openDirectory:folder=>shell.openPath(folder),
+    const {createStorageControls,trimHttpCache}=require('./storage-controls.cjs');
+    const sessionActive=()=>!!(updateBlocker()||direct.gameRoom);
+    void trimHttpCache(session.defaultSession,()=>quitting||sessionActive());
+    const storageControls=createStorageControls({location:storageLocationController,session:()=>mainWindow.webContents.session,updates,openDirectory:folder=>shell.openPath(folder),
       pendingDownloads:()=>pendingDownloads(false),discardPartials:()=>direct.discardUnfinishedDownloads(),
       confirmDiscardPartials:async()=>{
         const answer=await dialog.showMessageBox(mainWindow,{type:'warning',buttons:[tr('Отмена'),tr('Удалить незавершённые загрузки')],defaultId:0,cancelId:0,
@@ -322,7 +325,7 @@ function registerIPC() {
         return answer.response===1;
       },
       restart:async()=>{mainWindow.webContents.session.flushStorageData();app.relaunch();app.quit();},
-      sessionActive:()=>!!(updateBlocker()||direct.gameRoom)});
+      sessionActive});
     handle('storage',raw=>storageControls.command(raw));
   }
   const publicLookups=()=>direct?.allowsPublicLookup()===true;
@@ -726,10 +729,9 @@ async function createWindow() {
   contents.on('will-navigate', (event) => event.preventDefault());
   contents.on('will-frame-navigate', (event) => event.preventDefault());
   contents.on('will-attach-webview', (event) => event.preventDefault());
-  contents.on('did-start-navigation',(_,url,inPlace,main)=>{if(main&&!inPlace)gameCapture.stop();});
+  contents.on('did-start-navigation',(_,url,inPlace,main)=>{if(main&&!inPlace)clearCapture();});
   contents.on('render-process-gone', () => {
-    gameCapture.stop();
-    play?.reset();
+    clearCapture();
     direct?.endGame();closeRoom().catch(() => {}); // Renderer died: tear down all live network access.
   });
   configurePermissions(appSession);

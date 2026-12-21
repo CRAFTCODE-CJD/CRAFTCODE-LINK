@@ -132,7 +132,10 @@ class Library{
     const dir=await subdir(await this.root(rootId),hashText(key).slice(0,32));
     const store=new BlockStore(await subdir(dir,'blocks'));
     const versions=await subdir(dir,'versions');
-    return {dir,store,versions};
+    const project={dir,store,versions};
+    const row=this.rows.get(key);
+    if(row?.rootId===rootId)require('./storage-ops.cjs').compactStore(project,row);
+    return project;
   }
   async draft(source,rootId,onProgress,cancel){
     if(this.drafts.size>=2)busy();
@@ -307,6 +310,7 @@ class Library{
         const current=task.repair?{...row.current,id:installed.id}:{id:installed.id,build:p.build,buildId:h.buildId,version:h.card.version};
         const retired=task.repair?row.current:row.previous;
         this.commit(key,{...row,current,previous:task.repair?row.previous:row.current,archive:[...(row.archive||[]),...(retired?[retired]:[])],rootId:task.rootId,task:null});
+        this.editions.delete(key);
         await require('./storage-ops.cjs').prune(this,key,this.rows.get(key),p,job).catch(()=>{});
       }catch(error){
         if(!signal.aborted&&!this.closed&&this.rows.get(key)===row&&row.task===task){
@@ -323,10 +327,11 @@ class Library{
     job.promise=this.track(run());job.promise.catch(()=>{});return true;
   }
   async close(){
-    this.closed=true;this.shutdown.abort();this.network.close();
+    this.closed=true;this.cacheReview=null;this.shutdown.abort();this.network.close();
     for(const job of this.jobs.values())job.controller.abort();
     await Promise.allSettled([...this.pending]);
     await Promise.allSettled([...this.drafts.keys()].map(id=>this.discard(id)));
+    this.editions.clear();this.art.clear();
   }
 }
 module.exports={Library};

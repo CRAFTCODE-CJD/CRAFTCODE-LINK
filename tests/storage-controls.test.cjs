@@ -59,3 +59,19 @@ test('discarding unfinished downloads requires native local consent and rechecks
   assert.equal(result.discardedPartials,true);assert.equal(result.pendingDownloads,1);
   assert.deepEqual(calls,['confirm','confirm','confirm','discard']);
 });
+
+test('startup maintenance trims only oversized HTTP cache, skips sessions and tolerates a disappearing session',async()=>{
+  const {trimHttpCache}=require('../src/storage-controls.cjs');
+  const limit=128*1024**2;
+  let active=false,cleared=0,bytes=limit;
+  const session={getCacheSize:async()=>bytes,clearCache:async()=>{cleared++;bytes=0;}};
+  const trim=()=>trimHttpCache(session,()=>active);
+  assert.equal(await trim(),false);
+  bytes++;active=true;assert.equal(await trim(),false);
+  active=false;const pending=trim();active=true;
+  assert.equal(await pending,false);assert.equal(cleared,0);
+  active=false;assert.equal(await trim(),true);
+  assert.equal(await trim(),false);assert.equal(cleared,1);
+  session.getCacheSize=async()=>{throw Error('closed');};
+  assert.equal(await trim(),false);assert.equal(cleared,1);
+});

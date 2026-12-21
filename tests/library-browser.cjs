@@ -30,6 +30,13 @@ module.exports=async function checkLibrary(page,lang,people){
       if(profile!==me)throw Error('Missing profile');
       window.operations.push(raw);
       const g=games.find(x=>x.key===key);
+      if(op==='cache-size')return {bytes:212345678,games:2,skipped:1,token:'demo'};
+      if(op==='cache-progress'&&raw.token==='demo')return {bytes:123456789};
+      if(op==='stop-cache'&&raw.token==='demo'){window.endClean({bytes:123456789,games:1,skipped:0,stopped:true});return true;}
+      if(op==='clear-cache'&&raw.token==='demo'){
+        if(!window.endClean)return new Promise(resolve=>window.endClean=resolve);
+        return {bytes:123456789,games:1,skipped:2};
+      }
       if(op==='favorite')g.favorite=!g.favorite;
       if(op==='pause')g.transfer.status='paused';
       if(op==='resume')g.transfer.status='download';
@@ -82,6 +89,24 @@ module.exports=async function checkLibrary(page,lang,people){
   await lib.locator('.lib-hero').waitFor();
   assert.equal(await lib.locator('.lib-cover').count(),4);
   await shot('desktop');
+  await b('Хранилище и сеть','Storage & network').click();
+  const scan=lib.locator('[data-control=cache-review]');
+  await scan.focus();await page.keyboard.press('Enter');
+  await dialog.locator('[data-control=confirm]').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal((await op('clear-cache')).length,0);
+  await scan.click();
+  await dialog.locator('[data-control=confirm]').click();
+  await dialog.locator('progress[value="123456789"]').waitFor();
+  await shot('cache-progress');
+  await dialog.locator('[data-control=stop-cache]').press('Enter');
+  await lib.locator('.lib-cache-review small').filter({hasText:/Остановлено|Stopped/}).waitFor();
+  assert.equal((await op('stop-cache')).length,1);
+  await scan.click();await dialog.locator('[data-control=confirm]').click();
+  await lib.locator('.lib-cache-review small').filter({hasText:/^(Освобождено|Freed)/}).waitFor();
+  assert.equal((await op('clear-cache')).length,2);
+  await shot('cache');
+  await page.keyboard.press('Escape');
   await lib.locator('[data-control="page:1"]').click();
   assert.equal(await lib.locator('.lib-hero h2').textContent(),'Winter Lights');
   await lib.locator('[data-control="page:-1"]').click();

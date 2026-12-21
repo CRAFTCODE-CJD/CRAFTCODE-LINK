@@ -12,7 +12,7 @@
 
 LINK is a desktop messenger for small, trusted groups of friends. Create a local profile, exchange a contact card once and accept the friend request. The same contact can then receive messages, files, calls and game invitations. There is no mandatory LINK cloud account or central message-history service.
 
-[What's new in 0.9.0](docs/RELEASE_0.9.0.md) · [Measured results and known limitations](QA_REPORT.md)
+[What's new in 0.9.1](docs/RELEASE_0.9.1.md) · [Measured results and known limitations](QA_REPORT.md)
 
 ![Direct chat in CRAFTCODE LINK with a demonstration conversation](docs/media/readme/chat.webp)
 
@@ -56,6 +56,7 @@ Open **Games** to browse the library, choose a drive or switch to **Big screen**
 3. Players choose **Install** and a folder. LINK checks the signed manifest and file contents. **Play** requires separate confirmation. The signature identifies the publisher. Games run with the Windows user’s permissions, so only run games you trust.
 4. Updates reuse verified local blocks. Repacking game assets may still require downloading nearly the entire game. Rolling back does not guarantee save compatibility.
 5. Players can opt in to sharing verified blocks. The publisher must be online to authorize downloads. Revoking access stops new transfers and leaves installed copies on other devices.
+6. In **Games → Storage & network**, choose **Check cache** and review the estimate. **Clear cache** verifies each duplicate before deleting it. Saves and rollback versions stay on disk. Repairing damaged files later may require the publisher to be online.
 
 Click a local photo thumbnail in chat to open it. Scroll to zoom, use the arrows to browse, and press Esc to close.
 
@@ -69,7 +70,7 @@ Choose **Watch** on the participant's card to receive their screen and system au
 
 Screen sharing adjusts quality to real network and encoder conditions; screen-audio degradation alone is not a reason to add an extra video quality limit. For demanding high-frame-rate shares, LINK can choose an efficient codec from the already negotiated native formats, when local capabilities confirm it. See **Settings → Stream → Preview my screen** for Auto, Always and Off; the setting affects only the local presentation of your own screen. 1440p60 is a target, not a guarantee. A media room supports up to eight people including the host; two- and three-person media scenarios have the most extensive coverage. Larger media rooms are experimental. The host forwards streams and must be reachable.
 
-## Play together · in development for Windows
+## Play together · Windows beta
 
 For a private playtest, invite friends to a LINK room. Select **Play together → Choose game**, pick the game window and decide whether to share game audio. Guests can watch without installing the game or receiving its files.
 

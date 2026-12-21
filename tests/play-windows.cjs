@@ -6,7 +6,7 @@ const {once}=require('node:events');
 const {createInterface}=require('node:readline');
 const {setTimeout:delay}=require('node:timers/promises');
 const {inspectSources}=require('../src/window-sources.cjs');
-const {openDevice}=require('../src/play/device.cjs');
+const {openDevice,watchGame,availableSeats}=require('../src/play/device.cjs');
 async function game(pads=false){
   const child=spawn(pads?'out/qa-rp/pads.exe':'out/qa-rp/fixture.exe',[],{windowsHide:true,env:{...process.env,LINK_QA_GAME:'1'}});
   const messages=[];
@@ -31,6 +31,34 @@ async function game(pads=false){
     return {target,expect,close,child,messages};
   }catch(e){await close();throw e;}
 }
+// Scope every assertion to helpers created by this run. Reopening immediately
+// checks that the prior watcher actually released its window hotkey.
+async function helperTeardown(target){
+  const closed=[];
+  function launch(...args){
+    const worker=spawn(...args);
+    closed.push(once(worker,'close'));
+    return worker;
+  }
+  for(let turn=0;turn<6;turn++){
+    let first;
+    const ready=new Promise(resolve=>first=resolve);
+    const watcher=watchGame(target,first,launch);
+    try{
+      assert.equal(await Promise.race([ready,delay(1900,'timeout',{ref:false})]),'active');
+      const controller=new AbortController();
+      const probing=availableSeats(target,controller.signal,launch);
+      controller.abort();
+      assert.equal(await probing,null);
+      if(turn%2)watcher.park();
+    }finally{watcher.close();watcher.close();}
+    const result=await Promise.race([Promise.all(closed),delay(1900,null,{ref:false})]);
+    assert.ok(result,'orphaned watch or seat helper');
+    assert.equal(result[turn*2][0],0);
+  }
+  assert.equal(closed.length,12);
+  console.log('PASS Windows | 6 hotkey reacquisitions, 12 owned watch and seat processes exited');
+}
 async function main(){
   const g=await game();
   const reasons=[];
@@ -38,6 +66,7 @@ async function main(){
     signal:new AbortController().signal,lost:reason=>reasons.push(reason),...extra},launch);
   let dev;
   try{
+    await helperTeardown(g.target);
     await assert.rejects(open({target:{...g.target,started:'1'}}));
     assert.deepEqual(reasons.splice(0),['window']);
     assert.deepEqual(g.messages,[]);

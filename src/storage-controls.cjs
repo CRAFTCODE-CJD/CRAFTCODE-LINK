@@ -27,6 +27,18 @@ async function measure(directory){
   return {bytes,cacheBytes,free:Number(stats.bavail*stats.bsize),incomplete};
 }
 
+// Check once on startup, never on a timer during a call. Let Chromium evict
+// only its HTTP cache. Do not traverse or remove anything from the profile.
+async function trimHttpCache(session,active){
+  try{
+    if(active())return false;
+    const bytes=await session.getCacheSize();
+    if(!Number.isSafeInteger(bytes)||bytes<=128*1024**2||active())return false;
+    await session.clearCache();
+    return true;
+  }catch{return false;} // A busy cache must not prevent startup.
+}
+
 function createStorageControls({location,session,updates,restart,sessionActive,openDirectory,pendingDownloads=()=>({pendingDownloads:0,unverifiedPartials:false}),discardPartials,confirmDiscardPartials}){
   let busy=false;
   async function snapshot(){const state=await location.snapshot();return {...state,...await measure(state.directory),...await pendingDownloads()};}
@@ -79,4 +91,4 @@ function createStorageControls({location,session,updates,restart,sessionActive,o
   }
   return {command,snapshot};
 }
-module.exports={createStorageControls,measure};
+module.exports={createStorageControls,measure,trimHttpCache};

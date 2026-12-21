@@ -59,10 +59,12 @@ export class PlayWire {
   }
   close(){
     if(this.closed)return;
-    this.closed=true;this.sync();
+    this.closed=true;
+    try{this.sync();}catch{} // The room bridge can already be disposed.
+    this.channel='';
     for(const lane of this.lanes.values()){
       lane.onclose=lane.onmessage=lane.onerror=lane.onopen=null;
-      lane.close();
+      try{lane.close();}catch{} // Release the other lane independently.
     }
     this.lanes.clear();
   }

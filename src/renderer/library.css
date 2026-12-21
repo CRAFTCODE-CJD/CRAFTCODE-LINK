@@ -248,3 +248,14 @@
   #libraryPage:fullscreen .lib-hint {font-size:13px;gap:8px;justify-content:center}
   #libraryPage:fullscreen .lib-hint span:nth-child(-n+2){display:none}
 }
+
+.lib-cache-review {margin-block:6px; padding:14px 16px; border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:14px;background:color-mix(in srgb,currentColor 3%,transparent)}
+#libraryPage .lib-cache-review h3 {margin:0}
+#libraryPage .lib-cache-review p {font-size:.92em;line-height:1.45;margin:6px 0 12px}
+.lib-cache-review .lib-line {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.lib-cache-review small {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;flex:1 1 11em}
+
+.lib-cache-work {display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px 14px}
+.lib-cache-work progress {grid-column:1/-1;width:100%;height:8px;accent-color:var(--accent)}
+.lib-cache-work small {font-variant-numeric:tabular-nums}
+.library-modal:has(.lib-cache-work) > footer {display:none}

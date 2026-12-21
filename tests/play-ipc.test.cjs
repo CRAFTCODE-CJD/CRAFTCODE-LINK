@@ -143,3 +143,51 @@ test('stopping a broadcast reserves a turn only for the exact reselected window,
     f.key()();assert.equal(f.ended(),2);
   }
 });
+
+test('disappearing selection tears down the watcher immediately, even without any peers',async t=>{
+  let panel,closed=0,resolve;
+  const f=make(t,{overlay:p=>{panel=p;return {close(){closed++;p.gone();}};},seats:()=>new Promise(r=>resolve=r)});
+  f.call('drop');f.adapter.poll();
+  f.adapter.selection(f.token,target);assert(f.call('share'));
+  const pending=f.call('seats');
+  panel.gone();panel.gone();resolve([1,2]);
+  assert.equal(closed,1);assert.equal(panel.read(),null);assert.equal(await pending,null);
+  assert.equal(f.call('seats'),null);assert.equal(f.call('end'),false);
+  assert.equal(f.notes.at(-1).sharing,false);
+});
+
+test('each repeated session releases the device, shortcut and panel once and ignores stale callbacks',async t=>{
+  let panel,closed=0;
+  const f=make(t,{overlay:p=>{panel=p;return {close(){closed++;if(closed%2)throw Error('window already gone');}};}});
+  for(let turn=1;turn<=25;turn++){
+    if(turn>1)assert(f.call('bind'));
+    const token=randomUUID(),old=panel;
+    f.adapter.selection(token,target);
+    assert(f.call('share',{token}));old?.gone();
+    assert(f.call('offer',{token,mode:'both',slot:2}));
+    const {grant}=f.data.at(-1);
+    await f.receive('accept',grant);f.receive('ready',grant);
+    assert(f.key());assert(!f.grants.at(-1).aborted);
+    if(turn%3===0)panel.gone();
+    if(turn%3===1)assert(f.call('end',{token}));
+    f.adapter.reset();f.adapter.reset();
+    assert.equal(f.key(),null);assert(f.grants.at(-1).aborted);
+    assert.equal(f.ended(),turn);assert.equal(closed,turn);assert.equal(panel.read(),null);
+    assert.deepEqual(f.notes.at(-1).peers,[]);assert.equal(f.notes.at(-1).sharing,false);
+  }
+});
+
+test('ending a share aborts its in-flight seat helper without waiting for the timeout',async t=>{
+  const {EventEmitter}=require('node:events');
+  const {PassThrough}=require('node:stream');
+  const {availableSeats}=require('../src/play/device.cjs');
+  let killed=0;
+  const launch=()=>Object.assign(new EventEmitter(),{
+    stdin:new PassThrough(),stdout:new PassThrough(),exitCode:null,kill(){killed++;}
+  });
+  const f=make(t,{seats:(target,signal)=>availableSeats(target,signal,launch)});
+  f.adapter.selection(f.token,target);assert(f.call('share'));
+  const check=f.call('seats');assert.equal(killed,0);
+  assert(f.call('end'));assert.equal(killed,1);
+  assert.equal(await check,null);f.adapter.reset();assert.equal(killed,1);
+});
