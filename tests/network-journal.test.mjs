@@ -48,3 +48,23 @@ test('installation diagnostic uses only fixed public status and component labels
   assert.equal(installationMessage({status:'private path',issues:[]}), '');
   assert.equal(installationMessage({status:'not-packaged',issues:[]}), '');
 });
+
+test('installation diagnostic names the blocked/missing file and error code from fixed data only',()=>{
+  const missing=installationMessage({status:'mismatch',issues:['audio-helper'],failures:[
+    {file:'resources/app/bin/link-audio.exe',code:'ENOENT',kind:'missing',issue:'audio-helper'},
+  ]});
+  assert.match(missing,/ENOENT/);
+  assert.match(missing,/resources\/app\/bin\/link-audio\.exe/);
+  assert.match(missing,/файл отсутствует или удалён/);
+  const blocked=installationMessage({status:'mismatch',issues:['application-source'],failures:[
+    {file:'resources/app/src/play/device-host.cjs',code:'EACCES',kind:'blocked',issue:'application-source'},
+    {file:'C:\\Users\\Private\\secret.cjs',code:'EPERM',kind:'blocked',issue:'application-source'},
+  ]});
+  assert.match(blocked,/EACCES/);
+  assert.match(blocked,/resources\/app\/src\/play\/device-host\.cjs/);
+  assert.match(blocked,/файл заблокирован или доступ запрещён/);
+  assert.doesNotMatch(blocked,/Users|secret\.cjs|Private/);
+  const empty=installationMessage({status:'mismatch',issues:['audio-helper'],failures:[{file:'../../private',code:'ENOENT',kind:'missing'}]});
+  assert.match(empty,/ENOENT/);
+  assert.doesNotMatch(empty,/private/);
+});

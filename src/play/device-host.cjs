@@ -94,7 +94,7 @@ const HANDLE_RE = /^vh-[a-f0-9]{32}$/;
 const TOKEN_RE = /^vt-[a-f0-9]{64}$/;
 const IDENTITY_TOKEN_RE = /^vi-[a-f0-9]{32}$/;
 const DETAIL_RE = /^[A-Z0-9_]{1,48}$/;
-const REASON_RE = /^[A-Z][A-Z0-9_]{1,47}$/;
+const REASON_RE = /^[A-Z0-9_]{1,48}$/;
 const STRING_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 const OP_OK_KEYS = Object.freeze({
@@ -1163,6 +1163,9 @@ class DeviceHostClient {
     this._seq = 0;
     this._buffer = Buffer.alloc(0);
     this._stderrBytes = 0;
+    this._stderr = '';
+    this._exitInfo = null;
+    this._spawnError = null;
     this._lastWatchdog = null;
     this._exitWaiters = [];
   }
@@ -1170,6 +1173,54 @@ class DeviceHostClient {
   get alive() { return this._alive && !this._failed; }
   get lastWatchdog() { return this._lastWatchdog ? JSON.parse(JSON.stringify(this._lastWatchdog)) : null; }
   get failure() { return this._failed; }
+
+  // Bounded child diagnostics for UI/logs: process exit code/signal and the
+  // last stderr text (for example a missing runtime or an HIDMaestro error).
+  // Never contains stdin/stdout protocol frames.
+  diagnostics() {
+    const out = {};
+    if (this._exitInfo) {
+      if (this._exitInfo.code !== null) out.exitCode = this._exitInfo.code;
+      if (this._exitInfo.signal) out.signal = this._exitInfo.signal;
+    }
+    const stderr = sanitizeHostStderr(this._stderr);
+    if (stderr) out.stderr = stderr;
+    if (this._spawnError) out.spawnError = this._spawnError.slice(0, 240);
+    return out;
+  }
+
+  _resetDiagnostics() {
+    this._stderr = '';
+    this._exitInfo = null;
+    this._spawnError = null;
+  }
+
+  // A failed hello/start often kills the child just before its exit event
+  // arrives. Wait briefly so the real exit code and stderr reach the typed
+  // failure instead of reporting only a generic HELLO_FAILED/REQUEST_TIMEOUT.
+  _awaitExit(timeoutMs = 250) {
+    if (this._exited || !this._child) return Promise.resolve();
+    const waitMs = validInt(timeoutMs, 10, 2000) ? timeoutMs : 250;
+    return new Promise(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, waitMs);
+      if (timer.unref) timer.unref();
+      this._exitWaiters.push(finish);
+      if (this._exited) finish();
+    });
+  }
+
+  _appendStderr(chunk) {
+    if (!chunk || typeof chunk.length !== 'number' || chunk.length === 0) return;
+    this._stderr += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+    if (this._stderr.length > 8192) this._stderr = this._stderr.slice(-8192);
+  }
 
   _emit(event) {
     if (!this.onEvent) return;
@@ -1226,8 +1277,9 @@ class DeviceHostClient {
     this._exited = true;
     const expected = this._closing;
     this._alive = false;
+    this._exitInfo = {code: Number.isInteger(code) ? code : null, signal: signal ? String(signal) : null};
     this._rejectPending('DEVICE_HOST_EXIT');
-    this._emit({type: 'exit', code: code ?? null, signal: signal || null, expected});
+    this._emit({type: 'exit', code: code ?? null, signal: signal || null, expected, ...this.diagnostics()});
     this._emit({type: 'closed', detail: 'DEVICE_HOST_EXIT'});
     const waiters = this._exitWaiters.splice(0);
     for (const resolve of waiters) resolve();
@@ -1285,6 +1337,7 @@ class DeviceHostClient {
   }
 
   _spawn() {
+    this._resetDiagnostics();
     this._child = this.spawnFn(this.launch.command, this.launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
       cwd: this.launch.cwd, env: {...process.env, ...(this.launch.env || {})},
@@ -1301,7 +1354,10 @@ class DeviceHostClient {
       child.stdout.on('error', () => this._protocolViolation('STDOUT_ERROR'));
     }
     if (child.stderr) {
-      child.stderr.on('data', chunk => { this._stderrBytes += chunk && chunk.length ? chunk.length : 0; });
+      child.stderr.on('data', chunk => {
+        this._stderrBytes += chunk && chunk.length ? chunk.length : 0;
+        this._appendStderr(chunk);
+      });
       child.stderr.on('error', () => {});
     }
     if (child.stdin) {
@@ -1309,7 +1365,12 @@ class DeviceHostClient {
         if (!this._failed) this._failClosed('STDIN_ERROR');
       });
     }
-    child.on('error', () => this._failClosed('SPAWN_ERROR'));
+    child.on('error', error => {
+      const code = error && typeof error === 'object' && error.code ? String(error.code).slice(0, 48) : '';
+      const message = error && typeof error === 'object' && error.message ? String(error.message) : String(error || '');
+      this._spawnError = [code, message].filter(Boolean).join(': ').slice(0, 240) || 'SPAWN_ERROR';
+      this._failClosed('SPAWN_ERROR');
+    });
     child.on('exit', (code, signal) => this._onExit(code, signal));
     child.on('close', (code, signal) => this._onExit(code, signal));
   }
@@ -1333,15 +1394,20 @@ class DeviceHostClient {
     }
     try {
       this._spawn();
-    } catch {
+    } catch (error) {
+      const code = error && typeof error === 'object' && error.code ? String(error.code).slice(0, 48) : '';
+      const message = error && typeof error === 'object' && error.message ? String(error.message) : String(error || '');
+      this._spawnError = [code, message].filter(Boolean).join(': ').slice(0, 240) || 'SPAWN_FAILED';
       this._failed = 'SPAWN_FAILED';
       this._alive = false;
-      return {ok: false, code: 'BACKEND_ERROR', detail: 'SPAWN_FAILED'};
+      return {ok: false, code: 'BACKEND_ERROR', detail: 'SPAWN_FAILED', spawnError: this._spawnError};
     }
     const hello = await this.request('hello', {}, {timeoutMs: this.startTimeoutMs});
     if (!hello.ok) {
+      const early = this.diagnostics();
       this._failClosed('HELLO_FAILED');
-      return hello;
+      await this._awaitExit(250);
+      return {...hello, ...early, ...this.diagnostics()};
     }
     if (hello.protocol !== PROTOCOL_VERSION) {
       this._failClosed('HELLO_PROTOCOL');
@@ -1620,19 +1686,40 @@ class HidMaestroBackend {
 // and adds the typed NOT_ELEVATED contract (BACKEND_ERROR + status/reason)
 // so synchronous callers never lose the readiness/elevation distinction.
 // ---------------------------------------------------------------------------
+function sanitizeHostStderr(value) {
+  if (typeof value !== 'string') return '';
+  const text = value
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  return text.length > 480 ? '…' + text.slice(-479) : text;
+}
+
+function copyHostDiagnostics(source, out) {
+  if (!source || typeof source !== 'object') return out;
+  if (Number.isInteger(source.exitCode)) out.exitCode = source.exitCode;
+  if (typeof source.signal === 'string' && /^[A-Za-z0-9_+.-]{1,32}$/.test(source.signal)) out.signal = source.signal;
+  const stderr = sanitizeHostStderr(source.stderr);
+  if (stderr) out.stderr = stderr;
+  if (typeof source.spawnError === 'string' && source.spawnError.trim()) out.spawnError = source.spawnError.trim().slice(0, 240);
+  return out;
+}
+
 function mapHostFailure(reply) {
   const code = reply && typeof reply.code === 'string' ? reply.code : 'BACKEND_ERROR';
   if (READINESS_REASON[code]) {
-    return {
+    return copyHostDiagnostics(reply, {
       ok: false, code: 'BACKEND_ERROR', status: code, reason: READINESS_REASON[code],
       detail: (reply && reply.detail) || code,
-    };
+    });
   }
   if (code === 'NOT_ELEVATED') {
-    return {
+    return copyHostDiagnostics(reply, {
       ok: false, code: 'BACKEND_ERROR', status: 'NOT_ELEVATED', reason: 'ELEVATION_REQUIRED',
       detail: (reply && reply.detail) || 'ELEVATION_REQUIRED',
-    };
+    });
   }
   if (code === 'BACKEND_ERROR') {
     const out = {
@@ -1640,9 +1727,10 @@ function mapHostFailure(reply) {
       reason: (reply && reply.reason) || 'BACKEND_ERROR',
       detail: (reply && reply.detail) || 'BACKEND_ERROR',
     };
+    if (reply && typeof reply.status === 'string') out.status = reply.status;
     if (reply && reply.state !== undefined) out.state = reply.state;
     if (reply && reply.neutralObserved !== undefined) out.neutralObserved = !!reply.neutralObserved;
-    return out;
+    return copyHostDiagnostics(reply, out);
   }
   const mapped = ERROR_CODES.includes(code) ? code : 'BACKEND_ERROR';
   const out = {ok: false, code: mapped, detail: (reply && reply.detail) || code};
@@ -1650,7 +1738,7 @@ function mapHostFailure(reply) {
   if (reply && reply.status) out.status = reply.status;
   if (reply && reply.state) out.state = reply.state;
   if (reply && reply.neutralObserved !== undefined) out.neutralObserved = !!reply.neutralObserved;
-  return out;
+  return copyHostDiagnostics(reply, out);
 }
 
 function copyPlain(value) {
@@ -2158,6 +2246,8 @@ class DeviceHostSupervisor {
     this._placeholders = new Map();
     this._initSeq = 0;
     this._effectCount = 0;
+    this._restarting = false;
+    this._restartPromise = null;
   }
 
   get closed() { return this._closed === true; }
@@ -2227,6 +2317,7 @@ class DeviceHostSupervisor {
 
   _onClientEvent(event) {
     try {
+      if (this._restarting) return;
       if (!event || typeof event !== 'object') return;
       const ev = {...event};
       if (ev.type === 'watchdog') {
@@ -2246,7 +2337,10 @@ class DeviceHostSupervisor {
       }
       if (ev.type === 'exit') {
         if (ev.expected === true) return;
-        this._markFailed({ok: false, code: 'BACKEND_ERROR', reason: 'DEVICE_HOST_EXIT', detail: 'DEVICE_HOST_EXIT'}, {terminate: true});
+        this._markFailed({
+          ok: false, code: 'BACKEND_ERROR', reason: 'DEVICE_HOST_EXIT', detail: 'DEVICE_HOST_EXIT',
+          exitCode: ev.exitCode, signal: ev.signal, stderr: ev.stderr,
+        }, {terminate: true});
         return;
       }
       if (ev.type === 'closed') {
@@ -2350,6 +2444,48 @@ class DeviceHostSupervisor {
     }
   }
 
+  // Restart the trusted child with the same launch spec and a fresh read-only
+  // probe. Used only when the driver state changed (install/uninstall) and no
+  // virtual device exists; it never runs while active devices are held.
+  restart() {
+    if (this._closed || this._closing) return Promise.resolve(this._closedRefusal());
+    if (this._restartPromise) return this._restartPromise;
+    this._restarting = true;
+    this._restartPromise = (async () => {
+      try {
+        const oldClient = this.client;
+        if (oldClient) {
+          try { await oldClient.close({emergency: true, timeoutMs: 300}); } catch { /* ignore */ }
+        }
+        if (this._terminatePromise) { try { await this._terminatePromise; } catch { /* ignore */ } }
+        if (this._startPromise) { try { await this._startPromise; } catch { /* ignore */ } }
+        if (this._closed || this._closing) return this._closedRefusal();
+        this.client = null;
+        this.backend = null;
+        this._startPromise = null;
+        this._startResult = null;
+        this._starting = false;
+        this._started = false;
+        this._failed = null;
+        this._mode = this._launchMode;
+        this._backendName = null;
+        this._hello = null;
+        this._info = null;
+        this._probe = null;
+        this._health = null;
+        this._lastWatchdog = null;
+        this._placeholders.clear();
+        this._terminating = false;
+        this._terminatePromise = null;
+        this._restarting = false;
+        return this.start();
+      } finally {
+        this._restarting = false;
+      }
+    })().finally(() => { this._restartPromise = null; });
+    return this._restartPromise;
+  }
+
   status() {
     const info = this._info ? copyPlain(this._info) : null;
     const probe = this._probe ? copyPlain(this._probe) : null;
@@ -2430,6 +2566,11 @@ class DeviceHostSupervisor {
         this._effectCount += 1;
         const result = await task();
         if (!result || result.ok !== true) {
+          // A typed UNSUPPORTED apply is an input rejection (e.g. a key code
+          // the HIDMaestro backend cannot map), not a device/process fault.
+          // Return it to the caller without latching failed or killing the
+          // child: one bad snapshot must never take down DeviceHost.
+          if (op === 'applyInput' && result && result.code === 'UNSUPPORTED') return result;
           return this._markFailed(result || {ok: false, code: 'BACKEND_ERROR', detail: 'BACKEND_ERROR'}, {terminate: true});
         }
         return result;
@@ -2764,21 +2905,28 @@ function statusUi(supervisorOrStatus) {
 }
 
 function launchSpec({
-  dotnetPath, dllPath, mode = 'mock', leaseMs, allowRealBackend = false, env = {},
+  dotnetPath, dllPath, executablePath, mode = 'mock', leaseMs, allowRealBackend = false, env = {},
 } = {}) {
-  if (typeof dotnetPath !== 'string' || !dotnetPath || typeof dllPath !== 'string' || !dllPath) {
-    throw new TypeError('launchSpec requires dotnetPath and dllPath');
+  const direct = typeof executablePath === 'string' && executablePath.length > 0;
+  if (!direct && (typeof dotnetPath !== 'string' || !dotnetPath || typeof dllPath !== 'string' || !dllPath)) {
+    throw new TypeError('launchSpec requires executablePath or dotnetPath and dllPath');
   }
   if (mode !== 'mock' && mode !== 'real') throw new TypeError('mode must be mock or real');
   if (mode === 'real' && allowRealBackend !== true) throw new TypeError('real mode requires explicit allowRealBackend');
-  const args = [dllPath, mode === 'mock' ? '--mock' : '--allow-real-backend'];
+  const flag = mode === 'mock' ? '--mock' : '--allow-real-backend';
+  const args = direct ? [flag] : [dllPath, flag];
   if (leaseMs !== undefined) {
     if (!validInt(leaseMs, MIN_LEASE_MS, MAX_LEASE_MS)) throw new TypeError('leaseMs must be 50..5000');
     args.push('--lease-ms', String(leaseMs));
   }
+  if (direct) {
+    return {
+      command: executablePath, args, mode,
+      env: { DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', ...env },
+    };
+  }
   return {
-    command: dotnetPath,
-    args,
+    command: dotnetPath, args, mode,
     env: {
       DOTNET_ROOT: path.dirname(dotnetPath),
       DOTNET_CLI_TELEMETRY_OPTOUT: '1',
@@ -2788,6 +2936,234 @@ function launchSpec({
   };
 }
 
+// ---- Packaged DeviceHost launch (HIDMaestro real backend) ----
+// The self-contained DeviceHost executable is published under
+// resources/app/bin/devicehost in the portable/installed app. Unlike the dev
+// env override below it is not user-controlled. Real DeviceHost needs an
+// elevated token to create HMContext devices, so LINK's interim direct launch
+// opts in to allowElevatedParent:true (TD-A03 privilege split remains open).
+// When LINK is not elevated the host starts normally, probes READY, reports
+// elevated:false and refuses creates with typed NOT_ELEVATED/ELEVATION_REQUIRED.
+const DEVICEHOST_EXE = 'CraftCodeLink.DeviceHost.exe';
+
+function packagedDeviceHostPaths(appRoot) {
+  if (typeof appRoot !== 'string' || !appRoot) throw new TypeError('appRoot is required');
+  const directory = path.join(appRoot, 'bin', 'devicehost');
+  return { directory, executable: path.join(directory, DEVICEHOST_EXE) };
+}
+
+function packagedDeviceHostLaunch({ appRoot, leaseMs = DEFAULT_LEASE_MS } = {}) {
+  const files = packagedDeviceHostPaths(appRoot);
+  return {
+    files,
+    launch: launchSpec({
+      executablePath: files.executable, mode: 'real', leaseMs, allowRealBackend: true,
+    }),
+  };
+}
+
+// Single decision point for main.cjs: packaged builds always use the bundled
+// self-contained DeviceHost; only a non-packaged dev checkout may opt in via
+// CRAFTCODE_PLAY_DEVICEHOST_{DOTNET,DLL,MODE}. Packaged builds ignore env.
+function resolveDeviceHostLaunch({
+  isPackaged = false, platform = process.platform, appRoot, env = process.env, leaseMs = DEFAULT_LEASE_MS,
+} = {}) {
+  if (isPackaged) {
+    if (platform !== 'win32' || typeof appRoot !== 'string' || !appRoot) {
+      return { launch: null, allowMock: false, supervisorOptions: {}, source: 'none' };
+    }
+    const packaged = packagedDeviceHostLaunch({ appRoot, leaseMs });
+    return {
+      launch: packaged.launch, allowMock: false,
+      supervisorOptions: { allowElevatedParent: true }, source: 'packaged',
+    };
+  }
+  const sourceEnv = env && typeof env === 'object' ? env : {};
+  const dotnetPath = sourceEnv.CRAFTCODE_PLAY_DOTNET;
+  const dllPath = sourceEnv.CRAFTCODE_PLAY_DEVICEHOST_DLL;
+  const mode = sourceEnv.CRAFTCODE_PLAY_DEVICEHOST_MODE;
+  if (platform === 'win32' && typeof dotnetPath === 'string' && dotnetPath &&
+      typeof dllPath === 'string' && dllPath && (mode === 'mock' || mode === 'real')) {
+    try {
+      const launch = launchSpec({
+        dotnetPath, dllPath, mode, leaseMs: 400, allowRealBackend: mode === 'real',
+      });
+      return {
+        launch, allowMock: mode === 'mock',
+        supervisorOptions: mode === 'mock' ? { allowMock: true } : { allowElevatedParent: true },
+        source: 'dev-env',
+      };
+    } catch { /* fall through to the honest unavailable backend */ }
+  }
+  return { launch: null, allowMock: false, supervisorOptions: {}, source: 'none' };
+}
+
+// ---- HIDMaestro installer bridge helpers (used by main.cjs and tests) ----
+// The explicit installer and uninstaller are packaged under bin/hidmaestro in
+// both the source checkout (npm start) and the portable/installed app.
+const HIDMAESTRO_INSTALLER_EXE = 'CraftCodeLink.HIDMaestro.Installer.exe';
+const HIDMAESTRO_UNINSTALLER_PS1 = 'uninstall-hidmaestro.ps1';
+
+function hidmaestroInstallerPaths(appRoot) {
+  if (typeof appRoot !== 'string' || !appRoot) throw new TypeError('appRoot is required');
+  const directory = path.join(appRoot, 'bin', 'hidmaestro');
+  return {
+    directory,
+    installer: path.join(directory, HIDMAESTRO_INSTALLER_EXE),
+    uninstaller: path.join(directory, HIDMAESTRO_UNINSTALLER_PS1),
+  };
+}
+
+function summarizeDriverProbe(payload) {
+  const raw = payload && typeof payload === 'object' ? payload : null;
+  const probe = raw && raw.probe && typeof raw.probe === 'object' ? raw.probe : raw;
+  if (!probe || typeof probe !== 'object') return null;
+  const status = typeof probe.status === 'string' ? probe.status.toUpperCase() : '';
+  const allowed = new Set(['READY', 'NEEDS_INSTALL', 'INCOMPATIBLE', 'DRIVER_SIGNATURE_INVALID']);
+  return {
+    status: allowed.has(status) ? status : 'UNKNOWN',
+    driverInstalled: probe.driverInstalled === true,
+    installedDriverVersion: typeof probe.installedDriverVersion === 'string' ? probe.installedDriverVersion : null,
+    signatureStatus: typeof probe.signatureStatus === 'string' ? probe.signatureStatus : null,
+  };
+}
+
+// Driver probe tells only whether the kernel driver is installed/trusted. It
+// never proves that the DeviceHost runtime has opened HIDMaestro and can
+// accept input, so pad/keyboard/mouse stay NEEDS_INSTALL or UNAVAILABLE until
+// the real DeviceHost supervisor reports AVAILABLE.
+function backendStatusFromProbe(payload) {
+  const probe = summarizeDriverProbe(payload);
+  if (!probe) return null;
+  let state = 'NEEDS_INSTALL';
+  if (probe.status === 'READY' && probe.driverInstalled) {
+    // Fail closed: READY requires an explicitly trusted/valid signature.
+    // A missing signatureStatus (probe hiccup) must not be read as trusted.
+    const sig = typeof probe.signatureStatus === 'string' ? probe.signatureStatus.toUpperCase() : '';
+    state = ['TRUSTED', 'VALID'].includes(sig) ? 'READY' : 'DRIVER_SIGNATURE_INVALID';
+  } else if (probe.status === 'INCOMPATIBLE') state = 'INCOMPATIBLE';
+  else if (probe.status === 'DRIVER_SIGNATURE_INVALID') state = 'DRIVER_SIGNATURE_INVALID';
+  const input = state === 'READY' ? 'UNAVAILABLE' : state;
+  return {driver: state, pad: input, keyboard: input, mouse: input};
+}
+
+function powerShellLiteral(value) {
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+function powerShellEncoded(script) {
+  return Buffer.from(String(script), 'utf16le').toString('base64');
+}
+
+function validConsentReference(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length >= 1 && trimmed.length <= 120 && !/[\x00-\x1f\x7f]/.test(trimmed);
+}
+
+// Inner script runs in an elevated PowerShell child. The installer is invoked
+// only in its explicit mode with the mandatory gate flags and HM_INSTALL_VM=1;
+// Program.cs itself forces PrewarmGameInputService=false and records it in the
+// JSON result. The uninstaller is the checked-in uninstall-hidmaestro.ps1.
+function buildHidmaestroInnerScript({
+  action, installerPath, uninstallerPath, consentRef, resultPath, powerShellPath = 'powershell.exe',
+} = {}) {
+  if (!['install', 'uninstall'].includes(action)) throw new TypeError('action must be install or uninstall');
+  if (typeof resultPath !== 'string' || !resultPath) throw new TypeError('resultPath is required');
+  const q = powerShellLiteral;
+  if (action === 'install') {
+    if (typeof installerPath !== 'string' || !installerPath) throw new TypeError('installerPath is required');
+    if (!validConsentReference(consentRef)) throw new TypeError('consentRef is invalid');
+    return [
+      "$ErrorActionPreference = 'Stop'",
+      "$env:HM_INSTALL_VM = '1'",
+      `& ${q(installerPath)} install --vm-install-approved --consent-ref ${q(consentRef)} --result-path ${q(resultPath)}`,
+      'exit $LASTEXITCODE',
+      '',
+    ].join('\n');
+  }
+  if (typeof uninstallerPath !== 'string' || !uninstallerPath) throw new TypeError('uninstallerPath is required');
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `& ${q(powerShellPath)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${q(uninstallerPath)} -ResultPath ${q(resultPath)}`,
+    'exit $LASTEXITCODE',
+    '',
+  ].join('\n');
+}
+
+// Outer script runs in the non-elevated PowerShell helper and triggers exactly
+// one UAC prompt via Start-Process -Verb RunAs. Error 1223 (UAC cancelled by
+// the user) is propagated as exit code 1223 so the UI can report cancellation.
+function buildHidmaestroLauncherScript({innerScript, powerShellPath = 'powershell.exe'} = {}) {
+  if (typeof innerScript !== 'string' || !innerScript) throw new TypeError('innerScript is required');
+  const q = powerShellLiteral;
+  const encoded = powerShellEncoded(innerScript);
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    'try {',
+    `  $p = Start-Process -FilePath ${q(powerShellPath)} -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand',${q(encoded)}) -Verb RunAs -Wait -PassThru -WindowStyle Hidden`,
+    '  exit $p.ExitCode',
+    '} catch {',
+    '  $ex = $_.Exception',
+    '  if ($null -ne $ex.InnerException -and $null -ne $ex.InnerException.NativeErrorCode) { $ex = $ex.InnerException }',
+    "  if ($ex.NativeErrorCode -eq 1223 -or [string]$ex.Message -match 'canceled|cancelled') { exit 1223 }",
+    '  exit 1',
+    '}',
+    '',
+  ].join('\n');
+}
+
+function buildHidmaestroActionScript(options = {}) {
+  const innerScript = buildHidmaestroInnerScript(options);
+  const powerShellPath = options.powerShellPath || 'powershell.exe';
+  const launcherScript = buildHidmaestroLauncherScript({innerScript, powerShellPath});
+  return {innerScript, launcherScript};
+}
+
+function summarizeHidmaestroOperation({action, exitCode, result = null, probe = null} = {}) {
+  const backend = backendStatusFromProbe(probe) || undefined;
+  const probeSummary = summarizeDriverProbe(probe) || undefined;
+  const status = backend ? backend.driver : (action === 'install' ? 'NEEDS_INSTALL' : 'NEEDS_INSTALL');
+  const payload = result && typeof result === 'object' ? result : null;
+  const base = {exitCode: Number.isInteger(exitCode) ? exitCode : null, status, ...(backend ? {backend} : {}), ...(probeSummary ? {probe: probeSummary} : {})};
+  if (exitCode === 1223) return {...base, ok: false, code: 'UAC_CANCELLED'};
+  if (action === 'install') {
+    const details = payload ? {
+      prewarmGameInputService: payload.prewarmGameInputService === false ? false : payload.prewarmGameInputService === true ? true : null,
+      installOutcome: typeof payload.installOutcome === 'string' ? payload.installOutcome : null,
+      probeStatus: typeof payload.probeAfter?.status === 'string' ? payload.probeAfter.status : null,
+      statusCode: typeof payload.statusCode === 'string' && /^[A-Z0-9_]{1,48}$/.test(payload.statusCode) ? payload.statusCode : null,
+      gameInputSvcChanged: payload.deviations?.gameInputSvc?.changed === true,
+      gameInputSvcStartChanged: payload.deviations?.gameInputSvcStartRecord?.changed === true,
+    } : undefined;
+    const gameInputClean = !!payload && payload.deviations?.gameInputSvc?.changed === false &&
+      payload.deviations?.gameInputSvcStartRecord?.changed === false;
+    if (exitCode === 0 && payload?.status === 'PASS' && payload.prewarmGameInputService === false &&
+        backend?.driver === 'READY' && gameInputClean) {
+      return {...base, ok: true, code: 'INSTALLED', ...(details ? {details} : {})};
+    }
+    if (payload?.status === 'REFUSED' && payload.statusCode === 'CONSENT_DECLINED') return {...base, ok: false, code: 'CONSENT_DECLINED', ...(details ? {details} : {})};
+    if (payload?.status === 'REFUSED' && payload.statusCode === 'NOT_APPROVED') return {...base, ok: false, code: 'NOT_APPROVED', ...(details ? {details} : {})};
+    if (payload?.deviations?.gameInputSvc?.changed === true || payload?.deviations?.gameInputSvcStartRecord?.changed === true) {
+      return {...base, ok: false, code: 'GAMEINPUT_CHANGED', ...(details ? {details} : {})};
+    }
+    return {...base, ok: false, code: 'INSTALL_FAILED', ...(details ? {details} : {})};
+  }
+  if (action === 'uninstall') {
+    const errors = Array.isArray(payload?.errors) ? payload.errors.length : null;
+    const details = {
+      verified: payload?.verified === true,
+      errors: Number.isInteger(errors) ? Math.min(errors, 99) : null,
+      probeStatus: probeSummary?.status || null,
+    };
+    if (exitCode === 0 && payload?.verified === true && backend?.driver === 'NEEDS_INSTALL') {
+      return {...base, ok: true, code: 'UNINSTALLED', details};
+    }
+    return {...base, ok: false, code: 'UNINSTALL_FAILED', details};
+  }
+  return {...base, ok: false, code: 'INVALID_ACTION'};
+}
+
 module.exports = {
   PROTOCOL_VERSION, MAX_FRAME_BYTES, DEFAULT_LEASE_MS, MIN_LEASE_MS, MAX_LEASE_MS,
   HOST_TYPES, HOST_PROFILE_BY_TYPE, HOST_PROFILES_BY_TYPE, HOST_OPS, HOST_ERROR_CODES,
@@ -2795,5 +3171,10 @@ module.exports = {
   validateHostRequest, validateHostReply, validateHostReport, validateWatchdogEvent,
   MockDeviceHost, DeviceHostModelBackend, DeviceHostClient, HidMaestroBackend, launchSpec,
   ShadowDeviceBackend, DeviceHostSupervisor, statusUi,
-  isParentElevated,
+  isParentElevated, DEVICEHOST_EXE, packagedDeviceHostPaths, packagedDeviceHostLaunch,
+  resolveDeviceHostLaunch, sanitizeHostStderr,
+  HIDMAESTRO_INSTALLER_EXE, HIDMAESTRO_UNINSTALLER_PS1, hidmaestroInstallerPaths,
+  summarizeDriverProbe, backendStatusFromProbe, powerShellLiteral, powerShellEncoded,
+  validConsentReference, buildHidmaestroInnerScript, buildHidmaestroLauncherScript,
+  buildHidmaestroActionScript, summarizeHidmaestroOperation,
 };

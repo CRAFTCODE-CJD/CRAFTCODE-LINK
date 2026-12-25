@@ -1948,6 +1948,51 @@ test('RP-03 bridge: ошибки хоста маппятся (readiness/NOT_ELEV
   }
 });
 
+test('RP-03 bridge: typed UNSUPPORTED apply (unmapped key) is non-fatal — DeviceHost stays alive and next input applies', async () => {
+  const peer = makeRealFakePeer();
+  const original = peer._apply;
+  peer._apply = function applyWithUnsupported(id, req, report) {
+    if (report && Array.isArray(report.keys) && report.keys.includes('Numpad1')) {
+      return this._error(id, 'UNSUPPORTED', 'KEY_CODE', {state: 'active'});
+    }
+    return original.call(this, id, req, report);
+  };
+  const {supervisor, fake} = fakeSupervisor(peer, {
+    allowMock: false, launch: realLaunch(), elevationCheck: () => false,
+  });
+  const shadow = new ShadowDeviceBackend({supervisor});
+  try {
+    assert.equal((await supervisor.start()).ok, true);
+    const created = shadow.createDevice({
+      type: 'keyboard', profile: 'keychron-q6', identityKey: 'kb-unsupported', ownerEpoch: 1, logicalSlot: 1,
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const handle = created.handle;
+    assert.equal(shadow.arm(handle, {generation: 1, ownerEpoch: 1}).ok, true);
+    assert.equal((await supervisor.flush()).ok, true);
+    const rejected = await supervisor.applyInput({
+      handle, report: {type: 'keyboard', keys: ['Numpad1'], modifiers: 0}, generation: 1, ownerEpoch: 1,
+    });
+    assert.equal(rejected.ok, false, JSON.stringify(rejected));
+    assert.equal(rejected.code, 'UNSUPPORTED');
+    assert.equal(rejected.detail, 'KEY_CODE');
+    const status = supervisor.status();
+    assert.equal(status.failed, false, 'typed input rejection must not latch supervisor failure');
+    assert.equal(fake.children.length, 1);
+    assert.equal(supervisor.client.alive, true, 'DeviceHost child must not be killed');
+    assert.equal((await supervisor.flush()).ok, true);
+    const applied = await supervisor.applyInput({
+      handle, report: {type: 'keyboard', keys: ['KeyA'], modifiers: 0}, generation: 1, ownerEpoch: 1,
+    });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.equal(applied.appliedCount, 1);
+    assert.equal(shadow.neutralize(handle).ok, true);
+    assert.equal(shadow.destroyDevice(handle).ok, true);
+  } finally {
+    await supervisor.close({emergency: true, timeoutMs: 100});
+  }
+});
+
 test('RP-03 bridge: очередь #tail сериализует create→newLease→applyInput и flush ждёт все эффекты', async () => {
   const peer = new MockDeviceHost({leaseMs: 400, now: () => 1000});
   const base = normalHandler(peer);
@@ -2582,5 +2627,154 @@ test('RP-03 bridge: native C# --mock watchdog событие сохраняет�
     await supervisor.close({emergency: true, timeoutMs: 400});
   } finally {
     await supervisor.close({emergency: true, timeoutMs: 300}).catch(() => {});
+  }
+});
+
+test('RP-03 diagnostics: DeviceHost exit code and stderr reach client/supervisor failure without leaking frames', async () => {
+  const stderrText = 'Fatal: failed to open HIDMaestro device interface (0x80070005)\n';
+  const handler = {
+    write() { /* never reply: child dies during hello */ },
+    onSpawn(child) {
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from(stderrText));
+        child.exitCode = 13;
+        child.emit('exit', 13, null);
+        child.emit('close', 13, null);
+      });
+    },
+  };
+  const fake = makeFakeSpawn(handler);
+  const events = [];
+  const client = new DeviceHostClient({
+    launch: {command: 'host', args: ['--allow-real-backend']},
+    spawn: fake.spawnFn, requestTimeoutMs: 400, elevationCheck: () => false, onEvent: e => events.push(e),
+  });
+  const hello = await client.start();
+  assert.equal(hello.ok, false);
+  assert.equal(hello.code, 'BACKEND_ERROR');
+  assert.equal(hello.detail, 'DEVICE_HOST_EXIT');
+  assert.equal(hello.exitCode, 13);
+  assert.match(hello.stderr, /failed to open HIDMaestro device interface/);
+  assert.equal(events.some(e => e.type === 'exit' && e.expected === false && e.exitCode === 13), true);
+
+  // A fresh supervisor surfaces the same real diagnostics on the typed failure.
+  const fake2 = makeFakeSpawn({
+    write() {},
+    onSpawn(child) {
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from(stderrText));
+        child.exitCode = 13;
+        child.emit('exit', 13, null);
+        child.emit('close', 13, null);
+      });
+    },
+  });
+  const failures = [];
+  const supervisor = new DeviceHostSupervisor({
+    launch: {command: 'host', args: ['--allow-real-backend']},
+    spawn: fake2.spawnFn, requestTimeoutMs: 400, elevationCheck: () => false,
+    onFailure: failure => failures.push(failure),
+  });
+  const started = await supervisor.start();
+  assert.equal(started.ok, false);
+  assert.equal(started.detail, 'DEVICE_HOST_EXIT');
+  assert.equal(started.exitCode, 13);
+  assert.match(started.stderr, /HIDMaestro device interface/);
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].exitCode, 13);
+  assert.equal(supervisor.status().failed, true);
+  assert.equal(supervisor.status().failure.exitCode, 13);
+  assert.equal(supervisor.status().failure.detail, 'DEVICE_HOST_EXIT');
+  assert.equal(supervisor.statusUi().driver, 'UNAVAILABLE');
+  await supervisor.close({emergency: true, timeoutMs: 100});
+
+  // Synchronous spawn exceptions keep the errno/message for the UI.
+  const sup = new DeviceHostSupervisor({
+    launch: {command: 'C:/missing/CraftCodeLink.DeviceHost.exe', args: ['--allow-real-backend']},
+    spawn: () => { const error = new Error('spawn C:/missing/CraftCodeLink.DeviceHost.exe ENOENT'); error.code = 'ENOENT'; throw error; },
+  });
+  const spawnFail = await sup.start();
+  assert.equal(spawnFail.ok, false);
+  assert.equal(spawnFail.detail, 'SPAWN_FAILED');
+  assert.match(spawnFail.spawnError, /ENOENT/);
+  assert.match(sup.status().failure.spawnError, /ENOENT/);
+  await sup.close();
+});
+
+test('RP-03 diagnostics: failed start waits briefly for delayed child exit so exitCode/stderr are not lost', async () => {
+  const stderrText = 'Fatal: delayed DeviceHost exit after start timeout (0x80070005)\n';
+  const handler = {
+    write() { /* silent host: hello times out, kill exits slightly later */ },
+    onSpawn(child) {
+      child.kill = () => {
+        child.killCount += 1;
+        child.killed = true;
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from(stderrText));
+          child.exitCode = 9;
+          child.emit('exit', 9, null);
+          child.emit('close', 9, null);
+        }, 40);
+      };
+    },
+  };
+  const fake = makeFakeSpawn(handler);
+  const client = new DeviceHostClient({
+    launch: {command: 'host', args: ['--allow-real-backend']},
+    spawn: fake.spawnFn, requestTimeoutMs: 400, startTimeoutMs: 60, elevationCheck: () => false,
+  });
+  const hello = await client.start();
+  assert.equal(hello.ok, false);
+  assert.equal(hello.detail, 'REQUEST_TIMEOUT');
+  assert.equal(hello.exitCode, 9);
+  assert.match(hello.stderr, /delayed DeviceHost exit/);
+
+  const fake2 = makeFakeSpawn({...handler, onSpawn: handler.onSpawn});
+  const supervisor = new DeviceHostSupervisor({
+    launch: {command: 'host', args: ['--allow-real-backend']},
+    spawn: fake2.spawnFn, requestTimeoutMs: 400, startTimeoutMs: 60, elevationCheck: () => false,
+  });
+  const started = await supervisor.start();
+  assert.equal(started.ok, false);
+  assert.equal(started.detail, 'REQUEST_TIMEOUT');
+  assert.equal(started.exitCode, 9);
+  assert.match(started.stderr, /delayed DeviceHost exit/);
+  assert.equal(supervisor.status().failure.exitCode, 9);
+  assert.match(supervisor.status().failure.stderr, /delayed DeviceHost exit/);
+  await supervisor.close({emergency: true, timeoutMs: 100});
+});
+
+test('RP-03 bridge: supervisor.restart relaunches the child cleanly and clears a failed latch', async () => {
+  const peer = new MockDeviceHost({leaseMs: 400, now: () => 1000});
+  const fake = makeFakeSpawn(normalHandler(peer));
+  const events = [];
+  const supervisor = new DeviceHostSupervisor({
+    launch: {command: 'CraftCodeLink.DeviceHost', args: ['--mock']},
+    spawn: fake.spawnFn, requestTimeoutMs: 500, allowMock: true, onEvent: e => events.push(e),
+    elevationCheck: () => false,
+  });
+  try {
+    assert.equal((await supervisor.start()).ok, true);
+    assert.equal(fake.children.length, 1);
+    const restarted = await supervisor.restart();
+    assert.equal(restarted.ok, true, JSON.stringify(restarted));
+    assert.equal(fake.children.length, 2, 'restart spawns a fresh child once');
+    assert.equal(supervisor.status().started, true);
+    assert.equal(supervisor.status().failed, false);
+    assert.equal(supervisor.client.alive, true);
+    assert.equal((await supervisor.healthCheck()).ok, true);
+    // A failed start (e.g. stale driver probe path) can be retried explicitly.
+    fake.children[1].child.exitCode = 9;
+    fake.children[1].child.emit('exit', 9, null);
+    fake.children[1].child.emit('close', 9, null);
+    assert.equal(supervisor.status().failed, true);
+    assert.equal(supervisor.status().failure.exitCode, 9);
+    const recovered = await supervisor.restart();
+    assert.equal(recovered.ok, true, JSON.stringify(recovered));
+    assert.equal(fake.children.length, 3);
+    assert.equal(supervisor.status().failed, false);
+    await supervisor.close({emergency: true, timeoutMs: 100});
+  } finally {
+    await supervisor.close({emergency: true, timeoutMs: 100}).catch(() => {});
   }
 });

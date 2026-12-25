@@ -96,8 +96,9 @@ test('diagnostic schema accepts revision-3 HIDMaestro events and all new reason 
     'DRIVER_INCOMPATIBLE', 'NO_XINPUT_SLOT', 'DEVICE_HOST_EXIT',
     'DEVICE_LEASE_EXPIRED', 'DEVICE_NEUTRAL_TIMEOUT', 'IPC_DENIED',
     'DEVICE_CREATE_FAILED', 'DEVICE_PROFILE_UNSUPPORTED', 'DRIVER_SHARED_COMPONENT_KEPT',
+    'ELEVATION_REQUIRED',
   ];
-  assert.equal(REASON_CODES.length, 33);
+  assert.equal(REASON_CODES.length, 34);
   for (const code of newReasonCodes) {
     assert.ok(REASON_CODES.includes(code), 'reason code missing: ' + code);
     const checked = validateEvent({
@@ -178,6 +179,39 @@ test('revision-3 schema rejects unknown fields, raw input, paths, serials and ce
   invalid({ event: 'play.device.host.exit', reasonCode: 'DEVICE_HOST_EXIT', fields: { ...hostExit, exitKind: 'hacked' } }, 'INVALID_FIELD', 'exitKind');
   invalid({ event: 'play.device.host.exit', reasonCode: 'DEVICE_HOST_EXIT', fields: { ...hostExit, safetyDisposition: 'safe' } }, 'INVALID_FIELD', 'safetyDisposition');
   unknown('play.device.host.exit', { ...hostExit, windowTitle: 'Secret Game' }, 'windowTitle');
+});
+
+test('play diagnostics from V2Runtime use system modes and required causal reason codes', () => {
+  for (const mode of ['pad', 'keyboard', 'mouse']) {
+    const checked = validateEvent({
+      event: 'play.grant.transition', reasonCode: 'UNKNOWN',
+      fields: { from: 'offered', to: 'accepted', mode, slot: 2 },
+    });
+    assert.equal(checked.ok, true, mode + ': ' + JSON.stringify(checked));
+  }
+  assert.equal(validateEvent({
+    event: 'play.device.created',
+    fields: { deviceType: 'gamepad', deviceRef: 'dev-0123456789ab', backend: 'hidmaestro', profile: 'xbox-360-wired', logicalSlot: 2, slot: 2, xinputIndex: 0 },
+  }).ok, true);
+  assert.equal(validateEvent({
+    event: 'play.input.device', fields: { deviceType: 'gamepad', action: 'connected', mode: 'pad' },
+  }).ok, true);
+  assert.equal(validateEvent({
+    event: 'play.input.metrics',
+    fields: { intervalMs: 1000, reportCount: 3, droppedCount: 0, sequenceGapCount: 0, queueDepth: 1, mode: 'mouse' },
+  }).ok, true);
+  assert.equal(validateEvent({
+    event: 'play.device.watchdog', reasonCode: 'DEVICE_LEASE_EXPIRED',
+    fields: { deviceRef: 'dev-0123456789ab', generation: 0, elapsedMs: 400, neutralObserved: true },
+  }).ok, true);
+  assert.equal(validateEvent({
+    event: 'play.device.host.exit', reasonCode: 'DEVICE_HOST_EXIT',
+    fields: { exitKind: 'unexpected', ownedDevices: 0, safetyDisposition: 'no_devices' },
+  }).ok, true);
+  assert.equal(validateEvent({
+    event: 'play.device.watchdog', reasonCode: 'DEVICE_LEASE_EXPIRED',
+    fields: { deviceRef: 'dev-host', generation: 0, elapsedMs: 400, neutralObserved: true },
+  }).ok, false, 'non-pseudonymous deviceRef is rejected');
 });
 
 test('manager records revision-3 backend events with reason codes and rejects forbidden fields', async () => {

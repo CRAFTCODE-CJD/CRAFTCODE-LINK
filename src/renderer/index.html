@@ -436,6 +436,8 @@
         <button id="playChoose" class="button button-primary">Выбрать игру</button>
       </div>
       <p id="playSupport" role="status" hidden></p>
+      <button id="playDriverInstallSession" class="button button-primary play-wide" type="button" hidden>Установить системный ввод</button>
+      <button id="playDeviceHostReconnectSession" class="button button-secondary play-wide" type="button" hidden>Переподключить DeviceHost</button>
       <div id="playGrants"></div>
       <div id="playGrant">
         <label class="field"><span>Друг</span><select id="playPeer"></select></label>
@@ -520,6 +522,16 @@
         <dt>Драйвер HIDMaestro</dt><dd id="playDriverStatus">—</dd>
         <dt>Помощник оверлея LINK</dt><dd id="playHelperStatus">—</dd>
       </dl>
+      <div id="playDriverSetup" class="play-driver-setup" hidden>
+        <strong id="playDriverSetupTitle"></strong>
+        <p id="playDriverSetupDetail"></p>
+        <div class="play-driver-setup-actions">
+          <button id="playDriverInstall" class="button button-primary" type="button" hidden>Установить системный ввод</button>
+          <button id="playDriverUninstall" class="button button-secondary" type="button" hidden>Удалить драйвер ввода</button>
+          <button id="playDeviceHostReconnect" class="button button-secondary" type="button" hidden>Переподключить DeviceHost</button>
+        </div>
+        <p id="playDriverActionStatus" role="status"></p>
+      </div>
       <div class="play-hotkey-row">
         <label class="field"><span>Горячая клавиша панели</span><select id="playHotkey"></select></label>
         <button id="playHotkeyCapture" class="button button-secondary" type="button">Назначить сочетание</button>

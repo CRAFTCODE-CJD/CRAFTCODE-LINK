@@ -92,7 +92,10 @@ export async function captureGame(api,token,{width,height},signal){
   sessions.set(token,session);
   tracks.set(track,session);
   signal.addEventListener('abort',cancel,{once:true});
-  const timer=setTimeout(cancel,2400);
+  // main may spend up to ~2.2 s re-inspecting the window owner before WGC
+  // starts, then waits 3.5 s for the first frame plus a 300 ms reopen retry.
+  // Cancelling at 2.4 s aborted captures main was still legitimately retrying.
+  const timer=setTimeout(cancel,7000);
   try{
     if(await send('start',{width,height})&&await started&&!done&&await send('ready')&&!done){
       live=true;
@@ -101,6 +104,22 @@ export async function captureGame(api,token,{width,height},signal){
     cancel();
     // Wait for the worker to stop before requesting Chromium's capture.
     await send('stop');
+    // A WGC OS refusal/owner invalidation also consumed the one-time
+    // selection in main. Ask explicitly instead of racing a Chromium
+    // fallback that would only produce a stray no_selection handler call.
+    let denial=null;
+    try{denial=await api.gameCapture({op:'denial',token});}catch{denial=null;}
+    if(denial&&denial.denied&&!signal.aborted){
+      const detail=denial.reason==='owner_changed'
+        ?'owner changed'
+        :(Number.isInteger(denial.code)?'WGC 0x'+denial.code.toString(16).toUpperCase():'OS refusal');
+      const error=new Error('Could not start video source ('+detail+')');
+      error.name='NotReadableError';
+      error.wgcDenied=true;
+      error.wgcCode=Number.isInteger(denial.code)?denial.code:null;
+      error.wgcReason=denial.reason||'os_refusal';
+      throw error;
+    }
     return null;
   }finally{clearTimeout(timer);}
 }

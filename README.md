@@ -76,7 +76,7 @@ For a private playtest, invite friends to a LINK room. Select **Play together â†
 
 Press **Shift + Backquote** (above Tab) in the selected game. The panel and in-game overlay let you invite a friend to the room and show the roster; **F** toggles full screen. In exclusive full screen, the panel may be unavailable; use Play together in the room instead. The host can press **Ctrl + Shift + F9** to stop system input. Stop sharing and leave the call separately.
 
-Remote control in Remote Play 2.0 uses system input only: a controller, keyboard and mouse become ordinary Windows devices through HIDMaestro, and the game needs no modification or **SDK**. The old window method with eight keys and the LINK receiver were fully removed; legacy clients receive a refusal and must update Remote Play. While the system driver is not installed, the panel honestly shows **NEEDS_INSTALL** and grants no control.
+Remote control in Remote Play 2.0 uses system input only: a controller, keyboard and mouse become ordinary Windows devices through HIDMaestro, and the game needs no modification or **SDK**. The old window method with eight keys and the LINK receiver were fully removed; legacy clients receive a refusal and must update Remote Play. While the system driver is not installed, the panel honestly shows **NEEDS_INSTALL** and grants no control. In the Play together window, **Install system input** starts the verified installer with an administrator (UAC) prompt without changing the GameInputSvc service and refreshes the status to **READY**. Once installed, **Remove input driver** in My devices runs the bundled uninstaller with the same UAC confirmation. The mouse sends relative movement: pointer capture keeps a drag active over window toolbars, but on the desktop or in File Explorer a long drag is limited by the window size and physical mouse travel. Pointer lock is intended for games only and is not enabled for desktop control.
 
 **Play together is in beta.** Under **Customize** you can create local game profiles, remap a button and tune stick dead zones. The last selected profile is remembered. Choose the appropriate profile when you change games.
 
@@ -145,7 +145,7 @@ npm test
 npm start
 ```
 
-Run `npm run pack:win` to produce the Portable application in `out/`. Use `BUILD-WINDOWS.cmd` or the [release build guide (RU)](docs/GITHUB_RELEASE_RU.md) for a Windows installer and a verified public release. The application code is licensed under [MIT](LICENSE); see [third-party notices](THIRD_PARTY_NOTICES.md) for dependencies and bundled components.
+Run `npm run pack:win` to produce the Portable application in `out/`. Before packaging, run `npm run build:hidmaestro` to build the bundled self-contained HIDMaestro installer into `bin/hidmaestro/CraftCodeLink.HIDMaestro.Installer.exe` together with `uninstall-hidmaestro.ps1`; `package-win` refuses to build without these files. Use `BUILD-WINDOWS.cmd` or the [release build guide (RU)](docs/GITHUB_RELEASE_RU.md) for a Windows installer and a verified public release. The application code is licensed under [MIT](LICENSE); see [third-party notices](THIRD_PARTY_NOTICES.md) for dependencies and bundled components.
 
 ## Project resources
 

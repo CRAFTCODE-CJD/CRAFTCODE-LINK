@@ -87,6 +87,7 @@ internal sealed class MockDeviceBackend : IDeviceBackend
         public int? XInputIndex;
         public int AppliedCount;
         public bool FaultApply;
+        public bool FaultUnsupported;
         public bool FaultNeutralize;
         public bool FaultDestroy;
         public bool FaultHealth;
@@ -119,6 +120,7 @@ internal sealed class MockDeviceBackend : IDeviceBackend
         switch (kind)
         {
             case "apply": rec.FaultApply = true; break;
+            case "unsupported": rec.FaultUnsupported = true; break;
             case "neutralize": rec.FaultNeutralize = true; break;
             case "destroy": rec.FaultDestroy = true; break;
             case "health": rec.FaultHealth = true; break;
@@ -133,6 +135,7 @@ internal sealed class MockDeviceBackend : IDeviceBackend
             foreach (Record rec in _records.Values)
             {
                 rec.FaultApply = false;
+                rec.FaultUnsupported = false;
                 rec.FaultNeutralize = false;
                 rec.FaultDestroy = false;
                 rec.FaultHealth = false;
@@ -141,6 +144,7 @@ internal sealed class MockDeviceBackend : IDeviceBackend
         }
         if (!_records.TryGetValue(handle, out Record? target)) return;
         target.FaultApply = false;
+        target.FaultUnsupported = false;
         target.FaultNeutralize = false;
         target.FaultDestroy = false;
         target.FaultHealth = false;
@@ -184,6 +188,8 @@ internal sealed class MockDeviceBackend : IDeviceBackend
             return BackendOutcome.Fail("NOT_FOUND", "HANDLE");
         if (rec.FaultApply)
             return BackendOutcome.Fail("BACKEND_ERROR", "APPLY_FAILED", "BACKEND_ERROR");
+        if (rec.FaultUnsupported)
+            return BackendOutcome.Fail("UNSUPPORTED", "KEY_CODE");
         rec.AppliedCount++;
         return BackendOutcome.Success(appliedCount: rec.AppliedCount);
     }
@@ -467,7 +473,11 @@ internal sealed class HidMaestroBackend : IDeviceBackend
         return mask;
     }
 
-    private static HMKey? MapKey(string code)
+    // KeyboardEvent.code -> HMKey (HID usage). Keep in sync with
+    // SUPPORTED_KEY_CODES in src/renderer/play-input.mjs: the guest renderer
+    // only sends codes mapped here, and a snapshot with any other code is
+    // rejected with typed UNSUPPORTED/KEY_CODE instead of faulting the host.
+    internal static HMKey? MapKey(string code)
     {
         if (code.Length == 4 && code.StartsWith("Key", StringComparison.Ordinal))
         {
@@ -491,8 +501,22 @@ internal sealed class HidMaestroBackend : IDeviceBackend
         }
         if (code.Length >= 2 && code.Length <= 3 && code[0] == 'F')
         {
-            if (int.TryParse(code.AsSpan(1), out int fn) && fn >= 1 && fn <= 12)
-                return (HMKey)(0x3A + (fn - 1));
+            if (int.TryParse(code.AsSpan(1), out int fn) && fn >= 1 && fn <= 24)
+            {
+                // F1..F12 are contiguous 0x3A..0x45; F13..F24 continue at 0x68..0x73.
+                return fn <= 12 ? (HMKey)(0x3A + (fn - 1)) : (HMKey)(0x68 + (fn - 13));
+            }
+            return null;
+        }
+        if (code.Length == 7 && code.StartsWith("Numpad", StringComparison.Ordinal))
+        {
+            char d = code[6];
+            if (d >= '0' && d <= '9')
+            {
+                // HID keypad usages: 1..9 = 0x59..0x61, 0 = 0x62.
+                int usage = d == '0' ? 0x62 : 0x59 + (d - '1');
+                return (HMKey)usage;
+            }
             return null;
         }
         return code switch
@@ -528,6 +552,36 @@ internal sealed class HidMaestroBackend : IDeviceBackend
             "ScrollLock" => HMKey.ScrollLock,
             "Pause" => HMKey.Pause,
             "NumLock" => HMKey.NumLock,
+            "ContextMenu" => HMKey.Application,
+            "NumpadAdd" => HMKey.KeypadPlus,
+            "NumpadSubtract" => HMKey.KeypadMinus,
+            "NumpadMultiply" => HMKey.KeypadMultiply,
+            "NumpadDivide" => HMKey.KeypadDivide,
+            "NumpadDecimal" => HMKey.KeypadPeriod,
+            "NumpadEnter" => HMKey.KeypadEnter,
+            "NumpadEqual" => HMKey.KeypadEquals,
+            "NumpadComma" => HMKey.KeypadComma,
+            "IntlBackslash" => HMKey.NonUsBackslash,
+            "IntlRo" => HMKey.International1,
+            "KanaMode" => HMKey.International2,
+            "IntlYen" => HMKey.International3,
+            "Convert" => HMKey.International4,
+            "NonConvert" => HMKey.International5,
+            "Lang1" => HMKey.Lang1,
+            "Lang2" => HMKey.Lang2,
+            "AudioVolumeMute" => HMKey.Mute,
+            "AudioVolumeUp" => HMKey.VolumeUp,
+            "AudioVolumeDown" => HMKey.VolumeDown,
+            "Help" => HMKey.Help,
+            "Undo" => HMKey.Undo,
+            "Cut" => HMKey.Cut,
+            "Copy" => HMKey.Copy,
+            "Paste" => HMKey.Paste,
+            "Find" => HMKey.Find,
+            "Stop" => HMKey.Stop,
+            "Again" => HMKey.Again,
+            "Select" => HMKey.Select,
+            "Props" => HMKey.Menu,
             _ => null,
         };
     }

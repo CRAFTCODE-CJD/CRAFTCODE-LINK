@@ -63,6 +63,7 @@ internal static class HostCodes
         "NEEDS_INSTALL" => "DRIVER_NOT_INSTALLED",
         "INCOMPATIBLE" => "DRIVER_INCOMPATIBLE",
         "DRIVER_SIGNATURE_INVALID" => "DRIVER_SIGNATURE_INVALID",
+        "NOT_ELEVATED" => "ELEVATION_REQUIRED",
         _ => null,
     };
 }

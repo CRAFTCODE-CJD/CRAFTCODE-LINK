@@ -16,15 +16,32 @@ class GameCapture {
     this.deny=deny;
     this.load=load;
     this.active=null;
+    this.cancelled=new Set();
+    this.denials=new Map();
+  }
+  recordDenial(token,code,reason='os_refusal',stage=null){
+    if(typeof token!=='string'||!token)return;
+    this.denials.set(token,{code:Number.isInteger(code)?code:null,reason,stage:Number.isInteger(stage)&&stage>0?stage:null});
+    if(this.denials.size>32){const first=this.denials.keys().next().value;this.denials.delete(first);}
+  }
+  denial(token){
+    if(typeof token!=='string'||!this.denials.has(token))return null;
+    const value=this.denials.get(token);
+    this.denials.delete(token);
+    return {denied:true,code:value.code,reason:value.reason,...(value.stage?{stage:value.stage}:{})};
   }
   async start(options,selection,frame){
     const {token,width,height}=options;
     if(this.active||!this.textures?.importSharedTexture||!this.textures.sendSharedTexture||
        !selection?.together||!selection.owner||selection.token!==token||
        !formats.has(width)||formats.get(width)!==height||!this.authorized(selection,frame,true))return false;
+    if(this.cancelled.delete(token))return false;
     try{
       const native=this.load();
       const owner=await this.inspect(selection.id);
+      // A renderer stop/timeout can arrive while the owner inspection is in
+      // flight; never publish a stale WGC session after that cancellation.
+      if(this.cancelled.delete(token))return false;
       if(this.active||!identical(selection.owner,owner)||!this.authorized(selection,frame,true))return false;
       const session={native,selection,frame,sending:0,ready:false,sent:false,width,height};
       const started=native.start(owner.window,owner.process,owner.thread,BigInt(owner.started),width,height,
@@ -46,6 +63,7 @@ class GameCapture {
       const owner=await this.inspect(selection.id);
       if(this.active!==s)return;
       if(!identical(selection.owner,owner)||!this.authorized(selection,frame,true)){
+        this.recordDenial(selection.token,null,'owner_changed');
         this.deny(selection);
         this.stop(s,true);return;
       }
@@ -72,8 +90,10 @@ class GameCapture {
       if(id)native.release(id);
       // A Windows refusal or invalidated owner must also invalidate the
       // fallback request. Never retry a denial using a different backend.
-      if(!id&&valid&&!s.ready&&[0x80070005,0x800704ec,0x800704c7,0x80004004].includes(width))
+      if(!id&&valid&&!s.ready&&[0x80070005,0x800704ec,0x800704c7,0x80004004].includes(width)){
+        this.recordDenial(selection.token,width,'os_refusal',height);
         this.deny(selection);
+      }
       if(!id||!valid)this.stop(s,true);
       return;
     }
@@ -103,9 +123,20 @@ class GameCapture {
       imported?.release();
     }
   }
+  cancel(token){
+    if(typeof token!=='string'||!/^[A-Za-z0-9_.:-]{1,64}$/.test(token))return false;
+    if(this.active&&this.active.selection.token===token){this.stop(this.active,false);return true;}
+    this.cancelled.add(token);
+    if(this.cancelled.size>32){const first=this.cancelled.values().next().value;this.cancelled.delete(first);}
+    return false;
+  }
   command({op,token,width,height}){
     const s=this.active;
-    if(!s||s.selection.token!==token)return false;
+    if(!s){
+      if(op==='stop')this.cancel(token);
+      return false;
+    }
+    if(s.selection.token!==token)return false;
     if(op==='stop'){this.stop(s);return true;}
     if(!this.authorized(s.selection,s.frame,!s.ready)){this.stop(s,true);return false;}
     if(op==='ready'&&!s.ready&&s.sent){
@@ -121,9 +152,13 @@ class GameCapture {
   stop(s=this.active,notify=false){
     if(!s||s!==this.active)return;
     this.active=null;
+    s.stopped=true;
     clearTimeout(s.timer);
     clearTimeout(s.retry);
-    if(!s.stopped)s.native.stop();
+    // Always stop the native WGC worker, even after a retry/stop marker: a
+    // stale native capture would block the next Chromium window capture with
+    // NotReadableError "Could not start video source".
+    try{s.native.stop();}catch{/* ignore native shutdown errors */}
     if(notify){
       try{s.frame.send('craftlink:wgc-ended',s.selection.token);}catch{/* frame already detached */}
     }

@@ -30,6 +30,7 @@ const REASON_CODES = Object.freeze([
   'DRIVER_INCOMPATIBLE', 'NO_XINPUT_SLOT', 'DEVICE_HOST_EXIT',
   'DEVICE_LEASE_EXPIRED', 'DEVICE_NEUTRAL_TIMEOUT', 'IPC_DENIED',
   'DEVICE_CREATE_FAILED', 'DEVICE_PROFILE_UNSUPPORTED', 'DRIVER_SHARED_COMPONENT_KEPT',
+  'ELEVATION_REQUIRED',
 ]);
 const REASON_SET = new Set(REASON_CODES);
 
@@ -84,7 +85,7 @@ const INSTALL_STATES = [
 const HOST_EXIT_KINDS = ['clean', 'unexpected', 'crashed', 'killed', 'timeout', 'unknown'];
 const SAFETY_DISPOSITIONS = ['no_devices', 'pending_observation', 'neutralized', 'neutral_failed', 'unknown'];
 const ROUTE_KINDS = ['direct', 'relay', 'lan', 'none'];
-const MODES = ['pad', 'pointer', 'actions', 'both', 'none'];
+const MODES = ['pad', 'pointer', 'actions', 'both', 'keyboard', 'mouse', 'none'];
 const CODE = text(32, /^[A-Z0-9_]{1,32}$/);
 const VERSION = text(32, /^\d{1,4}(?:\.\d{1,4}){1,3}$/);
 
@@ -162,6 +163,20 @@ const EVENTS = Object.freeze({
     sourceKind: oneOf('window', 'screen', 'camera', 'game', 'none'),
     state: oneOf('selecting', 'starting', 'live', 'paused', 'stopped', 'failed'),
   }, ['sourceKind', 'state']),
+  // Display-media selection/capture attempts with the original constraints,
+  // sourceId and Chromium/Electron error (bounded, no titles or paths). The
+  // envelope carries the active diagnostics correlationId.
+  'stream.capture': event('stream/video', {
+    sourceKind: oneOf('window', 'screen', 'camera', 'game', 'none'),
+    stage: oneOf('select', 'wgc', 'display-media', 'fallback', 'handler', 'commit'),
+    result: oneOf('ok', 'fallback', 'failed'),
+    errorName: oneOf('none', 'AbortError', 'NotAllowedError', 'NotReadableError', 'OverconstrainedError', 'NotSupportedError', 'TypeError', 'InvalidCaptureConstraints', 'Unknown'),
+    handlerReason: oneOf('none', 'ok', 'untrusted_frame', 'not_requested', 'no_selection', 'expired', 'source_missing', 'owner_mismatch', 'owner_unverified', 'state_changed', 'exception'),
+    error: text(120, /^[A-Za-z0-9 _.:()\-]{0,120}$/),
+    constraints: text(240, /^[A-Za-z0-9_{}":,.\-\[\]\/ ]{0,240}$/),
+    sourceId: text(96, /^(?:none|(?:window|screen):[A-Za-z0-9_:.\-]{1,80})$/),
+    width: int(0, 16384), height: int(0, 16384), fps: int(0, 240), together: bool(),
+  }, ['sourceKind', 'stage', 'result']),
   'stream.metrics': event('stream/video', {
     intervalMs: int(100, 600000), fps: num(0, 1000), bitrateKbps: num(0, 1000000),
     droppedFrames: int(0, 2 ** 31 - 1), width: int(0, 16384), height: int(0, 16384),

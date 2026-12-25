@@ -1,5 +1,6 @@
 import {language} from './locale.mjs';
 import {controllerPicker} from './play-controller.mjs';
+import {armGuestInput} from './play-input.mjs';
 
 const t=(ru,en)=>language==='en'?en:ru;
 const labels={
@@ -28,7 +29,19 @@ const reasons={
   rate:t('Слишком много команд за один раз.','Too many inputs at once.'),
   sequence:t('Нарушена последовательность команд.','Input order was interrupted.'),
   source:t('Ведущий сменил источник трансляции.','The host changed the shared window.'),
-  input:t('Игра перестала принимать ввод.','The game stopped responding to controls.')
+  input:t('Игра перестала принимать ввод.','The game stopped responding to controls.'),
+  // v2 transport/coordinator reason codes (REASON_CODES) shown to the user.
+  USER_REVOKE:t('Ведущий отозвал управление.','The host revoked control.'),
+  HEARTBEAT_TIMEOUT:t('Связь с управлением прервалась.','The control connection timed out.'),
+  OFFER_EXPIRED:t('Время приглашения истекло. Попросите ведущего предложить ход ещё раз.','Invitation expired. Ask the host to offer another turn.'),
+  BACKEND_ERROR:t('Управление остановлено из-за ошибки системного ввода.','Control stopped after a system input error.'),
+  DEVICE_HOST_EXIT:t('Системный ввод DeviceHost завершился.','DeviceHost system input exited.'),
+  DEVICE_LEASE_EXPIRED:t('Управление остановлено: истекла аренда устройства.','Control stopped: the device lease expired.'),
+  GUEST_FOCUS_LOST:t('Гость переключился с игры.','The guest switched away from the game.'),
+  HOST_FOCUS_LOST:t('Ведущий переключился с игры.','The host switched away from the game.'),
+  HOST_SWITCH:t('Ведущий игры меняется.','The game host is changing.'),
+  VIDEO_UNAVAILABLE:t('Показ игры недоступен.','Game video is unavailable.'),
+  TARGET_CHANGED:t('Ведущий сменил источник трансляции.','The host changed the shared source.')
 };
 
 // ---- Pure helpers (also covered by Node tests without Electron) ----
@@ -77,10 +90,100 @@ export function overlayFallbackKey(state){
   return '';
 }
 
+// Backend status vocabulary shared by the devices tab, the session banner and
+// refusal messages. READY belongs to the read-only driver probe; AVAILABLE is
+// the DeviceHost runtime proof that system input is actually usable.
+export function stateText(value){
+  const map={AVAILABLE:t('Доступен','Available'),READY:t('Установлен (READY)','Installed (READY)'),
+    CHECKING:t('Проверка…','Checking…'),
+    UNAVAILABLE:t('Недоступен (UNAVAILABLE)','Unavailable (UNAVAILABLE)'),
+    NEEDS_INSTALL:t('Не установлен (NEEDS_INSTALL)','Not installed (NEEDS_INSTALL)'),
+    INCOMPATIBLE:t('Несовместим (INCOMPATIBLE)','Incompatible (INCOMPATIBLE)'),
+    DRIVER_SIGNATURE_INVALID:t('Подпись драйвера недействительна (DRIVER_SIGNATURE_INVALID)','Driver signature invalid (DRIVER_SIGNATURE_INVALID)'),
+    NOT_ELEVATED:t('Требуются права администратора (NOT_ELEVATED)','Elevation required (NOT_ELEVATED)'),
+    MOCK:t('Тестовый режим (MOCK, не драйвер)','Test mode (MOCK, not a driver)')};
+  return map[value]||String(value||'—');
+}
+
+// Formats the typed refusal from V2Runtime.offer/seats. It never turns the
+// driver probe state READY into a contradictory "unavailable: Installed
+// (READY)" line; instead it shows the runtime status, the real DeviceHost code
+// (for example NOT_ELEVATED, DEVICE_HOST_EXIT or REQUEST_TIMEOUT), process exit
+// code and a bounded stderr tail when present.
+export function systemInputErrorMessage(result){
+  if(!result||typeof result!=='object')return t('Не удалось предложить ход. Повторите попытку.','Could not offer a turn. Try again.');
+  const rawStatus=typeof result.status==='string'&&result.status?result.status:'UNAVAILABLE';
+  const code=typeof result.backendCode==='string'&&/^[A-Z0-9_]{1,48}$/.test(result.backendCode)?result.backendCode:'';
+  if(rawStatus==='READY'||rawStatus==='AVAILABLE'){
+    return t('Драйвер HIDMaestro установлен (READY), но системный ввод не подключён к DeviceHost'+(code?'. Код: '+code:'')+'. Перезапустите CRAFTCODE LINK; если ошибка повторится, переустановите сборку.',
+      'The HIDMaestro driver is installed (READY), but system input is not connected to DeviceHost'+(code?'. Code: '+code:'')+'. Restart CRAFTCODE LINK; if it repeats, reinstall the build.');
+  }
+  if(rawStatus==='NOT_ELEVATED'){
+    const extra=[];
+    if(code&&code!=='NOT_ELEVATED')extra.push(t('код: ','code: ')+code);
+    if(typeof result.reason==='string'&&result.reason&&result.reason!=='ELEVATION_REQUIRED')extra.push(result.reason);
+    return t('Системный ввод HIDMaestro недоступен: требуются права администратора (NOT_ELEVATED)'+(extra.length?'. '+extra.join(' · '):'')+'. Запустите CRAFTCODE LINK от имени администратора и повторите попытку.',
+      'HIDMaestro system input is unavailable: administrator rights are required (NOT_ELEVATED)'+(extra.length?'. '+extra.join(' · '):'')+'. Start CRAFTCODE LINK as administrator and try again.');
+  }
+  const details=[];
+  if(code&&code!==rawStatus)details.push(t('код: ','code: ')+code);
+  if(Number.isInteger(result.exitCode))details.push(t('код выхода: ','exit code: ')+result.exitCode);
+  else if(typeof result.signal==='string'&&result.signal)details.push(t('сигнал: ','signal: ')+result.signal);
+  if(typeof result.stderr==='string'&&result.stderr.trim()){
+    const tail=result.stderr.replace(/\s+/g,' ').trim().slice(-200);
+    details.push(t('stderr: ','stderr: ')+tail);
+  }else if(typeof result.spawnError==='string'&&result.spawnError.trim()){
+    details.push(t('ошибка запуска: ','launch error: ')+result.spawnError.trim().slice(0,160));
+  }
+  return t('Системный ввод HIDMaestro недоступен: '+stateText(rawStatus)+(details.length?' ('+details.join(' · ')+')':'')+'. Проверьте журнал LINK и состояние DeviceHost.',
+    'HIDMaestro system input is unavailable: '+stateText(rawStatus)+(details.length?' ('+details.join(' · ')+')':'')+'. Check the LINK log and DeviceHost state.');
+}
+
+// Formats DeviceHost failure diagnostics (backendCode, exit code, signal,
+// stderr/spawn error) for the devices tab and the reconnect status line.
+export function backendFailureText(failure){
+  if(!failure||typeof failure!=='object')return '';
+  const details=[];
+  const code=typeof failure.backendCode==='string'&&failure.backendCode?failure.backendCode
+    :(typeof failure.detail==='string'&&failure.detail?failure.detail
+      :(typeof failure.reason==='string'&&failure.reason?failure.reason:''));
+  if(code)details.push(t('код: ','code: ')+code);
+  if(Number.isInteger(failure.exitCode))details.push(t('код выхода: ','exit code: ')+failure.exitCode);
+  else if(typeof failure.signal==='string'&&failure.signal)details.push(t('сигнал: ','signal: ')+failure.signal);
+  if(typeof failure.stderr==='string'&&failure.stderr.trim()){
+    details.push(t('stderr: ','stderr: ')+failure.stderr.replace(/\s+/g,' ').trim().slice(-200));
+  }else if(typeof failure.spawnError==='string'&&failure.spawnError.trim()){
+    details.push(t('ошибка запуска: ','launch error: ')+failure.spawnError.trim().slice(0,160));
+  }
+  return details.join(' · ');
+}
+
+export function deviceHostReconnectMessage(result){
+  if(!result||typeof result!=='object')return t('Нет ответа от приложения. Повторите попытку.','No response from the app. Try again.');
+  const backend=result.backend&&typeof result.backend==='object'?result.backend:null;
+  const driver=backend&&typeof backend.driver==='string'?backend.driver:'';
+  if(result.ok===true){
+    if(driver==='AVAILABLE')return t('DeviceHost переподключён: системный ввод доступен (AVAILABLE).','DeviceHost reconnected: system input is available (AVAILABLE).');
+    if(driver==='NOT_ELEVATED')return t('DeviceHost переподключён, но требуются права администратора (NOT_ELEVATED).','DeviceHost reconnected, but administrator rights are required (NOT_ELEVATED).');
+    if(driver==='NEEDS_INSTALL')return t('DeviceHost переподключён: драйвер HIDMaestro не установлен (NEEDS_INSTALL).','DeviceHost reconnected: the HIDMaestro driver is not installed (NEEDS_INSTALL).');
+    return t('DeviceHost переподключён.','DeviceHost reconnected.');
+  }
+  if(result.code==='BUSY')return t('Нельзя переподключить DeviceHost: уже выполняется операция или активно виртуальное устройство.','Cannot reconnect DeviceHost: an operation is already running or a virtual device is active.');
+  const failure={...result};
+  if(backend&&backend.failure&&typeof backend.failure==='object'){
+    for(const key of ['backendCode','status','reason','exitCode','signal','stderr','spawnError']){
+      if(failure[key]===undefined&&backend.failure[key]!==undefined)failure[key]=backend.failure[key];
+    }
+  }
+  if(!failure.status&&driver)failure.status=driver;
+  return systemInputErrorMessage(failure);
+}
+
 export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView,createRoom,joinRoom}){
   let snapshot={peers:[],sharing:false},armed='',disarm=null,accepted='',controller=null,busy=false;
   let seatToken='',capability='',seatRefusal=null,rosterKey='';
   let tab='session',askSentAt=0,askTimer=null,lastAskKey='',peopleKey='',hotkeyCapture=false;
+  let driverBusy=false,driverNotice='';
   let hotkey={accelerator:'Shift+`',registered:false,reason:'uninitialized',presets:[...PLAY_HOTKEY_PRESETS],default:'Shift+`'};
   let backend={driver:'NEEDS_INSTALL',pad:'NEEDS_INSTALL',keyboard:'NEEDS_INSTALL',mouse:'NEEDS_INSTALL',helper:'UNAVAILABLE'};
   const btn=$('playBtn'),dialog=$('playDialog'),status=$('playStatus'),bar=$('playBar'),video=$('remoteVideo');
@@ -367,24 +470,86 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
         }
       }
     }catch{}
-    await refreshStatus();
+    await refreshStatus(true);
   }
-  async function refreshStatus(){
+  function applyBackend(next){
+    if(!next||typeof next!=='object')return;
+    const hasProbe=Object.hasOwn(next,'driverProbe');
+    backend={...backend,...next};
+    if(!hasProbe)delete backend.driverProbe;
+  }
+  async function refreshStatus(fresh=false){
     try{
-      const value=await api.play({op:'status'});
+      const value=await api.play(fresh?{op:'driver-probe'}:{op:'status'});
       if(value&&typeof value==='object'){
         if(value.hotkey)hotkey={...hotkey,...value.hotkey};
-        if(value.backend)backend={...backend,...value.backend};
+        if(value.backend)applyBackend(value.backend);
       }
     }catch{}
     drawHotkey();updateDevicesStatus();refreshDevicesTab();
   }
-  function stateText(value){
-    const map={AVAILABLE:t('Доступен','Available'),UNAVAILABLE:t('Недоступен (UNAVAILABLE)','Unavailable (UNAVAILABLE)'),
-      NEEDS_INSTALL:t('Не установлен (NEEDS_INSTALL)','Not installed (NEEDS_INSTALL)'),
-      INCOMPATIBLE:t('Несовместим (INCOMPATIBLE)','Incompatible (INCOMPATIBLE)'),DRIVER_SIGNATURE_INVALID:t('Подпись драйвера недействительна','Driver signature invalid'),
-      NOT_ELEVATED:t('Требуются права администратора','Elevation required'),MOCK:t('Тестовый режим (MOCK, не драйвер)','Test mode (MOCK, not a driver)')};
-    return map[value]||String(value||'—');
+  const driverProbeState=()=>typeof backend.driverProbe==='string'&&backend.driverProbe?backend.driverProbe:backend.driver;
+  function driverInstalled(){const state=driverProbeState();return state==='READY'||state==='AVAILABLE';}
+  function driverActionMessage(action,result){
+    if(!result||typeof result!=='object')return t('Нет ответа от приложения. Повторите попытку.','No response from the app. Try again.');
+    if(result.code==='UAC_CANCELLED'||result.code==='CONSENT_DECLINED')return action==='install'
+      ?t('Установка отменена: запрос прав администратора (UAC) отклонён.','Installation cancelled: the administrator (UAC) prompt was declined.')
+      :t('Удаление отменено: запрос прав администратора (UAC) отклонён.','Removal cancelled: the administrator (UAC) prompt was declined.');
+    if(result.code==='BUSY')return t('Операция уже выполняется. Подождите.','An operation is already in progress. Please wait.');
+    if(result.code==='INSTALLER_MISSING')return t('Установщик HIDMaestro не найден в сборке. Переустановите LINK.','The HIDMaestro installer is missing from this build. Reinstall LINK.');
+    if(result.code==='UNSUPPORTED')return t('Установка драйвера доступна только в Windows.','Driver installation is available on Windows only.');
+    if(result.code==='TIMEOUT')return t('Операция не завершилась вовремя. Проверьте драйвер и повторите попытку.','The operation did not finish in time. Check the driver and try again.');
+    if(action==='install'){
+      if(result.ok&&result.status==='READY')return result.details?.gameInputSvcChanged===false
+        ?t('Системный ввод установлен: HIDMaestro READY. GameInputSvc не изменялась.','System input installed: HIDMaestro READY. GameInputSvc was not changed.')
+        :t('Системный ввод установлен: HIDMaestro READY.','System input installed: HIDMaestro READY.');
+      if(result.code==='NOT_APPROVED')return t('Установка отклонена: не пройдены обязательные проверки установщика.','Installation refused: installer safety gates were not passed.');
+      return t('Не удалось установить драйвер HIDMaestro. Проверьте права администратора и повторите попытку.','Could not install the HIDMaestro driver. Check administrator rights and try again.');
+    }
+    if(result.ok&&result.status==='NEEDS_INSTALL')return t('Драйвер HIDMaestro удалён. Системный ввод: Не установлен (NEEDS_INSTALL).','HIDMaestro driver removed. System input: Not installed (NEEDS_INSTALL).');
+    return t('Не удалось удалить драйвер HIDMaestro. Проверьте права администратора и повторите попытку.','Could not remove the HIDMaestro driver. Check administrator rights and try again.');
+  }
+  async function runDriverAction(action){
+    if(driverBusy||!api.play)return;
+    if(action==='uninstall'){
+      const confirmText=t('Удалить драйвер HIDMaestro? Потребуется подтверждение прав администратора (UAC). Системный ввод станет недоступен.','Remove the HIDMaestro driver? Administrator (UAC) confirmation is required. System input will become unavailable.');
+      if(typeof window.confirm==='function'&&!window.confirm(confirmText))return;
+    }
+    driverBusy=true;
+    driverNotice=action==='install'
+      ?t('Запуск установки… Подтвердите запрос прав администратора (UAC).','Starting installation… Confirm the administrator (UAC) prompt.')
+      :t('Удаление драйвера… Подтвердите запрос прав администратора (UAC).','Removing the driver… Confirm the administrator (UAC) prompt.');
+    status.textContent=driverNotice;
+    refresh();
+    let result=null;
+    try{result=await api.play({op:action==='install'?'driver-install':'driver-uninstall'});}catch{result=null;}
+    if(result&&typeof result==='object'&&result.backend&&typeof result.backend==='object')applyBackend(result.backend);
+    driverBusy=false;
+    driverNotice=driverActionMessage(action,result);
+    if(result&&typeof result==='object'&&result.runtime&&result.runtime.ok===false){
+      const detail=backendFailureText(result.runtime);
+      driverNotice+=' '+t('DeviceHost не подключён'+(detail?': '+detail:'')+'. Нажмите «Переподключить DeviceHost».',
+        'DeviceHost is not connected'+(detail?': '+detail:'')+'. Select “Reconnect DeviceHost”.');
+    }
+    status.textContent=driverNotice;
+    await refreshStatus(true);
+    refresh();
+  }
+  async function runReconnect(){
+    if(driverBusy||!api.play)return;
+    driverBusy=true;
+    driverNotice=t('Переподключение DeviceHost…','Reconnecting DeviceHost…');
+    status.textContent=driverNotice;
+    refresh();
+    let result=null;
+    try{result=await api.play({op:'devicehost-reconnect'});}catch{result=null;}
+    if(result&&typeof result==='object'&&result.backend&&typeof result.backend==='object')applyBackend(result.backend);
+    driverBusy=false;
+    driverNotice=deviceHostReconnectMessage(result);
+    status.textContent=driverNotice;
+    await refreshStatus(false);
+    if(dialog.open&&host())void checkSeats();
+    refresh();
   }
   function updateDevicesStatus(){
     let devices=null;
@@ -397,8 +562,41 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
       'System input: '+stateText(backend.keyboard)+' · local test in Test and customize'));
     set('playMouseStatus',t('Системный ввод: '+stateText(backend.mouse)+' · в игре — только по разрешению ведущего',
       'System input: '+stateText(backend.mouse)+' · in game only with host permission'));
-    set('playDriverStatus',t('HIDMaestro: '+stateText(backend.driver)+'. Готовность системного ввода определяется DeviceHost и драйвером; старый оконный ввод удалён.',
-      'HIDMaestro: '+stateText(backend.driver)+'. System input readiness is reported by DeviceHost and the driver; legacy window input was removed.'));
+    // Until the read-only installer probe has completed (driverProbed=false)
+    // the state is unknown: show "checking" and never offer the install button
+    // on the fallback NEEDS_INSTALL cache.
+    const probeKnown=backend.driverProbed!==false;
+    const probeState=probeKnown?driverProbeState():'CHECKING';
+    const inputState=probeKnown?backend.pad:'CHECKING';
+    set('playDriverStatus',t('HIDMaestro: драйвер '+stateText(probeState)+'; системный ввод '+stateText(inputState)+'. Готовность системного ввода определяется DeviceHost и драйвером; старый оконный ввод удалён.',
+      'HIDMaestro: driver '+stateText(probeState)+'; system input '+stateText(inputState)+'. System input readiness is reported by DeviceHost and the driver; legacy window input was removed.'));
+    const installable=probeKnown&&probeState==='NEEDS_INSTALL',installed=probeKnown&&driverInstalled();
+    const setup=$('playDriverSetup');
+    if(setup)setup.hidden=!(installable||installed);
+    const installButton=$('playDriverInstall'),uninstallButton=$('playDriverUninstall'),inlineButton=$('playDriverInstallSession');
+    const reconnectButton=$('playDeviceHostReconnect'),reconnectSession=$('playDeviceHostReconnectSession');
+    if(installButton)installButton.hidden=!installable;
+    if(inlineButton)inlineButton.hidden=!installable;
+    if(uninstallButton)uninstallButton.hidden=!installed;
+    if(reconnectButton)reconnectButton.hidden=!installed;
+    if(reconnectSession)reconnectSession.hidden=!installed;
+    for(const button of [installButton,uninstallButton,inlineButton,reconnectButton,reconnectSession])if(button)button.disabled=driverBusy||!api.play;
+    const setupTitle=$('playDriverSetupTitle'),setupDetail=$('playDriverSetupDetail');
+    if(setupTitle)setupTitle.textContent=installable?t('Системный ввод HIDMaestro не установлен','HIDMaestro system input is not installed'):
+      installed?t('Системный ввод HIDMaestro установлен','HIDMaestro system input is installed'):'';
+    const failure=backend.failure&&typeof backend.failure==='object'?backend.failure:null;
+    const failureText=backendFailureText(failure);
+    if(setupDetail)setupDetail.textContent=installable
+      ?t('Установка запустит проверенный установщик с запросом прав администратора (UAC). Драйвер не меняет службу GameInputSvc. После установки запустите CRAFTCODE LINK от имени администратора.','Installation runs the verified installer with an administrator (UAC) prompt. The driver does not change the GameInputSvc service. After installation, start CRAFTCODE LINK as administrator.')
+      :installed?inputState==='AVAILABLE'||inputState==='MOCK'
+        ?t('Драйвер и системный ввод готовы. При необходимости драйвер можно удалить штатным деинсталлятором.','The driver and system input are ready. The driver can be removed with the bundled uninstaller if needed.')
+        :inputState==='NOT_ELEVATED'
+          ?t('Драйвер готов (READY). Для системного ввода запустите CRAFTCODE LINK от имени администратора; драйвер можно удалить штатным деинсталлятором.','The driver is ready (READY). Start CRAFTCODE LINK as administrator for system input; the driver can be removed with the bundled uninstaller if needed.')
+          :failureText
+            ?t('Драйвер готов (READY). DeviceHost не подключён: '+failureText+'. Нажмите «Переподключить DeviceHost»; драйвер можно удалить штатным деинсталлятором.','The driver is ready (READY). DeviceHost is not connected: '+failureText+'. Select “Reconnect DeviceHost”; the driver can be removed with the bundled uninstaller if needed.')
+            :t('Драйвер готов (READY), но DeviceHost не подключён. Нажмите «Переподключить DeviceHost»; драйвер можно удалить штатным деинсталлятором.','The driver is ready (READY), but DeviceHost is not connected. Select “Reconnect DeviceHost”; the driver can be removed with the bundled uninstaller if needed.'):'';
+    const actionStatus=$('playDriverActionStatus');
+    if(actionStatus&&actionStatus.textContent!==driverNotice)actionStatus.textContent=driverNotice;
     set('playHelperStatus',backend.helper==='AVAILABLE'?t('Доступен (только оверлей и горячая клавиша)','Available (overlay and shortcut only)'):
       t('Недоступен (Unavailable) — помощник оверлея LINK не найден','Unavailable — LINK overlay helper was not found'));
     set('playDiagRole',host()?t('ведущий игры','game host'):roomView()?t('гость','guest'):t('вне комнаты','not in a room'));
@@ -607,7 +805,16 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
     $('playNoRoom').hidden=room;
     if(!room){
       $('playHost').hidden=true;$('playGuest').hidden=true;$('playGuestIdle').hidden=true;
-      $('playNoRoomText').textContent=t('Вы не в комнате. Создайте свою комнату или присоединитесь по приглашению — настройки устройств доступны здесь всегда.','You are not in a room. Create your own room or join with an invitation — device settings are always available here.');
+      // A manual IP room / group voice has state.session but no direct LINK
+      // profile (inRoom()===false). Play together needs a direct room, so say
+      // that instead of "you are not in a room" and never show dead
+      // create/join buttons that would silently no-op while a session exists.
+      const otherRoom=!!state.session&&!inRoom();
+      $('playCreateRoom').hidden=otherRoom;$('playJoinRoom').hidden=otherRoom;
+      $('playNoRoomText').textContent=otherRoom
+        ?t('Играть вместе работает в комнате с профилем LINK. Вы сейчас в другой комнате — выйдите из неё, затем создайте комнату LINK или подключитесь к другу по карточке. Настройки устройств доступны здесь всегда.',
+          'Play together works in a room with a LINK profile. You are in another room right now — leave it, then create a LINK room or connect to a friend by card. Device settings are always available here.')
+        :t('Вы не в комнате. Создайте свою комнату или присоединитесь по приглашению — настройки устройств доступны здесь всегда.','You are not in a room. Create your own room or join with an invitation — device settings are always available here.');
       return;
     }
     $('playHost').hidden=!isHost;
@@ -659,11 +866,38 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
       }
       const eligible=list.filter(p=>!p.grant);
       const verified=state.playToken===seatToken&&(capability==='yes'||capability==='system');
-      const systemText=capability==='system'?t('Системный ввод HIDMaestro: '+stateText(backend.driver)+'. Оконный ввод удалён; обновите Remote Play на обоих ПК.',
-        'HIDMaestro system input: '+stateText(backend.driver)+'. Window input was removed; update Remote Play on both PCs.'):null;
+      const probeState=driverProbeState();
+      const needsDriver=probeState==='NEEDS_INSTALL';
+      const runtimeState=backend.driver;
+      const refusalFailure=seatRefusal?{
+        backendCode:typeof seatRefusal.backendCode==='string'&&seatRefusal.backendCode!==runtimeState?seatRefusal.backendCode:'',
+        exitCode:seatRefusal.exitCode,signal:seatRefusal.signal,stderr:seatRefusal.stderr,spawnError:seatRefusal.spawnError,
+      }:null;
+      const refusalDetails=backendFailureText(refusalFailure);
+      const refusalCode=refusalDetails?' ('+refusalDetails+')':'';
+      const stateSummary=needsDriver?stateText('NEEDS_INSTALL')
+        :(probeState==='READY'&&runtimeState!=='AVAILABLE'&&runtimeState!=='READY'
+          ?t('драйвер установлен (READY), системный ввод: '+stateText(runtimeState)+refusalCode,'driver installed (READY), system input: '+stateText(runtimeState)+refusalCode)
+          :stateText(runtimeState)+refusalCode);
+      const nextStep=needsDriver?t('Установите драйвер кнопкой ниже.','Install the driver with the button below.')
+        :runtimeState==='NOT_ELEVATED'?t('Запустите CRAFTCODE LINK от имени администратора.','Start CRAFTCODE LINK as administrator.')
+        :runtimeState==='AVAILABLE'||runtimeState==='READY'||runtimeState==='MOCK'
+          ?(seatRefusal&&seatRefusal.detail==='V2_RUNTIME_NOT_CONNECTED'
+            ?t('Системный ввод готов; подключите гостя с совместимой версией LINK.','System input is ready; connect a guest with a compatible LINK build.')
+            :t('Оконный ввод удалён; обновите Remote Play на обоих ПК.','Window input was removed; update Remote Play on both PCs.'))
+          :t('Проверьте журнал LINK и состояние DeviceHost.','Check the LINK log and DeviceHost state.');
+      const systemText=capability==='system'?t('Системный ввод HIDMaestro: '+stateSummary+'. '+nextStep,
+        'HIDMaestro system input: '+stateSummary+'. '+nextStep):null;
       const reason=state.playToken===seatToken?(systemText||reasons[capability]):null;
       $('playSupport').textContent=selected&&(capability==='system'||!verified)?(reason||t('Проверяем совместимость окна…','Checking window compatibility…')):'';
       $('playSupport').hidden=!$('playSupport').textContent;
+      const inlineInstall=$('playDriverInstallSession');
+      if(inlineInstall){inlineInstall.hidden=!(selected&&verified&&capability==='system'&&needsDriver);inlineInstall.disabled=driverBusy||!api.play;}
+      const inlineReconnect=$('playDeviceHostReconnectSession');
+      if(inlineReconnect){
+        inlineReconnect.hidden=!(selected&&verified&&capability==='system'&&!needsDriver&&driverInstalled()&&runtimeState!=='AVAILABLE');
+        inlineReconnect.disabled=driverBusy||!api.play;
+      }
       $('playGrant').hidden=!selected||!verified||!eligible.length;
       $('playEmpty').hidden=!verified||!selected||!!eligible.length||!!grants.length;
       const slotIds=new Set(grants.map(g=>g.slot));
@@ -734,7 +968,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
     const previous=local();
     const wasOffered=new Set(snapshot.peers.filter(g=>g.phase==='offered').map(g=>g.grant));
     if(s.hotkey)hotkey={...hotkey,...s.hotkey};
-    if(s.backend)backend={...backend,...s.backend};
+    if(s.backend)applyBackend(s.backend);
     snapshot=s;
     const mine=local();
     if(!host()&&mine?.phase==='offered'&&(!previous||previous.grant!==mine.grant)){
@@ -758,7 +992,29 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
       if(dialog.open)status.textContent=reasons.update;else toast(reasons.update);
       return;
     }
-    if(s.reason&&s.reason!=='ask'&&enabled()){
+    if(mine?.phase==='active'&&s.runtime==='v2'&&armed!==mine.grant){
+      if(accepted!==mine.grant){stop(mine);return;}
+      if(manual||editing()||!watching()||!document.hasFocus()){
+        suspend(manual||editing()?'manual':!watching()?'view':'focus');return;
+      }
+      armed=mine.grant;
+      showBar();gameView(mine.peer);
+      const surface=armGuestInput({element:$('playSurface'),video,mode:mine.mode,
+        sample:snapshot=>{
+          const current=local();
+          if(!current||current.phase!=='active'||current.grant!==armed)return;
+          void command({op:'sample',peer:current.peer,channel:current.channel,grant:current.grant,round:current.round,snapshot});
+        },
+        stop:reason=>suspend(reason),live:watching});
+      if(!surface){armed='';return;}
+      controller=surface.controller;disarm=surface.close;
+    }
+    // A paused (resumable) v2 grant carries its pauseReason as snapshot.reason.
+    // It is not a revocation: the pause bar/resume owns it, and repeating the
+    // "control revoked" toast on every 80 ms heartbeat status was wrong.
+    const pausedGrant=snapshot.peers.some(row=>row.grant&&row.phase==='paused');
+    const pauseReason=pausedGrant&&['HEARTBEAT_TIMEOUT','GUEST_FOCUS_LOST','HOST_FOCUS_LOST','VIDEO_UNAVAILABLE','HOST_SWITCH','TARGET_CHANGED'].includes(s.reason);
+    if(s.reason&&s.reason!=='ask'&&enabled()&&!pauseReason){
       const hostSide=host()!==!!s.remote;
       let message=reasons[s.reason]||t('Доступ к игре отозван.','Game control revoked.');
       if(s.reason==='focus')message=hostSide?t('Ведущий переключился с игры.','The host switched away from the game.'):t('Гость переключился с игры.','The guest switched away from the game.');
@@ -793,7 +1049,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
     if(!dialog.open){dialog.showModal();dialog.scrollTop=0;}
     if(requestedTab)setTab(requestedTab);
     refresh();
-    if(dialog.open){$('playClose').focus();void checkSeats();void refreshStatus();}
+    if(dialog.open){$('playClose').focus();void checkSeats();void refreshStatus(true);}
   }
   function toggle(){
     if(dialog.open){dialog.close();return;}
@@ -817,13 +1073,27 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   $('playDecline').onclick=()=>{stop(local(),'decline');dialog.close();};
   $('playAccept').onclick=async()=>{
     const mine=local();
-    if(!mine||mine.phase!=='offered'){refresh();return;}
+    if(!mine||mine.phase!=='offered'||busy){refresh();return;}
+    const expand=large.checked&&!$('playStartLarge').hidden;
+    busy=true;manual=returnView=false;accepted=mine.grant;
+    dialog.close();
+    gameView(mine.peer);
     const result=await command({op:'accept',peer:mine.peer,channel:mine.channel,grant:mine.grant});
-    if(result!==true&&dialog.open&&!accepted){
-      status.textContent=t('Не удалось принять приглашение. Проверьте соединение и повторите попытку.','Could not accept the invitation. Check the connection and try again.');
+    const acceptedResult=result===true||!!(result&&typeof result==='object'&&result.ok===true);
+    if(!acceptedResult){
+      if(accepted===mine.grant)disarmSurface();
+      toast(t('Не удалось принять приглашение. Проверьте соединение и повторите попытку.','Could not accept the invitation. Check the connection and try again.'));
+    }else if(expand&&local()?.grant===mine.grant&&accepted===mine.grant&&watching()&&!document.fullscreenElement&&document.hasFocus()){
+      await stage.requestFullscreen().catch(()=>toast(t('Остались в окне. Для полного экрана нажмите F.','Still in windowed mode. Press F for full screen.')));
     }
+    busy=false;
     refresh();
   };
+  $('playDriverInstall').onclick=()=>{void runDriverAction('install');};
+  $('playDriverInstallSession').onclick=()=>{void runDriverAction('install');};
+  $('playDriverUninstall').onclick=()=>{void runDriverAction('uninstall');};
+  if($('playDeviceHostReconnect'))$('playDeviceHostReconnect').onclick=()=>{void runReconnect();};
+  if($('playDeviceHostReconnectSession'))$('playDeviceHostReconnectSession').onclick=()=>{void runReconnect();};
   $('playOfferBtn').onclick=async()=>{
     const s=players().find(p=>p.channel===$('playPeer').value);
     if(!s||busy||!state.playToken||!mode()||$('playOfferBtn').disabled)return;
@@ -837,8 +1107,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
         status.textContent=t('Системный ввод HIDMaestro не установлен (NEEDS_INSTALL). Оконный ввод LINK удалён; обновите Remote Play на обоих ПК.',
           'HIDMaestro system input is not installed (NEEDS_INSTALL). LINK window input was removed; update Remote Play on both PCs.');
       else if(result&&typeof result==='object'&&result.detail==='SYSTEM_INPUT_NOT_READY')
-        status.textContent=t('Системный ввод HIDMaestro недоступен: '+stateText(result.status)+'. Проверьте драйвер и права DeviceHost.',
-          'HIDMaestro system input is unavailable: '+stateText(result.status)+'. Check the driver and DeviceHost privileges.');
+        status.textContent=systemInputErrorMessage(result);
       else if(result&&typeof result==='object'&&result.detail==='V2_RUNTIME_NOT_CONNECTED')
         status.textContent=t('Канал transport v2 ещё не подключён. Подождите завершения соединения с участником.',
           'The transport v2 channel is not connected yet. Wait for the peer connection to finish.');
@@ -849,6 +1118,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   };
   window.addEventListener('blur',()=>suspend('focus'));
   window.addEventListener('focus',stageChanged);
+  window.addEventListener('craftlink:input-stopped',()=>release('INPUT_STOPPED'));
   document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend('focus');else stageChanged();});
   video.addEventListener('timeupdate',stageChanged);
   document.addEventListener('keydown',e=>{

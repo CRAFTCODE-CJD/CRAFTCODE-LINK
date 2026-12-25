@@ -4,9 +4,12 @@ CRAFTCODE-LINK - reusable HIDMaestro 2.4.2 uninstaller (TD-A05 / TD-A06 follow-u
 Elevated-only for actual removal; supports -DryRun for read-only inspection.
 
 Removes only CRAFTCODE-LINK / HIDMaestro artifacts:
-  - leftover DeviceHost processes started from CraftCodeLink.DeviceHost.dll
+  - leftover DeviceHost processes (dotnet.exe ...CraftCodeLink.DeviceHost.dll
+    and the packaged CraftCodeLink.DeviceHost.exe)
   - present HIDMaestro-owned PnP devices (HIDMAESTRO*, HMCOMPANION*,
-    ROOT/HID\VID_045E&PID_028E|0291|0719&IG_00 only; physical USB untouched)
+    ROOT\VID_045E&PID_028E|0291|0719&IG_00; a HID\VID_045E... child is removed
+    only when its DEVPKEY_Device_Parent is HIDMaestro-owned — physical Xbox
+    controllers have the same HID instance prefix and are never touched)
   - non-present phantom HIDMaestro-owned PnP records (including SWD\HIDMAESTRO*)
     via pnputil /remove-device, verifying Enum\SWD\HIDMAESTRO is absent
   - published hidmaestro*.inf driver packages via pnputil /delete-driver oemXX.inf /uninstall /force
@@ -73,16 +76,49 @@ function Invoke-PnpUtil([string[]]$Arguments, [int]$TimeoutMs = 120000) {
     return [ordered]@{ exitCode = [int]$p.ExitCode; output = $text }
 }
 
-function Test-HmInstanceId([string]$InstanceId) {
+function Test-HmRootInstanceId([string]$InstanceId) {
     if (-not $InstanceId) { return $false }
     return ($InstanceId -match '(?i)^(SWD|ROOT|HID)\\HIDMAESTRO') -or
            ($InstanceId -match '(?i)^(SWD|ROOT|HID)\\HMCOMPANION') -or
-           ($InstanceId -match '(?i)^ROOT\\VID_045E&PID_(028E|0291|0719)&IG_00') -or
-           ($InstanceId -match '(?i)^HID\\VID_045E&PID_(028E|0291|0719)&IG_00')
+           ($InstanceId -match '(?i)^ROOT\\VID_045E&PID_(028E|0291|0719)&IG_00')
+}
+
+function Get-HmParentInstanceId([string]$InstanceId) {
+    # A real Xbox controller's HID child has the same instance prefix as the
+    # HIDMaestro virtual pad (HID\VID_045E&PID_028E&IG_00\...). Only the parent
+    # tells them apart: HIDMaestro children sit under ROOT\VID_...\HM_* or
+    # SWD\HIDMAESTRO*. Unknown/unreadable parent => not ours (never remove a
+    # physical device).
+    try {
+        $p = Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction Stop
+        if ($p -and $p.Data) { return [string]$p.Data }
+    } catch { }
+    return ''
+}
+
+function Test-HmInstanceId([string]$InstanceId, [string]$ParentId = '') {
+    if (-not $InstanceId) { return $false }
+    if (Test-HmRootInstanceId $InstanceId) { return $true }
+    if ($InstanceId -match '(?i)^HID\\VID_045E&PID_(028E|0291|0719)&IG_00') {
+        if (-not $ParentId) { $ParentId = Get-HmParentInstanceId $InstanceId }
+        return [bool]($ParentId -and (Test-HmRootInstanceId $ParentId))
+    }
+    return $false
+}
+
+function Get-HmHostProcesses {
+    return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        (($_.Name -match '^(?i)dotnet\.exe$') -and ([string]$_.CommandLine -match '(?i)CraftCodeLink\.DeviceHost\.dll')) -or
+        ($_.Name -match '^(?i)CraftCodeLink\.DeviceHost\.exe$')
+    })
 }
 
 function Get-HmPublishedNames {
     $r = Invoke-PnpUtil @('/enum-drivers') 60000
+    if ($r.exitCode -ne 0) {
+        $script:hmEnumErrors += ('pnputil-enum-drivers-failed: exit=' + $r.exitCode)
+        return @()
+    }
     $blocks = @($r.output -split "(`r?`n){2,}")
     $names = @()
     foreach ($b in $blocks) {
@@ -103,12 +139,21 @@ function Get-HmDeviceCandidates {
             $all = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | ForEach-Object {
                 [pscustomobject]@{ InstanceId = [string]$_.PNPDeviceID; FriendlyName = [string]$_.Name; Status = [string]$_.Status; Present = $true }
             })
-        } catch { $all = @() }
+        } catch {
+            $script:hmEnumErrors += ('device-enumeration-failed: ' + $_.Exception.Message)
+            return @()
+        }
     }
     $out = @()
     foreach ($d in $all) {
         $id = [string]$d.InstanceId
-        if (-not (Test-HmInstanceId $id)) { continue }
+        if (-not (Test-HmRootInstanceId $id)) {
+            # HID\VID_045E... children need a HIDMaestro-owned parent; real Xbox
+            # pads (USB/BTHENUM parents) are skipped without any pnputil call.
+            if ($id -notmatch '(?i)^HID\\VID_045E&PID_(028E|0291|0719)&IG_00') { continue }
+            $parentId = Get-HmParentInstanceId $id
+            if (-not (Test-HmInstanceId $id $parentId)) { continue }
+        }
         $out += [ordered]@{
             instanceId   = $id
             friendlyName = [string]$d.FriendlyName
@@ -130,7 +175,9 @@ function Get-CertCount([string]$StoreName) {
         }
         $store.Close()
     }
-    catch { }
+    catch {
+        $script:hmEnumErrors += ('cert-store-read-failed ' + $StoreName + ': ' + $_.Exception.Message)
+    }
     return $count
 }
 
@@ -170,9 +217,15 @@ function Remove-DirForce([string]$Path) {
 }
 
 function Get-HmRegistryNames {
-    return @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE' -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSChildName -match '(?i)^HIDMaestro' } |
-        Select-Object -ExpandProperty PSChildName | Sort-Object)
+    try {
+        return @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE' -ErrorAction Stop |
+            Where-Object { $_.PSChildName -match '(?i)^HIDMaestro' } |
+            Select-Object -ExpandProperty PSChildName | Sort-Object)
+    }
+    catch {
+        $script:hmEnumErrors += ('registry-enum-failed: ' + $_.Exception.Message)
+        return @()
+    }
 }
 
 function ConvertFrom-ServiceStartValue([int]$StartValue) {
@@ -199,6 +252,7 @@ $result = [ordered]@{
     verification      = $null
     verified          = $false
 }
+$script:hmEnumErrors = @()
 
 function Add-Action([string]$Area, [string]$Name, [bool]$Ok, [string]$Detail) {
     $result.actions += [ordered]@{
@@ -279,10 +333,8 @@ try {
         $result.verified = $true
     }
     else {
-        # 1. Stop leftover DeviceHost processes belonging to CraftCodeLink.DeviceHost.dll.
-        $ourHostProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            ($_.Name -match '^(?i)dotnet\.exe$') -and ([string]$_.CommandLine -match '(?i)CraftCodeLink\.DeviceHost\.dll')
-        })
+        # 1. Stop leftover DeviceHost processes (dotnet ...dll and packaged exe).
+        $ourHostProcs = @(Get-HmHostProcesses)
         foreach ($proc in $ourHostProcs) {
             try {
                 Stop-Process -Id ([int]$proc.ProcessId) -Force -ErrorAction Stop
@@ -462,9 +514,8 @@ try {
             $xboxPresentNow = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.InstanceId -match '(?i)VID_045E&PID_028E' } | Select-Object -ExpandProperty InstanceId)
         } catch { }
         $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)^(HIDMaestro|hmswd)' } | Select-Object -ExpandProperty ProcessName | Sort-Object -Unique)
-        $leftoverHost = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            ($_.Name -match '^(?i)dotnet\.exe$') -and ([string]$_.CommandLine -match '(?i)CraftCodeLink\.DeviceHost\.dll')
-        } | Select-Object -ExpandProperty ProcessId)
+        $leftoverHost = @(Get-HmHostProcesses | Select-Object -ExpandProperty ProcessId)
+        $enumErrors = @($script:hmEnumErrors | Sort-Object -Unique)
 
         $giOk = $true
         if ($giSvc -and $giRollbackSource -ne 'none') {
@@ -511,6 +562,7 @@ try {
             }
             processes              = [string[]]$procs
             leftoverDeviceHostPids = [int[]]$leftoverHost
+            enumerationErrors      = [string[]]$enumErrors
         }
 
         $verifyOk = ($pkgLeft.Count -eq 0) -and ($dsDirs.Count -eq 0) -and
@@ -520,7 +572,8 @@ try {
                     (-not $enumSwdAfter) -and
                     $giOk -and $wudfOk -and
                     ($devPresentNow.Count -eq 0) -and ($devPhantomNow.Count -eq 0) -and $xboxOk -and
-                    ($procs.Count -eq 0) -and ($leftoverHost.Count -eq 0)
+                    ($procs.Count -eq 0) -and ($leftoverHost.Count -eq 0) -and
+                    ($enumErrors.Count -eq 0)
 
         $result.verification = $verify
         $result.verificationChecks = [ordered]@{
@@ -536,7 +589,9 @@ try {
             noHidMaestroPhantom       = ($devPhantomNow.Count -eq 0)
             xbox360CountMatchesBefore = $xboxOk
             noLeftoverProcesses       = ($procs.Count -eq 0 -and $leftoverHost.Count -eq 0)
+            noEnumerationErrors       = ($enumErrors.Count -eq 0)
         }
+        if ($enumErrors.Count -gt 0) { $result.errors += $enumErrors }
         $result.verified = [bool]$verifyOk
     }
 }

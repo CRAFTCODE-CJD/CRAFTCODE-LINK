@@ -132,15 +132,56 @@ async function fitCheck(page, label) {
     }));
     assert.equal(deviceTexts.hotkeyValue, 'Shift+`');
     assert.match(deviceTexts.hotkey, /Активна|занято|недоступна|оверлей/i);
-    assert.match(deviceTexts.driver, /NEEDS_INSTALL/);
-    assert.match(deviceTexts.pad, /NEEDS_INSTALL/);
-    assert.match(deviceTexts.keyboard, /NEEDS_INSTALL/);
-    assert.match(deviceTexts.mouse, /NEEDS_INSTALL/);
+    const hostDriverInstalled = /READY/.test(deviceTexts.driver);
+    if (hostDriverInstalled) {
+      // A host with the real HIDMaestro driver installed: the read-only probe is
+      // READY while the runtime input column stays UNAVAILABLE outside a room.
+      assert.match(deviceTexts.driver, /драйвер Установлен \(READY\); системный ввод (Недоступен \(UNAVAILABLE\)|Требуются права администратора \(NOT_ELEVATED\)|Доступен)/);
+      assert.match(deviceTexts.pad, /UNAVAILABLE|NOT_ELEVATED|AVAILABLE/);
+      assert.match(deviceTexts.keyboard, /UNAVAILABLE|NOT_ELEVATED|AVAILABLE/);
+      assert.match(deviceTexts.mouse, /UNAVAILABLE|NOT_ELEVATED|AVAILABLE/);
+    } else {
+      assert.match(deviceTexts.driver, /NEEDS_INSTALL/);
+      assert.match(deviceTexts.pad, /NEEDS_INSTALL/);
+      assert.match(deviceTexts.keyboard, /NEEDS_INSTALL/);
+      assert.match(deviceTexts.mouse, /NEEDS_INSTALL/);
+    }
     assert.match(deviceTexts.helper, /Доступен|Недоступен/);
     assert.ok(deviceTexts.profiles.length >= 1);
     assert.deepEqual(deviceTexts.layouts, ['classic', 'swap', 'menu']);
     assert.deepEqual(deviceTexts.thresholds, ['0.42', '0.28', '0.6']);
-    facts.steps.push({ check: 'devices-statuses', hotkey: deviceTexts.hotkey, driver: deviceTexts.driver, helper: deviceTexts.helper });
+    const driverSetup = await page.evaluate(() => ({
+      setupVisible: document.querySelector('#playDriverSetup').getClientRects().length > 0,
+      installText: document.querySelector('#playDriverInstall').textContent,
+      installVisible: document.querySelector('#playDriverInstall').getClientRects().length > 0,
+      uninstallVisible: document.querySelector('#playDriverUninstall').getClientRects().length > 0,
+    }));
+    assert.equal(driverSetup.setupVisible, true, 'driver setup block is shown for NEEDS_INSTALL or READY');
+    assert.equal(driverSetup.installVisible, !hostDriverInstalled, 'install button is shown only when the driver is missing');
+    assert.equal(driverSetup.installText, 'Установить системный ввод');
+    assert.equal(driverSetup.uninstallVisible, hostDriverInstalled, 'uninstall button is shown only when the driver is READY');
+    facts.steps.push({ check: 'devices-statuses', hotkey: deviceTexts.hotkey, driver: deviceTexts.driver, helper: deviceTexts.helper, driverSetup });
+
+    // A live probe/status update switches the UI to READY and swaps install/uninstall actions.
+    const baseSnapshot = { peers: [], sharing: false, role: 'none' };
+    const hotkeyState = { accelerator: 'Shift+`', registered: false, reason: 'conflict', presets: ['Shift+`'], default: 'Shift+`' };
+    await sendEvent('play-status', { snapshot: { ...baseSnapshot, hotkey: hotkeyState,
+      backend: { driver: 'READY', pad: 'READY', keyboard: 'READY', mouse: 'READY', helper: 'AVAILABLE' } } });
+    await page.waitForFunction(() => /READY/.test(document.querySelector('#playDriverStatus').textContent));
+    const readySetup = await page.evaluate(() => ({
+      status: document.querySelector('#playDriverStatus').textContent,
+      installVisible: document.querySelector('#playDriverInstall').getClientRects().length > 0,
+      uninstallText: document.querySelector('#playDriverUninstall').textContent,
+      uninstallVisible: document.querySelector('#playDriverUninstall').getClientRects().length > 0,
+    }));
+    assert.match(readySetup.status, /READY/);
+    assert.equal(readySetup.installVisible, false, 'install button hides when READY');
+    assert.equal(readySetup.uninstallVisible, true, 'uninstall button is shown when READY');
+    assert.equal(readySetup.uninstallText, 'Удалить драйвер ввода');
+    await sendEvent('play-status', { snapshot: { ...baseSnapshot, hotkey: hotkeyState,
+      backend: { driver: 'NEEDS_INSTALL', pad: 'NEEDS_INSTALL', keyboard: 'NEEDS_INSTALL', mouse: 'NEEDS_INSTALL', helper: 'AVAILABLE' } } });
+    await page.waitForFunction(() => /NEEDS_INSTALL/.test(document.querySelector('#playDriverStatus').textContent));
+    facts.steps.push({ check: 'driver-ready-uninstall-action', ...readySetup });
 
     // Profile/layout editing is local and available without an invitation.
     await page.selectOption('#playMyLayout', 'swap');
@@ -220,11 +261,15 @@ async function fitCheck(page, label) {
     const en = await page.evaluate(() => ({
       hotkey: document.querySelector('#playHotkeyStatus').textContent,
       driver: document.querySelector('#playDriverStatus').textContent,
+      install: document.querySelector('#playDriverInstall').textContent,
       layoutLabel: document.querySelector('#playMyLayout').closest('label').querySelector('span').textContent,
       capture: document.querySelector('#playHotkeyCapture').textContent,
     }));
-    assert.match(en.driver, /NEEDS_INSTALL/);
+    const enDriverInstalled = /READY/.test(en.driver);
+    if (enDriverInstalled) assert.match(en.driver, /driver Installed \(READY\); system input/);
+    else assert.match(en.driver, /NEEDS_INSTALL/);
     assert.match(en.driver, /System input|HIDMaestro/);
+    assert.equal(en.install, 'Install system input');
     assert.match(en.hotkey, /Active|in use|unavailable|overlay/i);
     assert.match(en.hotkey, /panel|shortcut|combination/i);
     facts.steps.push({ check: 'english-ui', tabs: tabs.tabs.map(t => t.text), hotkey: en.hotkey, driver: en.driver });

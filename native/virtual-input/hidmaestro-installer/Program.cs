@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -25,9 +26,12 @@ internal static class Program
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    private static string? _resultPath;
+
     private static int Main(string[] args)
     {
         try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        _resultPath = OptionValue(args, "--result-path");
         string mode = args.Length > 0 ? args[0].Trim().ToLowerInvariant() : "help";
         switch (mode)
         {
@@ -57,10 +61,38 @@ internal static class Program
         Console.WriteLine("  install --decline                  simulated user refusal: CONSENT_DECLINED, nothing changed");
         Console.WriteLine("  install --vm-install-approved --consent-ref <ref>   + env HM_INSTALL_VM=1, elevated, disposable VM ONLY");
         Console.WriteLine("  selftest                           offline gate/consent/runtime-only refusal tests");
+        Console.WriteLine("  --result-path <file>               also write the JSON result to a file (used by the LINK UI)");
         Console.WriteLine("Exit codes: 0 ok; 1 selftest fail; 2 NOT_APPROVED/CONSENT_DECLINED; 3 INCOMPATIBLE/PROBE; 4 NOT_ELEVATED; 5 INSTALL FAIL; 64 usage.");
     }
 
-    private static void WriteJson(object payload) => Console.WriteLine(JsonSerializer.Serialize(payload, JsonOptions));
+    private static string? OptionValue(string[] args, string name)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+            if (string.Equals(args[i], name, StringComparison.Ordinal))
+            {
+                string? value = args[i + 1]?.Trim();
+                return string.IsNullOrEmpty(value) ? null : value;
+            }
+        return null;
+    }
+
+    private static void WriteJson(object payload)
+    {
+        string json = JsonSerializer.Serialize(payload, JsonOptions);
+        Console.WriteLine(json);
+        if (string.IsNullOrWhiteSpace(_resultPath)) return;
+        try
+        {
+            string full = Path.GetFullPath(_resultPath);
+            string? directory = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            File.WriteAllText(full, json + "\n", new UTF8Encoding(false));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("result file write failed: " + ex.GetType().Name);
+        }
+    }
 
     private static int RunPlan()
     {
@@ -240,13 +272,19 @@ internal static class Program
         string? startRecordBefore = snapshotBefore.TryGetValue("gameInputSvcStartRecorded", out object? gsb) ? gsb as string : null;
         string? startRecordAfter = snapshotAfter != null && snapshotAfter.TryGetValue("gameInputSvcStartRecorded", out object? gsa) ? gsa as string : null;
 
-        bool pass = run.Failed == 0 && probeReady;
+        // TD-A06: PrewarmGameInputService=false must leave GameInputSvc (state
+        // and Start record) untouched. A change is a failed install, not just
+        // an informational deviation: the caller must not report "installed".
+        bool gameInputClean = string.Equals(gameInputBefore as string, gameInputAfter as string, StringComparison.Ordinal) &&
+                              string.Equals(startRecordBefore, startRecordAfter, StringComparison.Ordinal);
+        bool pass = run.Failed == 0 && probeReady && gameInputClean;
         var payload = new Dictionary<string, object?>
         {
             ["mode"] = "install",
             ["status"] = pass ? "PASS" : "FAIL",
             ["exitCode"] = pass ? 0 : 5,
             ["consentReference"] = approval.ConsentReference,
+            ["prewarmGameInputService"] = false,
             ["gates"] = InstallGate.Describe(approval),
             ["hmContextCreated"] = contextCreated,
             ["installOutcome"] = outcome,

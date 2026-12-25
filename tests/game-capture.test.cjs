@@ -150,7 +150,7 @@ test('transient WGC startup error retries once and never follows a new window ow
     if(phase==='expired')f.expired();
     if(phase==='closed')f.op('stop');
     await new Promise(resolve=>setTimeout(resolve,370));
-    if(phase!=='ready'){assert.equal(f.calls.length,2);assert.equal(f.capture.active,null);continue;}
+    if(phase!=='ready'){assert.ok(f.calls.length>=2&&f.calls.slice(1).every(call=>call==='stop'));assert.equal(f.capture.active,null);continue;}
     assert.deepEqual(f.calls[2],f.calls[0]);
     await old(0,0x80070057);assert.ok(f.capture.active);
     await f.callback()(0,0x80070057);

@@ -213,30 +213,62 @@ function validCatalog(catalog){
   return true;
 }
 
+function failureCode(error){
+  const code=error&&typeof error==='object'&&typeof error.code==='string'?error.code:'';
+  return /^[A-Z0-9_]{1,48}$/.test(code)?code:'LINK_COMPONENT_READ_FAILED';
+}
+function failureKind(code){
+  if(code==='ENOENT'||code==='ENOTDIR')return 'missing';
+  if(['EACCES','EPERM','EBUSY','EAGAIN'].includes(code))return 'blocked';
+  if(code==='LINK_COMPONENT_INVALID'||code==='LINK_COMPONENT_CATALOG_INVALID')return 'invalid';
+  return 'unreadable';
+}
+
 async function verifyInstalledVersion({installed,root,version,platform,arch,electron}){
   if(!installed)return {status:'not-packaged',issues:[]};
-  const issues=new Set();
-  const recordError=(error,label)=>issues.add(['ENOENT','ENOTDIR','LINK_COMPONENT_INVALID'].includes(error?.code)?label:'read-failed');
-  try{root=await fs.realpath(root);}catch{return {status:'unavailable',issues:['read-failed']};}
+  const issues=new Set(),failures=[];
+  const recordFailure=(file,code,issue)=>{failures.push({file,code,kind:failureKind(code),issue});};
+  const recordError=(error,label,file)=>{
+    const code=failureCode(error);
+    const issue=['ENOENT','ENOTDIR','LINK_COMPONENT_INVALID'].includes(code)?label:'read-failed';
+    issues.add(issue);
+    recordFailure(file,code,issue);
+  };
+  const finish=status=>{
+    const result={status,issues:[...issues]};
+    if(failures.length){
+      const seen=new Set();
+      result.failures=failures.filter(item=>{
+        const key=item.file+'\0'+item.code;
+        if(seen.has(key))return false;
+        seen.add(key);return true;
+      });
+    }
+    return result;
+  };
+  try{root=await fs.realpath(root);}catch(error){
+    return {status:'unavailable',issues:['read-failed'],
+      failures:[{file:'BUILD-INFO.json',code:failureCode(error),kind:failureKind(failureCode(error)),issue:'read-failed'}]};
+  }
   let build,appPackage;
   try{build=await readJson(root,'BUILD-INFO.json');if(!build||typeof build!=='object'||Array.isArray(build)||build.application!=='CRAFTCODE LINK')throw invalid();}
-  catch(error){recordError(error,'build-info');build=null;}
-  try{appPackage=await readJson(root,'resources/app/package.json');if(!appPackage||appPackage.name!=='craftcode-link'||appPackage.main!=='src/entry.cjs')throw invalid();}
-  catch(error){recordError(error,'package-metadata');appPackage=null;}
+  catch(error){recordError(error,'build-info','BUILD-INFO.json');build=null;}
+  try{appPackage=await readJson(root,'resources/app/package.json');if(!appPackage||typeof appPackage!=='object'||Array.isArray(appPackage)||appPackage.name!=='craftcode-link'||appPackage.main!=='src/entry.cjs')throw invalid();}
+  catch(error){recordError(error,'package-metadata','resources/app/package.json');appPackage=null;}
   if(appPackage&&appPackage.version!==version)issues.add('package-version');
   if(build){
     if(build.version!==version)issues.add('build-version');
     if(build.platform!==platform||build.arch!==arch||build.electron!==electron)issues.add('build-runtime');
-    if(!validCatalog(build.integrity))issues.add('catalog-invalid');
+    if(!validCatalog(build.integrity)){issues.add('catalog-invalid');recordFailure('BUILD-INFO.json','LINK_COMPONENT_CATALOG_INVALID','catalog-invalid');}
     else for(const [name,[label,max]] of Object.entries(files)){
       try{
         const expected=build.integrity.files[name];
         const actual=await digestFile(root,name,max,expected.bytes);
         if(actual.sha256!==expected.sha256)issues.add(label);
-      }catch(error){recordError(error,label);}
+      }catch(error){recordError(error,label,name);}
     }
   }
-  return {status:[...issues].some(issue=>issue!=='read-failed')?'mismatch':issues.size?'unavailable':'ok',issues:[...issues]};
+  return finish([...issues].some(issue=>issue!=='read-failed')?'mismatch':issues.size?'unavailable':'ok');
 }
 
 module.exports={buildIntegrityManifest,verifyInstalledVersion,integrityComponentNames:Object.freeze(Object.keys(files))};

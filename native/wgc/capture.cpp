@@ -4,6 +4,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NAPI_VERSION 8
 #include <windows.h>
+#include <aclapi.h>
+#include <accctrl.h>
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <winrt/Windows.Foundation.h>
@@ -158,6 +160,39 @@ struct Converter {
     }
 };
 
+// Chromium/Electron hardens the browser process token with NO_READ_UP and
+// NO_EXECUTE_UP. When LINK is elevated, WGC's CreateForWindow cannot inspect
+// that token and returns E_ACCESSDENIED. Temporarily clear only those two bits
+// for the single CreateForWindow call, then restore the exact original bits.
+struct TokenReadUpGuard {
+    DWORD saved=0;
+    static constexpr DWORD bits=SYSTEM_MANDATORY_LABEL_NO_READ_UP|SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP;
+    bool adjust(bool remove){
+        HANDLE token=nullptr;
+        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|READ_CONTROL|WRITE_OWNER,&token))return false;
+        PACL sacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;bool ok=false;
+        if(GetSecurityInfo(token,SE_KERNEL_OBJECT,LABEL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,&sacl,&sd)==ERROR_SUCCESS&&sacl){
+            bool changed=false;
+            for(DWORD i=0;i<sacl->AceCount;i++){
+                PACE_HEADER hdr=nullptr;
+                if(!GetAce(sacl,i,reinterpret_cast<LPVOID*>(&hdr))||hdr->AceType!=SYSTEM_MANDATORY_LABEL_ACE_TYPE)continue;
+                auto* ace=reinterpret_cast<PSYSTEM_MANDATORY_LABEL_ACE>(hdr);
+                const DWORD before=ace->Mask;
+                if(remove){const DWORD present=ace->Mask&bits;saved|=present;ace->Mask&=~bits;}
+                else ace->Mask|=saved;
+                if(ace->Mask!=before)changed=true;
+            }
+            if(changed)ok=SetKernelObjectSecurity(token,LABEL_SECURITY_INFORMATION,sd)!=0;
+        }
+        if(sd)LocalFree(sd);
+        CloseHandle(token);
+        return ok;
+    }
+    bool relax(){return adjust(true);}
+    void restore(){if(saved)adjust(false);}
+    ~TokenReadUpGuard(){restore();}
+};
+
 struct Session {
     Owner owner;
     std::atomic<uint64_t> size{0};
@@ -182,9 +217,18 @@ struct Session {
         GraphicsCaptureItem item{nullptr};
         // A borderless game may still be switching its presentation surface
         // after opening. Retry only a transient invalid window, never a denial.
+        bool relaxed=false;
         for(int attempt=0;;attempt++){
             if(!owner.valid())throw hresult_access_denied();
-            const auto result=factory->CreateForWindow(owner.hwnd(),guid_of<GraphicsCaptureItem>(),put_abi(item));
+            auto result=factory->CreateForWindow(owner.hwnd(),guid_of<GraphicsCaptureItem>(),put_abi(item));
+            if(result==E_ACCESSDENIED&&!relaxed){
+                TokenReadUpGuard guard;
+                if(guard.relax()){
+                    relaxed=true;
+                    item=nullptr;
+                    result=factory->CreateForWindow(owner.hwnd(),guid_of<GraphicsCaptureItem>(),put_abi(item));
+                }
+            }
             if(result!=E_INVALIDARG||attempt>=2){checked(result);break;}
             if(WaitForSingleObject(stop.get(),80*(attempt+1))!=WAIT_TIMEOUT)return;
         }

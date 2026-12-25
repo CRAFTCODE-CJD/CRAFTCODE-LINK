@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
-import {panelAccess,permissionChips,hotkeyLabel,hotkeyFromEvent,overlayFallbackKey,PLAY_HOTKEY_PRESETS} from '../src/renderer/play-panel.mjs';
+import {panelAccess,permissionChips,hotkeyLabel,hotkeyFromEvent,overlayFallbackKey,PLAY_HOTKEY_PRESETS,stateText,systemInputErrorMessage,backendFailureText,deviceHostReconnectMessage} from '../src/renderer/play-panel.mjs';
 import {guideSteps,helpTopics} from '../src/renderer/help-content.mjs';
 import {filterKeyboardEvent} from '../src/play/input-profiles.cjs';
 import {PlayWire,PLAY_WIRE_V1,PLAY_WIRE_V2,playLabel,playLabelV2,playChannelId,isPlayChannelId} from '../src/renderer/play-wire.mjs';
@@ -280,7 +280,9 @@ test('U03: new UI ids exist, RU strings are translated in en.json, and help/firs
     'playKeyboardStatus','playMouseStatus','playDriverStatus','playHelperStatus','playHotkey','playHotkeyStatus',
     'playHotkeyCapture','playInputDiag','playDiagRole','playDiagLink','playDiagPeers','playDiagOverlay',
     'playPeopleList','playPeopleHint','playPeopleEmpty','playGuestIdle','playGuestIdleText','playAskBtn','playAskStatus',
-    'playNoRoom','playNoRoomText','playCreateRoom','playJoinRoom','playAsks']){
+    'playNoRoom','playNoRoomText','playCreateRoom','playJoinRoom','playAsks',
+    'playDriverSetup','playDriverSetupTitle','playDriverSetupDetail','playDriverInstall','playDriverUninstall',
+    'playDriverInstallSession','playDriverActionStatus','playDeviceHostReconnect','playDeviceHostReconnectSession']){
     assert.ok(html.includes(`id="${id}"`),'missing #'+id);
   }
   const dialogHtml=html.slice(html.indexOf('<dialog id="playDialog"'),html.indexOf('</dialog>',html.indexOf('<dialog id="playDialog"')));
@@ -289,6 +291,7 @@ test('U03: new UI ids exist, RU strings are translated in en.json, and help/firs
   assert.equal((dialogHtml.match(/role="tabpanel"/g)||[]).length,3);
   const ruKeys=['Разделы «Играть вместе»','Игровая сессия','Мои устройства','Предложить себя','Профиль управления',
     'Проверка и настройка','Моё устройство','Раскладка кнопок','Порог стика','Клавиатура','Драйвер HIDMaestro',
+    'Установить системный ввод','Удалить драйвер ввода','Переподключить DeviceHost',
     'Помощник оверлея LINK','Горячая клавиша панели','Назначить сочетание','Диагностика ввода','Роль в игре',
     'Связь PlayWire','Участники с каналом','Оверлей','Нет подключённых геймпадов','Отозвать','Настроить','Схема кнопок',
     'Геймпад → системный геймпад'];
@@ -436,6 +439,30 @@ test('A01 PlayWire v2: lanes/limits/channelId contract; v1 default labels/256B/r
   v2sep.close();
 });
 
+test('A01 PlayWire v2: peer hello arriving before host bind is buffered and delivered right after bind',()=>{
+  const events=[];
+  const pc={connectionState:'connected',iceConnectionState:'connected',createDataChannel:()=>({})};
+  const wire=new PlayWire({host:true,pc,peer:'guest-1',current:()=>true,notify:e=>events.push({...e}),protocol:'v2',channelId:'wire-early'});
+  const lane=(label,ordered,maxRetransmits)=>({label,ordered,maxRetransmits,readyState:'connecting',close(){this.closed=true;}});
+  const control=lane('link-play-control-v2',true,null),state=lane('link-play-state-v2',false,0);
+  wire.attach(control);wire.attach(state);
+  assert.equal(wire.channel,'','no bind until both lanes are open');
+  assert.equal(events.length,0);
+  // Guest's first v2 frame (hello) arrives on the open control lane before the
+  // host has both lanes open; it must be held, not dropped.
+  control.readyState='open';
+  control.onmessage({data:'{"v":2,"op":"hello"}'});
+  assert.equal(events.length,0,'early frame waits for bind instead of being lost');
+  state.readyState='open';state.onopen();
+  assert.deepEqual(events.map(e=>e.op),['bind','receive']);
+  assert.equal(events[0].channel,'wire-early');
+  assert.deepEqual(events[1],{op:'receive',peer:'guest-1',channel:'wire-early',data:'{"v":2,"op":"hello"}',fast:false});
+  control.onmessage({data:'second'});
+  assert.equal(events.at(-1).op,'receive');assert.equal(events.at(-1).data,'second');
+  wire.close();
+  assert.equal(wire.closed,true);
+});
+
 test('A01/A05 projectV2Status: v2 grant states → play-panel snapshot, channelId from binding, honest backend, null-safe',()=>{
   // No sources → valid empty snapshot with honest NEEDS_INSTALL backend and v2 protocol marker.
   const empty=projectV2Status();
@@ -545,4 +572,87 @@ test('A01/A05 projectV2Status: v2 grant states → play-panel snapshot, channelI
   const ended=projectV2Status({coordinator:model,role:'host'});
   assert.equal(ended.peers.length,0,'coordinator.snapshot().grants lists live grants only');
   assert.equal(ended.sharing,true,'Active session still shares even without live grants');
+});
+
+test('projectV2Status: offered grant carries live wire channelId and remaining offerMs from offerDeadline',()=>{
+  const clock=new ManualClock(0);let n=0;
+  const model=new PlayCoordinator({sessionId:'sess-proj2',now:()=>clock.now(),idFactory:()=>++n,offerTtlMs:4000,acceptTtlMs:5000,activeLeaseMs:5000});
+  assert.equal(model.prepareSession({roomRef:'room-proj2',hostId:'H',participants:['H','guest']}).ok,true);
+  assert.equal(model.activateSession({target:{id:'game-proj2'},consent:true}).ok,true);
+  clock.advance(1000);
+  const offered=model.offerGrant({participantId:'guest',slot:2,mode:'pad',actorId:'H'});
+  assert.equal(offered.ok,true);
+  // Without peerChannels the channel falls back to participantId (old behavior).
+  assert.equal(projectV2Status({coordinator:model,role:'host'}).peers[0].channel,'guest');
+  // V2Runtime passes peerChannels + now: the offered row must carry the real
+  // wire channelId so "revoke offer" reaches stopGrant, and the countdown must
+  // reflect offerDeadline (not a hard-coded zero).
+  const snap=projectV2Status({coordinator:model,role:'host',peerChannels:{guest:'wire-channel-42'},now:clock.now()});
+  assert.equal(snap.peers[0].phase,'offered');
+  assert.equal(snap.peers[0].channel,'wire-channel-42');
+  assert.ok(snap.peers[0].offerMs>0&&snap.peers[0].offerMs<=4000,`offerMs=${snap.peers[0].offerMs}`);
+  clock.advance(1000);
+  const later=projectV2Status({coordinator:model,role:'host',peerChannels:{guest:'wire-channel-42'},now:clock.now()});
+  assert.ok(later.peers[0].offerMs<snap.peers[0].offerMs,'offerMs counts down with the clock');
+  assert.equal(projectV2Status({coordinator:model,role:'host',peerChannels:{guest:'wire-channel-42'}}).peers[0].offerMs,0,'no now => no invented countdown');
+});
+
+test('READY regression UI: system input refusal shows the real runtime status/code, never "unavailable: Installed (READY)"',()=>{
+  assert.match(stateText('NOT_ELEVATED'),/NOT_ELEVATED/);
+  const notElevated=systemInputErrorMessage({status:'NOT_ELEVATED',reason:'ELEVATION_REQUIRED',backendCode:'NOT_ELEVATED'});
+  assert.match(notElevated,/требуются права администратора \(NOT_ELEVATED\)/i);
+  assert.match(notElevated,/от имени администратора/);
+  assert.doesNotMatch(notElevated,/недоступен: Установлен \(READY\)/i);
+  const exit=systemInputErrorMessage({status:'UNAVAILABLE',backendCode:'DEVICE_HOST_EXIT',exitCode:13,stderr:'Fatal: HIDMaestro create failed\n'});
+  assert.match(exit,/UNAVAILABLE/);
+  assert.match(exit,/DEVICE_HOST_EXIT/);
+  assert.match(exit,/код выхода: 13/);
+  assert.match(exit,/Fatal: HIDMaestro create failed/);
+  const driverOnly=systemInputErrorMessage({status:'READY',backendCode:'DEVICE_HOST_NOT_CONFIGURED'});
+  assert.doesNotMatch(driverOnly,/недоступен: Установлен \(READY\)/i);
+  assert.match(driverOnly,/драйвер HIDMaestro установлен \(READY\)/i);
+  assert.match(driverOnly,/DEVICE_HOST_NOT_CONFIGURED/);
+  assert.equal(stateText('AVAILABLE'),'Доступен');
+  const failure=backendFailureText({backendCode:'DEVICE_HOST_EXIT',exitCode:13,signal:'SIGTERM',stderr:'Fatal: HIDMaestro create failed\n'});
+  assert.match(failure,/DEVICE_HOST_EXIT/);
+  assert.match(failure,/код выхода: 13/);
+  assert.match(failure,/stderr: Fatal: HIDMaestro create failed/);
+  const ok=deviceHostReconnectMessage({ok:true,backend:{driver:'AVAILABLE'}});
+  assert.match(ok,/AVAILABLE/);
+  assert.match(ok,/переподключён/i);
+  const busy=deviceHostReconnectMessage({ok:false,code:'BUSY'});
+  assert.match(busy,/Нельзя переподключить DeviceHost/);
+  const failed=deviceHostReconnectMessage({ok:false,status:'UNAVAILABLE',backendCode:'DEVICE_HOST_EXIT',exitCode:13,stderr:'fatal stderr line',backend:{driver:'UNAVAILABLE'}});
+  assert.match(failed,/DEVICE_HOST_EXIT/);
+  assert.match(failed,/код выхода: 13/);
+  assert.match(failed,/fatal stderr line/);
+});
+
+test('PlayWire v2: protocol-rate input (160 frames/s) stays open, sustained flood still closes', async () => {
+  const {PlayWire} = await import('../src/renderer/play-wire.mjs');
+  const {pc, channels} = fakeWirePc();
+  const events = [];
+  const wire = new PlayWire({host: true, pc, peer: 'guest', protocol: 'v2', channelId: 'wire-budget', current: () => true, notify: e => events.push(e)});
+  wire.create();
+  const stateLane = channels.find(c => c.label === 'link-play-state-v2');
+  const realNow = performance.now;
+  let now = 1000;
+  performance.now = () => now;
+  try {
+    // 160 frames/s for 5 s = 800 frames: within protocol limits (130 sample + 30 quick).
+    for (let i = 0; i < 800; i++) {
+      now += 6.25;
+      stateLane.onmessage({data: 'x'.repeat(200)});
+    }
+    assert.equal(wire.closed, false, '160 frames/s must not close the wire');
+    assert.equal(events.filter(e => e.op === 'receive').length, 800);
+    // A real flood (about 1000 frames/s) still trips the budget.
+    for (let i = 0; i < 600 && !wire.closed; i++) {
+      now += 1;
+      stateLane.onmessage({data: 'x'.repeat(200)});
+    }
+    assert.equal(wire.closed, true, 'sustained flood closes the wire');
+  } finally {
+    performance.now = realNow;
+  }
 });

@@ -45,7 +45,12 @@ export class PlayWire {
     this.limits={...spec.limits};
     this.fixedChannel=fixedChannel;
     this.lanes=new Map();this.channel='';this.closed=false;
-    this.budget=96;this.at=performance.now();
+    this.early=[];
+    // Inbound frame budget. transport-v2 accepts up to 130 input samples/s
+    // plus 30 quick frames/s on the host side (and up to ~130 acks/s plus
+    // 12.5 beats/s on the guest side). 220 frames/s refill with a 140 burst
+    // leaves headroom above those protocol rates; a real flood still closes.
+    this.budget=140;this.at=performance.now();
   }
   create(){
     if(!this.host||this.closed||this.lanes.size)return;
@@ -65,11 +70,15 @@ export class PlayWire {
     lane.onopen=()=>this.sync();
     lane.onclose=lane.onerror=()=>this.close();
     lane.onmessage=({data})=>{
-      if(!this.channel||!this.live())return;
+      if(this.closed)return;
       const now=performance.now();
-      this.budget=Math.min(96,this.budget+(now-this.at)*0.14);this.at=now;
+      this.budget=Math.min(140,this.budget+(now-this.at)*0.22);this.at=now;
       const limit=fast?this.limits.state:this.limits.control;
       if(--this.budget<0||typeof data!=='string'||wireBytes(data)>limit){this.close();return;}
+      // The peer's first frame (v2 hello) can arrive before this side has both
+      // lanes open and emitted bind. Keep a bounded early queue and deliver it
+      // right after bind so the initial handshake is never dropped.
+      if(!this.channel||!this.live()){if(this.early.length<16)this.early.push({data,fast});return;}
       this.event('receive',{data,fast});
     };
     this.sync();
@@ -85,9 +94,12 @@ export class PlayWire {
   sync(){
     if(!this.live()){
       if(this.channel){this.event('drop');this.channel='';}
-    }else if(!this.channel){
+      return;
+    }
+    if(!this.channel){
       this.channel=this.fixedChannel||crypto.randomUUID();this.event('bind');
     }
+    for(const item of this.early.splice(0))this.event('receive',item);
   }
   send({channel,data,fast}){
     const limit=fast?this.limits.state:this.limits.control;
@@ -102,6 +114,7 @@ export class PlayWire {
   close(){
     if(this.closed)return;
     this.closed=true;
+    this.early.length=0;
     try{this.sync();}catch{} // The room bridge can already be disposed.
     this.channel='';
     for(const lane of this.lanes.values()){

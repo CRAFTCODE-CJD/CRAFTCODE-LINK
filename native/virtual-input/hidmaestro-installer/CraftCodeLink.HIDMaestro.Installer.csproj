@@ -13,6 +13,20 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseAppHost>true</UseAppHost>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- PE metadata (SmartScreen/reputation): product identity and version
+         come from package.json via publish.ps1; defaults keep local builds
+         consistent. The apphost manifest is explicitly asInvoker; the UI
+         elevates this driver operation with Start-Process -Verb RunAs. -->
+    <Version>0.9.1</Version>
+    <AssemblyVersion>0.9.1.0</AssemblyVersion>
+    <FileVersion>0.9.1.0</FileVersion>
+    <InformationalVersion>0.9.1</InformationalVersion>
+    <Product>CRAFTCODE LINK</Product>
+    <AssemblyTitle>CRAFTCODE LINK HIDMaestro Installer</AssemblyTitle>
+    <Description>CRAFTCODE LINK HIDMaestro explicit driver installer</Description>
+    <Company>CRAFTCODE</Company>
+    <Copyright>Copyright (C) 2026 CRAFTCODE</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- Default: project reference to the pinned CRAFTCODE-LINK fork in the repo
          layout. build.ps1 overrides it to the temp staging copy so no build
          artifacts (obj/bin/Resources) are ever written into the repository. -->

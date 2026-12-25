@@ -7,6 +7,7 @@ const {legacyUpdateRefusal,systemInputRefusal}=require('./protocol.cjs');
 const {PlayCoordinator}=require('./model/coordinator.cjs');
 const {TransportV2Host,TransportV2Endpoint,decodeV2}=require('./transport-v2.cjs');
 const deviceHost=require('./device-host.cjs');
+const {REASON_SET}=require('../diag/schema.cjs');
 const {validOwner,identical}=require('../window-sources.cjs');
 const stopKey='Control+Shift+F9';
 const V2_WIRE_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
@@ -85,7 +86,7 @@ const V2_PHASE_BY_STATE=Object.freeze({
 // backend status. It does not mutate the coordinator or transport.
 function projectV2Status(options={}){
   const {coordinator=null,transport=null,role='none',backend=null,hotkey=null,overlay='',
-    idlePeers=[],sharing:sharingOverride=null}=
+    idlePeers=[],peerChannels=null,now=null,sharing:sharingOverride=null}=
     options&&typeof options==='object'?options:{};
   let cs=null,ts=null;
   try{cs=coordinator&&typeof coordinator.snapshot==='function'?coordinator.snapshot():null;}catch{cs=null;}
@@ -110,6 +111,14 @@ function projectV2Status(options={}){
       for(const key of ['channelId','channel','identifier'])if(usable(binding[key]))return binding[key];
     }
     if(grant)for(const key of ['channelId','channel'])if(usable(grant[key]))return grant[key];
+    // Offered grants have no coordinator binding yet; resolve the wire channel
+    // from the live peer channel table so revoking an unaccepted offer (and
+    // every other row) carries the real channelId instead of participantId.
+    if(peerChannels&&typeof peerChannels==='object'){
+      const peerId=grant&&typeof grant.participantId==='string'?grant.participantId
+        :(typeof fallbackPeer==='string'?fallbackPeer:'');
+      if(usable(peerChannels[peerId]))return peerChannels[peerId];
+    }
     return typeof fallbackPeer==='string'?fallbackPeer:'';
   };
   const rowOf=(g,peer,channelFallback)=>{
@@ -118,6 +127,11 @@ function projectV2Status(options={}){
     const rawReason=(state==='Paused'||state==='paused'?g.pauseReason:g.endReason)||g.staleReason||'';
     const mode=typeof g.mode==='string'&&DEVICE_MODES.has(g.mode)?g.mode
       :(typeof g.type==='string'&&DEVICE_MODES.has(g.type)?g.type:'');
+    let offerMs=0;
+    if(phase==='offered'&&typeof g.offerDeadline==='number'&&Number.isFinite(g.offerDeadline)&&
+       typeof now==='number'&&Number.isFinite(now)){
+      offerMs=Math.max(0,Math.ceil(g.offerDeadline-now));
+    }
     return {
       peer,channel:channelOf(g,channelFallback),phase,
       grant:typeof g.grantId==='string'?g.grantId:'',
@@ -125,7 +139,7 @@ function projectV2Status(options={}){
       reason:typeof rawReason==='string'?rawReason:'',
       state,generation:Number.isInteger(g.generation)?g.generation:0,
       round:Number.isInteger(g.round)?g.round:0,
-      responseMs:null,retain:false,cause:'',recoveryMs:0,offerMs:0,askMs:0,updateRequired:false,
+      responseMs:null,retain:false,cause:'',recoveryMs:0,offerMs,askMs:0,updateRequired:false,
     };
   };
   const rows=[];
@@ -244,13 +258,15 @@ class V2Runtime {
     this.transports=new Map();
     this.guest=null;
     this.coordinator=null;
-    this.supervisor=supervisor||null;
-    if(!this.supervisor&&launch){
+    // Only the host owns a DeviceHost child: a guest never creates virtual
+    // devices, so spawning a supervisor/process there is pure overhead.
+    this.supervisor=this.role==='host'?(supervisor||null):null;
+    if(this.role==='host'&&!this.supervisor&&launch){
       try{this.supervisor=new deviceHost.DeviceHostSupervisor({launch,onEvent:event=>this.#onBackendEvent(event),...supervisorOptions});}
       catch{this.backendFailure={ok:false,code:'BACKEND_ERROR',detail:'SUPERVISOR_INIT'};}
     }
     this.shadow=null;
-    if(this.supervisor&&typeof deviceHost.ShadowDeviceBackend==='function'){
+    if(this.role==='host'&&this.supervisor&&typeof deviceHost.ShadowDeviceBackend==='function'){
       this.shadow=new deviceHost.ShadowDeviceBackend({supervisor:this.supervisor});
       this.backend=this.shadow;
     }else{
@@ -291,13 +307,109 @@ class V2Runtime {
       identityId:typeof r.link?.card?.id==='string'?r.link.card.id:null};
   }
 
+  #diagRef(kind,raw){
+    const pattern=kind==='dev'?/^dev-[0-9a-f]{12}$/:/^grant-[0-9a-f]{12}$/;
+    let value=null;
+    try{value=this.diagnostics?.ref?.(kind,raw);}catch{}
+    if(typeof value==='string'&&pattern.test(value))return value;
+    const text=String(raw??kind);
+    let h1=0x811c9dc5,h2=0x9e3779b9;
+    for(let i=0;i<text.length;i++){
+      const c=text.charCodeAt(i);
+      h1=Math.imul(h1^c,0x01000193)>>>0;
+      h2=Math.imul(h2^c,0x85ebca6b)>>>0;
+    }
+    return kind+'-'+((h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0')).slice(0,12));
+  }
+
+  #diagRecord(input){
+    try{if(this.diagnostics?.record)this.diagnostics.record(input);}catch{}
+  }
+
+  #diagInt(value,min,max,fallback=0){
+    const n=Number(value);
+    if(!Number.isFinite(n))return fallback;
+    return Math.max(min,Math.min(max,Math.trunc(n)));
+  }
+
+  #backendKind(){
+    if(!this.supervisor)return 'mock';
+    try{
+      const st=this.supervisor.status?.();
+      if(st&&(st.launchMode==='real'||st.mode==='real'))return 'hidmaestro';
+      if(st&&(st.launchMode==='mock'||st.mode==='mock'))return 'mock';
+    }catch{}
+    return 'system';
+  }
+
+  #diagDeviceType(value){
+    return ['gamepad','keyboard','mouse','keyboardMouse','unknown'].includes(value)?value:'unknown';
+  }
+
+  #diagModeFor(deviceType){
+    if(deviceType==='gamepad'||deviceType==='pad')return 'pad';
+    if(deviceType==='keyboard'||deviceType==='keyboardMouse')return 'keyboard';
+    if(deviceType==='mouse')return 'mouse';
+    return null;
+  }
+
+  #diagProfile(deviceType,profile){
+    const allowed=new Set(['xbox-360-wired','keyboard','relative-mouse','absolute-mouse','unknown']);
+    if(typeof profile==='string'&&allowed.has(profile))return profile;
+    if(deviceType==='gamepad')return 'xbox-360-wired';
+    if(deviceType==='keyboard'||deviceType==='keyboardMouse')return 'keyboard';
+    if(deviceType==='mouse')return 'relative-mouse';
+    return 'unknown';
+  }
+
   #onCoordEvent(event){
     try{
-      if(!this.diagnostics?.record||!event||typeof event!=='object')return;
+      if(!event||typeof event!=='object')return;
       if(event.type==='grant.transition'&&typeof event.from==='string'&&typeof event.to==='string'){
         const from=String(event.from).toLowerCase(),to=String(event.to).toLowerCase();
         const map={offered:'offered',accepted:'accepted',active:'active',paused:'paused',revoked:'revoked',expired:'expired',none:'none'};
-        if(map[from]&&map[to])this.diagnostics.record({event:'play.grant.transition',fields:{from:map[from],to:map[to],...(typeof event.mode==='string'&&DEVICE_MODES.has(event.mode)?{mode:event.mode}:{}),...(Number.isInteger(event.slot)?{slot:event.slot}:{})}});
+        if(map[from]&&map[to]){
+          const reasonCode=typeof event.reason==='string'&&REASON_SET.has(event.reason)?event.reason:'UNKNOWN';
+          const mode=typeof event.mode==='string'&&DEVICE_MODES.has(event.mode)?event.mode:null;
+          const fields={from:map[from],to:map[to],...(mode?{mode}:{}),...(Number.isInteger(event.slot)&&event.slot>=0&&event.slot<=8?{slot:event.slot}:{})};
+          const grantId=typeof event.grantId==='string'&&event.grantId?event.grantId:null;
+          this.#diagRecord({event:'play.grant.transition',reasonCode,fields,...(grantId?{refs:{grant:grantId}}:{})});
+        }
+        return;
+      }
+      if(event.type==='device.created'&&typeof event.deviceId==='string'&&event.deviceId){
+        const deviceType=this.#diagDeviceType(event.deviceType);
+        const fields={deviceType,deviceRef:this.#diagRef('dev',event.deviceId),backend:this.#backendKind(),profile:this.#diagProfile(deviceType,event.profile)};
+        if(Number.isInteger(event.logicalSlot)&&event.logicalSlot>=0&&event.logicalSlot<=8)fields.logicalSlot=event.logicalSlot;
+        if(Number.isInteger(event.slot)&&event.slot>=0&&event.slot<=8)fields.slot=event.slot;
+        if(!Object.hasOwn(fields,'slot')&&!Object.hasOwn(fields,'logicalSlot'))fields.slot=0;
+        if(Number.isInteger(event.xinputIndex)&&event.xinputIndex>=0&&event.xinputIndex<=3)fields.xinputIndex=event.xinputIndex;
+        if(Number.isInteger(event.generation))fields.generation=this.#diagInt(event.generation,0,1000000000,0);
+        this.#diagRecord({event:'play.device.created',fields});
+        const mode=this.#diagModeFor(deviceType);
+        this.#diagRecord({event:'play.input.device',fields:{deviceType,action:'connected',...(mode?{mode}:{})}});
+        return;
+      }
+      if(event.type==='device.profile.changed'){
+        const deviceType=this.#diagDeviceType(event.deviceType);
+        const mode=this.#diagModeFor(deviceType);
+        this.#diagRecord({event:'play.input.device',fields:{deviceType,action:'profile_changed',...(mode?{mode}:{})}});
+        return;
+      }
+      if(event.type==='device.destroyed'){
+        const deviceType=this.#diagDeviceType(event.deviceType);
+        const mode=this.#diagModeFor(deviceType);
+        this.#diagRecord({event:'play.input.device',fields:{deviceType,action:'disconnected',...(mode?{mode}:{})}});
+        return;
+      }
+      if(event.type==='device.watchdog'&&typeof event.deviceId==='string'&&event.deviceId){
+        const reasonCode=typeof event.reason==='string'&&REASON_SET.has(event.reason)?event.reason:'DEVICE_LEASE_EXPIRED';
+        this.#diagRecord({event:'play.device.watchdog',reasonCode,fields:{
+          deviceRef:this.#diagRef('dev',event.deviceId),
+          generation:this.#diagInt(event.generation,0,1000000000,0),
+          elapsedMs:this.#diagInt(event.elapsedMs,0,86400000,0),
+          neutralObserved:event.neutralObserved===true,
+        }});
       }
     }catch{/* diagnostics never affect control flow */}
   }
@@ -306,17 +418,67 @@ class V2Runtime {
     try{
       if(!event||typeof event!=='object')return;
       if(event.type==='watchdog'){
-        try{this.diagnostics?.record?.({event:'play.device.watchdog',fields:{deviceRef:'dev-host',generation:0,elapsedMs:Math.max(0,Math.min(86400000,Math.round(Number(event.elapsedMs)||0))),neutralObserved:event.neutralObserved===true}});}catch{}
+        const first=Array.isArray(event.devices)&&event.devices[0]?event.devices[0]:null;
+        const raw=first&&typeof first.handle==='string'&&first.handle?first.handle:'devicehost-watchdog';
+        const reasonCode=typeof event.reason==='string'&&REASON_SET.has(event.reason)?event.reason:'DEVICE_LEASE_EXPIRED';
+        const elapsed=Number.isFinite(event.overdueMs)?event.overdueMs:(Number.isFinite(event.elapsedMs)?event.elapsedMs:event.leaseMs);
+        this.#diagRecord({event:'play.device.watchdog',reasonCode,fields:{
+          deviceRef:this.#diagRef('dev',raw),
+          generation:this.#diagInt(first&&first.generation!==undefined?first.generation:event.generation,0,1000000000,0),
+          elapsedMs:this.#diagInt(elapsed,0,86400000,0),
+          neutralObserved:event.neutralObserved===true,
+        }});
         return;
       }
-      if(['exit','closed','protocol_error'].includes(event.type)){
-        this.backendFailure={ok:false,code:'BACKEND_ERROR',detail:event.detail||event.type};
+      if(event.type==='failure'){
+        const failure=this.#normalizeFailure(event.failure||{code:event.code,reason:event.reason,detail:event.detail});
+        this.backendFailure=this.backendFailure&&this.backendFailure.stderr?this.backendFailure:failure;
+        try{
+          const owned=this.shadow&&this.shadow.contexts?this.shadow.contexts.size:0;
+          const exitKind=failure.detail==='REQUEST_TIMEOUT'||failure.reason==='REQUEST_TIMEOUT'?'timeout':'unexpected';
+          this.#diagRecord({event:'play.device.host.exit',reasonCode:'DEVICE_HOST_EXIT',fields:{exitKind,ownedDevices:Math.max(0,Math.min(64,owned)),safetyDisposition:owned>0?'unknown':'no_devices'}});
+        }catch{}
+        if(this.role==='host')this.#enqueueHost(async()=>{await this.#failAllClosed('BACKEND_ERROR');});
+        return;
+      }
+      if(event.type==='exit'){
+        if(event.expected===true)return;
+        try{
+          const owned=this.shadow&&this.shadow.contexts?this.shadow.contexts.size:0;
+          const exitKind=typeof event.signal==='string'&&event.signal?'killed':(Number.isInteger(event.exitCode)&&event.exitCode!==0?'crashed':'unexpected');
+          this.#diagRecord({event:'play.device.host.exit',reasonCode:'DEVICE_HOST_EXIT',fields:{exitKind,ownedDevices:Math.max(0,Math.min(64,owned)),safetyDisposition:owned>0?'unknown':'no_devices'}});
+        }catch{}
+        const failure={ok:false,code:'BACKEND_ERROR',reason:'DEVICE_HOST_EXIT',detail:'DEVICE_HOST_EXIT',
+          ...(Number.isInteger(event.exitCode)?{exitCode:event.exitCode}:{}),
+          ...(typeof event.signal==='string'&&event.signal?{signal:event.signal}:{}),
+          ...(typeof event.stderr==='string'&&event.stderr?{stderr:event.stderr}:{})};
+        this.backendFailure=this.backendFailure||failure;
+        if(this.role==='host')this.#enqueueHost(async()=>{await this.#failAllClosed('BACKEND_ERROR');});
+        return;
+      }
+      if(['closed','protocol_error'].includes(event.type)){
+        const failure={ok:false,code:'BACKEND_ERROR',detail:event.detail||event.type};
+        this.backendFailure=this.backendFailure||failure;
         if(this.role==='host')this.#enqueueHost(async()=>{await this.#failAllClosed('BACKEND_ERROR');});
       }
     }catch{}
   }
 
-  #onTransportEvent(){/* events are consumed through the return-value/outbox API */}
+  #onTransportEvent(event){
+    try{
+      if(!event||typeof event!=='object'||event.type!=='play.input.metrics')return;
+      const fields={
+        intervalMs:this.#diagInt(event.intervalMs,100,600000,100),
+        reportCount:this.#diagInt(event.reportCount,0,2147483647,0),
+        droppedCount:this.#diagInt(event.droppedCount,0,2147483647,0),
+        sequenceGapCount:this.#diagInt(event.sequenceGapCount,0,2147483647,0),
+        queueDepth:this.#diagInt(event.queueDepth,0,1000000,0),
+      };
+      if(typeof event.applyP95Ms==='number'&&Number.isFinite(event.applyP95Ms)&&event.applyP95Ms>=0)fields.applyP95Ms=Math.min(600000,event.applyP95Ms);
+      if(Number.isInteger(event.sampleCount)&&event.sampleCount>=0)fields.sampleCount=Math.min(2147483647,event.sampleCount);
+      this.#diagRecord({event:'play.input.metrics',fields});
+    }catch{}
+  }
 
   #liveRoute(peer){return this.#routeFor(peer);}
 
@@ -339,7 +501,7 @@ class V2Runtime {
     }
     this.#addHostParticipant(info.peer);
     let transport=null;
-    try{transport=new TransportV2Host({coordinator:this.coordinator,now:this.now,onEvent:e=>this.#onTransportEvent(info.peer,e)});}
+    try{transport=new TransportV2Host({coordinator:this.coordinator,now:this.now,onEvent:e=>this.#onTransportEvent(e)});}
     catch{return {ok:false,code:'BACKEND_ERROR',detail:'TRANSPORT_CREATE'};}
     const auth=transport.authenticatePeer({participantId:info.peer,peerId:info.peer,routeKey:info.routeKey,channelId:info.channelId,deviceId:info.deviceId,identityId:info.identityId});
     if(!auth.ok){try{transport.disconnect('NOT_AUTHORIZED');}catch{}return {ok:false,code:auth.code||'NOT_AUTHORIZED',detail:auth.detail||'BINDING'};}
@@ -388,12 +550,17 @@ class V2Runtime {
 
   #normalizeFailure(reply){
     const value=reply&&typeof reply==='object'?reply:{ok:false,code:'BACKEND_ERROR',detail:'BACKEND_ERROR'};
-    return {
+    const out={
       ok:false,code:typeof value.code==='string'?value.code:'BACKEND_ERROR',
       ...(typeof value.detail==='string'?{detail:value.detail}:{}),
       ...(typeof value.status==='string'?{status:value.status}:{}),
       ...(typeof value.reason==='string'?{reason:value.reason}:{}),
     };
+    if(Number.isInteger(value.exitCode))out.exitCode=value.exitCode;
+    if(typeof value.signal==='string'&&/^[A-Za-z0-9_+.-]{1,32}$/.test(value.signal))out.signal=value.signal;
+    if(typeof value.stderr==='string'&&value.stderr.trim())out.stderr=value.stderr.trim().slice(0,480);
+    if(typeof value.spawnError==='string'&&value.spawnError.trim())out.spawnError=value.spawnError.trim().slice(0,240);
+    return out;
   }
 
   receive(peer,channelId,data,fast){
@@ -535,7 +702,10 @@ class V2Runtime {
     catch{return {ok:false,code:'BACKEND_ERROR',detail:'APPLY_FAILED'};}
     if(!applied||!applied.ok){
       const fail=this.#normalizeFailure(applied);
-      this.backendFailure=this.backendFailure||fail;
+      // A typed UNSUPPORTED apply is a rejected snapshot, not a host failure:
+      // the grant is still fenced below, but the DeviceHost stays healthy and
+      // the host can offer again without a manual reconnect.
+      if(fail.code!=='UNSUPPORTED')this.backendFailure=this.backendFailure||fail;
       return fail;
     }
     return {ok:true};
@@ -580,12 +750,133 @@ class V2Runtime {
     }
     const ready=await this.supervisorStart;
     if(!ready.ok){
-      const fail=this.#normalizeFailure(ready);
+      let rich=this.#normalizeFailure(ready);
+      try{const sf=this.supervisor.status?.().failure;if(sf&&typeof sf==='object')rich=this.#normalizeFailure(sf);}catch{}
+      this.backendFailure=rich;
+      this.emitStatus();
+      return rich;
+    }
+    // If the driver was installed/removed after DeviceHost started, refresh the
+    // child once (no devices exist at this point) so the probe is not stale.
+    const synced=await this.syncBackend();
+    if(synced&&synced.ok===false){
+      const fail=this.#normalizeFailure(synced);
       this.backendFailure=this.backendFailure||fail;
       this.emitStatus();
       return fail;
     }
     return {ok:true};
+  }
+
+  // True while any virtual device can still receive input: an armed shadow
+  // context or a live coordinator grant. Neutralized devices stay in
+  // shadow.contexts by design (identity is kept), so contexts.size alone used
+  // to block reconnect/sync forever after the first completed turn.
+  #livePlaybackActive(){
+    try{
+      if(this.shadow&&this.shadow.contexts){
+        for(const ctx of this.shadow.contexts.values())if(ctx&&ctx.armed===true)return true;
+      }
+      const list=this.coordinator&&this.coordinator.grants&&typeof this.coordinator.grants.list==='function'
+        ?this.coordinator.grants.list():[];
+      for(const g of list||[])if(g&&(g.state==='Accepted'||g.state==='Active'||g.state==='Paused'))return true;
+    }catch{}
+    return false;
+  }
+
+  // Re-read the driver probe and restart DeviceHost only when its cached probe
+  // differs (or a driver command/reconnect explicitly asks to retry a failed
+  // or latched child). Skipped while any virtual device exists so active input
+  // is never dropped.
+  async syncBackend({retryFailed=false,force=false}={}){
+    try{
+      if(this.closed||!this.supervisor)return {ok:false,skipped:true,code:'INVALID_STATE',detail:'NO_SUPERVISOR'};
+      if(!force&&typeof this.backendStatusFn!=='function')return {ok:true,skipped:true};
+      if(this.supervisor._restarting||this.supervisor._restartPromise)return {ok:true,skipped:true,reason:'RESTART_IN_PROGRESS'};
+      if(this.supervisorStart){try{await this.supervisorStart;}catch{}}
+      let st=null;try{st=this.supervisor.status?.();}catch{st=null;}
+      if(!st)return {ok:true,skipped:true};
+      if(!force&&(st.mode!=='real'||st.launchMode!=='real'))return {ok:true,skipped:true};
+      if(force&&st.launchMode!=='real'&&st.launchMode!=='mock')return {ok:true,skipped:true,reason:'LAUNCH_MODE'};
+      if(this.#livePlaybackActive())return {ok:true,skipped:true,reason:'ACTIVE_DEVICES'};
+      let fresh=null;try{fresh=typeof this.backendStatusFn==='function'?sanitizeBackendStatus(this.backendStatusFn()):null;}catch{fresh=null;}
+      const raw=fresh&&typeof fresh.driver==='string'?fresh.driver:null;
+      const freshState=raw==='AVAILABLE'?'READY':raw;
+      // Only a completed read-only probe is evidence of the driver state. A
+      // bridge that reports probed=false (its fallback NEEDS_INSTALL while
+      // the first probe is pending/failed, or no installer in a dev checkout)
+      // must not trigger a DeviceHost restart, otherwise every ensureReady()
+      // loops restart -> mismatch -> restart. A status source without the
+      // flag (older fakes/tests) is treated as probed.
+      const freshProbed=!(fresh&&fresh.probed===false);
+      if(!force&&(!freshProbed||!freshState||!['READY','NEEDS_INSTALL','INCOMPATIBLE','DRIVER_SIGNATURE_INVALID'].includes(freshState)))return {ok:true,skipped:true};
+      const target=freshState;
+      if(this._syncTargetSeen!==target){this._syncTargetSeen=target;this._syncTried=null;}
+      const cached=st.info&&typeof st.info.status==='string'?st.info.status:null;
+      if(!force){
+        if(st.failed||this.backendFailure){
+          if(!retryFailed)return {ok:true,skipped:true};
+        }else if(!st.started||cached===target||this._syncTried===target){
+          return {ok:true,unchanged:true};
+        }
+      }
+      if(typeof this.supervisor.restart!=='function')return {ok:true,skipped:true};
+      this._syncTried=target;
+      this.backendFailure=null;
+      const res=await this.supervisor.restart();
+      this.supervisorStart=Promise.resolve(res&&typeof res==='object'?res:{ok:false,code:'BACKEND_ERROR',detail:'SUPERVISOR_START'});
+      if(!res||res.ok!==true){
+        let fail=this.#normalizeFailure(res||{ok:false,code:'BACKEND_ERROR',detail:'SUPERVISOR_START'});
+        try{
+          const sf=this.supervisor.status?.().failure;
+          if(sf&&typeof sf==='object'){
+            const rich=this.#normalizeFailure(sf);
+            for(const key of ['detail','reason','status','exitCode','signal','stderr','spawnError']){
+              if(fail[key]===undefined&&rich[key]!==undefined)fail[key]=rich[key];
+            }
+          }
+        }catch{}
+        this.backendFailure=this.backendFailure||fail;
+        return fail;
+      }
+      return res;
+    }catch{return {ok:false,code:'BACKEND_ERROR',detail:'SYNC_FAILED'};}
+  }
+
+  // Manual "Reconnect DeviceHost": clear a latched failure and force one
+  // clean restart. Active virtual devices are never torn down.
+  async reconnectBackend(){
+    if(this.closed)return {ok:false,code:'INVALID_STATE',reason:'SESSION_CLOSED',detail:'CLOSED'};
+    if(!this.supervisor)return {ok:false,code:'INVALID_STATE',reason:'BACKEND_ERROR',detail:'SUPERVISOR_MISSING'};
+    if(this.#livePlaybackActive()){
+      return {ok:false,code:'BUSY',reason:'ACTIVE_DEVICES',detail:'ACTIVE_DEVICES'};
+    }
+    this.backendFailure=null;
+    const res=await this.syncBackend({retryFailed:true,force:true});
+    if(res&&res.skipped){
+      return {ok:false,code:'BUSY',reason:'RECONNECT_SKIPPED',detail:res.reason||'RECONNECT_SKIPPED'};
+    }
+    return res;
+  }
+
+  failureDetails(){
+    return this.#readinessCause(null);
+  }
+
+  #readinessCause(cause=null){
+    if(cause&&typeof cause==='object')return this.#normalizeFailure(cause);
+    if(this.backendFailure)return this.#normalizeFailure(this.backendFailure);
+    if(this.supervisor){
+      try{
+        const st=this.supervisor.status?.();
+        if(st&&st.failed&&st.failure)return this.#normalizeFailure(st.failure);
+        if(st&&st.started&&typeof this.supervisor.readyRefusal==='function'){
+          const r=this.supervisor.readyRefusal();
+          if(r)return this.#normalizeFailure(r);
+        }
+      }catch{}
+    }
+    return null;
   }
 
   uiBackendStatus(){
@@ -624,12 +915,32 @@ class V2Runtime {
     return false;
   }
 
-  refusal(mode='pad'){
+  refusal(mode='pad',cause=null){
     const status=this.uiBackendStatus();
     const key=mode==='keyboard'?'keyboard':mode==='mouse'?'mouse':'pad';
-    const value=typeof status[key]==='string'?status[key]:'NEEDS_INSTALL';
-    if(value==='NEEDS_INSTALL')return systemInputRefusal({mode,status:value});
-    return Object.freeze({ok:false,code:'BACKEND_ERROR',detail:'SYSTEM_INPUT_NOT_READY',reason:READINESS[value]||'BACKEND_NOT_READY',status:value,mode});
+    let value=typeof status[key]==='string'?status[key]:'NEEDS_INSTALL';
+    const fail=this.#readinessCause(cause);
+    const failStatus=fail&&typeof fail.status==='string'?fail.status:null;
+    if(value==='NEEDS_INSTALL'||failStatus==='NEEDS_INSTALL'){
+      const code=fail&&typeof fail.detail==='string'&&fail.detail?fail.detail:null;
+      return systemInputRefusal({mode,status:'NEEDS_INSTALL',...(code&&code!=='NEEDS_INSTALL'?{backendCode:code}:{})});
+    }
+    const readiness=['NOT_ELEVATED','INCOMPATIBLE','DRIVER_SIGNATURE_INVALID'].includes(failStatus);
+    if(readiness&&(value==='UNAVAILABLE'||value==='READY'||value==='NEEDS_INSTALL'))value=failStatus;
+    if(!['NOT_ELEVATED','INCOMPATIBLE','DRIVER_SIGNATURE_INVALID','UNAVAILABLE','READY','MOCK'].includes(value))value='UNAVAILABLE';
+    const reason=(fail&&typeof fail.reason==='string'&&fail.reason)||READINESS[value]||'BACKEND_NOT_READY';
+    const backendCode=(fail&&typeof fail.detail==='string'&&fail.detail)
+      ||(fail&&typeof fail.reason==='string'&&fail.reason)
+      ||(this.supervisor?'BACKEND_NOT_READY':'DEVICE_HOST_NOT_CONFIGURED');
+    const result={
+      ok:false,code:'BACKEND_ERROR',detail:'SYSTEM_INPUT_NOT_READY',reason,status:value,mode,
+      message:'REMOTE_PLAY_SYSTEM_INPUT_UNAVAILABLE',backendCode,
+    };
+    if(fail&&Number.isInteger(fail.exitCode))result.exitCode=fail.exitCode;
+    if(fail&&typeof fail.signal==='string')result.signal=fail.signal;
+    if(fail&&typeof fail.stderr==='string')result.stderr=fail.stderr;
+    if(fail&&typeof fail.spawnError==='string')result.spawnError=fail.spawnError;
+    return Object.freeze(result);
   }
 
   async offer(peer,channelId,slot,mode){
@@ -642,7 +953,7 @@ class V2Runtime {
     return this.#enqueueHost(async()=>{
       if(this.closed||this.channels.get(peer)!==entry)return {ok:false,code:'INVALID_STATE',detail:'CLOSED'};
       const ready=await this.ensureReady();
-      if(!ready.ok)return this.refusal(mode);
+      if(!ready.ok)return this.refusal(mode,ready);
       if(this.closed||this.channels.get(peer)!==entry)return {ok:false,code:'INVALID_STATE',detail:'CLOSED'};
       const live=this.#liveRoute(peer);
       if(!live||live.channelId!==channelId)return {ok:false,code:'NOT_AUTHORIZED',detail:'ROUTE'};
@@ -876,8 +1187,11 @@ class V2Runtime {
         closed:endpoint.closed===true})};
     }
     const idlePeers=[...this.channels.values()].map(entry=>({peer:entry.peer,channel:entry.channelId}));
+    const peerChannels={};
+    for(const [peer,entry] of this.channels)if(entry&&typeof entry.channelId==='string')peerChannels[peer]=entry.channelId;
     const explicitSharing=this.role==='host'?sharing===true:undefined;
-    return projectV2Status({coordinator:coordinatorView,transport:transportView,role:this.role,backend,hotkey,overlay,idlePeers,
+    return projectV2Status({coordinator:coordinatorView,transport:transportView,role:this.role,backend,hotkey,overlay,idlePeers,peerChannels,
+      now:typeof this.now==='function'?this.now():null,
       ...(typeof explicitSharing==='boolean'?{sharing:explicitSharing}:{})});
   }
 
@@ -905,22 +1219,85 @@ class V2Runtime {
   }
 }
 
-function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),overlay,diagnostics=null,role=null,backend=null,roomInfo=null,v2Backend=null,v2BackendFactory=null,v2BackendStatus=null,v2Supervisor=null,v2Launch=null,v2SupervisorOptions={},v2AllowMock=false}){
+function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),overlay,diagnostics=null,role=null,backend=null,roomInfo=null,v2Backend=null,v2BackendFactory=null,v2BackendStatus=null,v2Supervisor=null,v2Launch=null,v2SupervisorOptions={},v2AllowMock=false,hidmaestro=null,logger=null}){
   const playSessionId=randomUUID();
   const MODES=DEVICE_MODES;
   const roleOf=()=>{try{const value=typeof role==='function'?role():'none';return ['host','guest','none'].includes(value)?value:'none';}catch{return 'none';}};
+  const logDeviceHost=(message,extra)=>{try{if(logger&&typeof logger.warn==='function')logger.warn(message,extra);}catch{/* logging must not affect control flow */}};
+  function hidmaestroStatus(){
+    if(!hidmaestro||typeof hidmaestro.status!=='function')return null;
+    try{
+      const raw=hidmaestro.status();
+      const clean=sanitizeBackendStatus(raw);
+      if(clean&&raw&&typeof raw.probed==='boolean')clean.probed=raw.probed;
+      return clean;
+    }catch{return null;}
+  }
+  function runtimeFailure(rt=runtime){
+    if(!rt||typeof rt.failureDetails!=='function')return null;
+    try{
+      const value=rt.failureDetails();
+      if(!value||typeof value!=='object')return null;
+      const failure={};
+      if(typeof value.code==='string')failure.code=value.code;
+      if(typeof value.status==='string')failure.status=value.status;
+      if(typeof value.reason==='string')failure.reason=value.reason;
+      if(typeof value.detail==='string')failure.detail=value.detail;
+      if(typeof failure.detail==='string')failure.backendCode=failure.detail;
+      else if(typeof failure.reason==='string')failure.backendCode=failure.reason;
+      if(Number.isInteger(value.exitCode))failure.exitCode=value.exitCode;
+      if(typeof value.signal==='string'&&value.signal)failure.signal=value.signal;
+      if(typeof value.stderr==='string'&&value.stderr)failure.stderr=value.stderr;
+      if(typeof value.spawnError==='string'&&value.spawnError)failure.spawnError=value.spawnError;
+      return Object.keys(failure).length?failure:null;
+    }catch{return null;}
+  }
   function backendStatus(){
-    if(runtime){const value=runtime.uiBackendStatus();if(value)return value;}
-    if(typeof backend==='function'){
-      try{const value=backend();if(value&&typeof value==='object')return value;}catch{/* Fall through to the honest default. */}
+    const helper=honestBackendStatus().helper;
+    const probe=hidmaestroStatus();
+    let value=null;
+    if(runtime){const live=runtime.uiBackendStatus();if(live)value=live;}
+    if(!value){
+      if(typeof backend==='function'){
+        try{const candidate=backend();if(candidate&&typeof candidate==='object')value=candidate;}catch{/* Fall through to the honest default. */}
+      }
+      if(!value)value=honestBackendStatus();
     }
-    return honestBackendStatus();
+    const out={...value,helper:value.helper||helper};
+    const failure=runtimeFailure();
+    if(failure)out.failure=failure;
+    // Driver probe (installer plan) is kept separate from system-input
+    // readiness: READY only means the kernel driver is installed, never that
+    // DeviceHost has opened HIDMaestro and can accept input.
+    if(probe&&typeof probe.driver==='string'){
+      out.driverProbe=probe.driver;
+      // probed=false means the read-only installer probe has not completed
+      // yet (or failed): the UI shows "checking" instead of a false NEEDS_INSTALL.
+      if(typeof probe.probed==='boolean')out.driverProbed=probe.probed;
+      if(!runtime){
+        out.driver=probe.driver;
+        const inputs=['READY','AVAILABLE'].includes(probe.driver)?'UNAVAILABLE':probe.driver;
+        out.pad=inputs;out.keyboard=inputs;out.mouse=inputs;
+      }
+    }
+    return out;
   }
   function systemInputRefusalFor(mode,status){
     const current=status||backendStatus();
     const key=mode==='pad'?'pad':mode==='keyboard'?'keyboard':'mouse';
-    if(current[key]!=='AVAILABLE'&&current[key]!=='OK')
-      return systemInputRefusal({mode,status:typeof current[key]==='string'?current[key]:'NEEDS_INSTALL'});
+    if(current[key]!=='AVAILABLE'&&current[key]!=='OK'){
+      const value=typeof current[key]==='string'?current[key]:'NEEDS_INSTALL';
+      if(value==='NEEDS_INSTALL')return systemInputRefusal({mode,status:value});
+      if(READINESS[value])return Object.freeze({ok:false,code:'BACKEND_ERROR',detail:'SYSTEM_INPUT_NOT_READY',reason:READINESS[value],status:value,mode,message:'REMOTE_PLAY_SYSTEM_INPUT_UNAVAILABLE'});
+      const failure=current.failure&&typeof current.failure==='object'?current.failure:null;
+      const fallbackCode=runtime&&!runtime.supervisor?'DEVICE_HOST_NOT_CONFIGURED':'RUNTIME_NOT_CONNECTED';
+      return Object.freeze({ok:false,code:'BACKEND_ERROR',detail:'SYSTEM_INPUT_NOT_READY',reason:'BACKEND_NOT_READY',status:value,mode,message:'REMOTE_PLAY_SYSTEM_INPUT_UNAVAILABLE',
+        backendCode:(failure&&typeof failure.backendCode==='string'&&failure.backendCode)||fallbackCode,
+        ...(failure&&Number.isInteger(failure.exitCode)?{exitCode:failure.exitCode}:{}),
+        ...(failure&&typeof failure.signal==='string'?{signal:failure.signal}:{}),
+        ...(failure&&typeof failure.stderr==='string'?{stderr:failure.stderr}:{}),
+        ...(failure&&typeof failure.spawnError==='string'?{spawnError:failure.spawnError}:{})});
+    }
     // Even if a backend probe is injected as available, the legacy v1
     // channel is not a fallback. System input must enter through transport-v2
     // and the local DeviceHost, which are not wired to this legacy facade.
@@ -942,8 +1319,11 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
   let hotkeyWanted=false;
   function ensureRuntime(forcedRole=null){
     if(runtime&&!runtime.closed)return runtime;
-    const targetRole=forcedRole||roleOf();
-    if(targetRole!=='host'&&targetRole!=='guest')return null;
+    const role=roleOf();
+    // The Play panel and device status are host-side views even before a room
+    // exists; creating the host runtime here starts DeviceHost so an elevated
+    // launch reports AVAILABLE without waiting for a guest v2 channel bind.
+    const targetRole=forcedRole||(role==='guest'?'guest':'host');
     let resolvedBackend=null;
     try{
       if(typeof v2BackendFactory==='function')resolvedBackend=v2BackendFactory();
@@ -953,7 +1333,7 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
     runtime=new V2Runtime({role:targetRole,route,roomInfo,now,emitPacket:event=>emit(event),
       emitStatus:()=>publishStatus(),diagnostics,
       backend:resolvedBackend,supervisor:v2Supervisor,launch:v2Launch,supervisorOptions:v2SupervisorOptions,
-      backendStatus:v2BackendStatus,allowMockBackend:v2AllowMock===true});
+      backendStatus:v2BackendStatus||(hidmaestro?()=>hidmaestroStatus():null)||(typeof backend==='function'?backend:null),allowMockBackend:v2AllowMock===true});
     return runtime;
   }
   function publishStatus(){
@@ -1025,8 +1405,61 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
     return {ok:panelHotkey.registered,...hotkeyInfo()};
   }
   function statusPayload(){
+    ensureRuntime();
     return {hotkey:hotkeyInfo(),overlay:overlayState,role:roleOf(),sharing:session.sharing,
       backend:backendStatus(),protocol:{version:2,legacyInput:false}};
+  }
+  async function driverCommand(op){
+    if(!hidmaestro||typeof hidmaestro[op]!=='function')return {ok:false,code:'INSTALLER_MISSING',backend:backendStatus()};
+    ensureRuntime();
+    let result=null;
+    try{result=await hidmaestro[op]();}catch{result=null;}
+    if(!result||typeof result!=='object')result={ok:false,code:'INTERNAL_ERROR'};
+    let sync=null;
+    const rt=ensureRuntime();
+    if(rt&&typeof rt.syncBackend==='function'){
+      try{sync=await rt.syncBackend({retryFailed:true,...(op==='probe'?{}:{force:true})});}catch{sync=null;}
+    }
+    if(sync&&sync.ok===false){
+      logDeviceHost('runtime sync failed',{op,backendCode:sync.detail||sync.reason||'BACKEND_ERROR',status:sync.status||null,reason:sync.reason||null,
+        exitCode:Number.isInteger(sync.exitCode)?sync.exitCode:null,signal:sync.signal||null,stderr:sync.stderr||null,spawnError:sync.spawnError||null});
+    }
+    publishStatus();
+    const runtimeInfo=sync&&typeof sync==='object'
+      ?{ok:sync.ok!==false,skipped:sync.skipped===true,...(typeof sync.detail==='string'?{detail:sync.detail}:{}),...(Number.isInteger(sync.exitCode)?{exitCode:sync.exitCode}:{}),...(typeof sync.stderr==='string'?{stderr:sync.stderr}:{}),...(typeof sync.spawnError==='string'?{spawnError:sync.spawnError}:{})}
+      :null;
+    return {...result,...(runtimeInfo?{runtime:runtimeInfo}:{}),backend:backendStatus()};
+  }
+  async function reconnectBackend(){
+    const active=ensureRuntime();
+    if(!active)return {ok:false,code:'INVALID_STATE',reason:'BACKEND_ERROR',detail:'NO_RUNTIME',backend:backendStatus()};
+    let probeResult=null;
+    if(hidmaestro&&typeof hidmaestro.probe==='function'){
+      try{probeResult=await hidmaestro.probe();}catch{probeResult=null;}
+    }
+    let res=null;
+    try{res=typeof active.reconnectBackend==='function'?await active.reconnectBackend():{ok:false,code:'INVALID_STATE',reason:'BACKEND_ERROR',detail:'RECONNECT_UNAVAILABLE'};}
+    catch{res={ok:false,code:'BACKEND_ERROR',reason:'RECONNECT_FAILED',detail:'RECONNECT_FAILED'};}
+    publishStatus();
+    const backend=backendStatus();
+    if(!res||res.ok!==true){
+      const failure=res&&typeof res==='object'?res:{ok:false,code:'BACKEND_ERROR',reason:'RECONNECT_FAILED',detail:'RECONNECT_FAILED'};
+      const failureFromBackend=backend.failure&&typeof backend.failure==='object'?backend.failure:null;
+      const status=typeof failure.status==='string'?failure.status
+        :(failureFromBackend&&typeof failureFromBackend.status==='string'?failureFromBackend.status
+          :(typeof backend.driver==='string'?backend.driver:'UNAVAILABLE'));
+      const backendCode=typeof failure.detail==='string'&&failure.detail?failure.detail
+        :(typeof failure.reason==='string'&&failure.reason?failure.reason
+          :(failureFromBackend&&typeof failureFromBackend.backendCode==='string'?failureFromBackend.backendCode:'RECONNECT_FAILED'));
+      const exitCode=Number.isInteger(failure.exitCode)?failure.exitCode:(failureFromBackend&&Number.isInteger(failureFromBackend.exitCode)?failureFromBackend.exitCode:null);
+      const signal=typeof failure.signal==='string'?failure.signal:(failureFromBackend&&typeof failureFromBackend.signal==='string'?failureFromBackend.signal:null);
+      const stderr=typeof failure.stderr==='string'?failure.stderr:(failureFromBackend&&typeof failureFromBackend.stderr==='string'?failureFromBackend.stderr:null);
+      const spawnError=typeof failure.spawnError==='string'?failure.spawnError:(failureFromBackend&&typeof failureFromBackend.spawnError==='string'?failureFromBackend.spawnError:null);
+      logDeviceHost('manual reconnect failed',{backendCode,status,reason:failure.reason||null,exitCode,signal,stderr,spawnError});
+      return {...failure,ok:false,status,backendCode,...(exitCode!==null?{exitCode}:{}),...(signal?{signal}:{}),...(stderr?{stderr}:{}),...(spawnError?{spawnError}:{}),backend,...(probeResult?{probe:probeResult}:{})};
+    }
+    logDeviceHost('manual reconnect ok',{driver:backend.driver,pad:backend.pad,keyboard:backend.keyboard,mouse:backend.mouse});
+    return {...res,ok:true,backend,...(probeResult?{probe:probeResult}:{})};
   }
   function clearPending(){
     clearTimeout(expiry);expiry=null;pending=null;
@@ -1131,11 +1564,24 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
       expiry=setTimeout(expireSelection,15000);expiry.unref();
     }
   }
+  // A failed/cancelled display capture must not leave a stale pending Play
+  // selection that could later be mistaken for an active share consent.
+  // With no token, any pending selection is cleared (a new source supersedes it).
+  function cancelSelection(token){
+    if(!pending||(token!==undefined&&pending.token!==token))return false;
+    clearPending();
+    if(!session.sharing)session.select(null);
+    return true;
+  }
   handle('play',raw=>{
     if(!raw||typeof raw!=='object')return false;
     const {op,channel,peer,grant}=raw;
     if(op==='hotkey')return setHotkey(raw.accelerator);
     if(op==='status')return statusPayload();
+    if(op==='driver-probe')return driverCommand('probe');
+    if(op==='driver-install')return driverCommand('install');
+    if(op==='driver-uninstall')return driverCommand('uninstall');
+    if(op==='devicehost-reconnect')return reconnectBackend();
     if(op==='v2-route'){
       if(typeof peer!=='string'||!peer.length||peer.length>128)return null;
       let selected=null;try{selected=route(peer);}catch{selected=null;}
@@ -1159,14 +1605,15 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
     if(op==='seats'){
       const target=session.target;
       if(!target||!activeToken||raw.token!==activeToken||!focused())return null;
-      if(runtime&&runtime.role==='host'){
+      const active=ensureRuntime();
+      if(active&&active.role==='host'){
         const decide=()=>{
-          if(!runtime||runtime.closed)return null;
-          if(!runtime.canOfferBackend())return runtime.refusal('pad');
-          if(!runtime.hasChannels())return systemInputRefusalFor('pad');
+          if(!active||active.closed)return null;
+          if(!active.canOfferBackend())return active.refusal('pad');
+          if(!active.hasChannels())return systemInputRefusalFor('pad');
           return 'turn';
         };
-        if(runtime.supervisor)return Promise.resolve().then(()=>runtime.ensureReady()).then(decide);
+        if(active.supervisor)return Promise.resolve().then(()=>active.ensureReady()).then(decide);
         return decide();
       }
       // Legacy window/helper seat probe removed. Report the typed system
@@ -1214,9 +1661,10 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
         session.receive(peer,channel,raw.data,raw.fast);return true;
       case 'offer':{
         if(!focused()||raw.token!==activeToken||!activeToken)return false;
-        if(runtime&&runtime.role==='host'&&runtime.hasChannel(peer,channel)){
+        const active=ensureRuntime();
+        if(active&&active.role==='host'&&active.hasChannel(peer,channel)){
           if(!register())return 'shortcut';
-          return runtime.offer(peer,channel,raw.slot,raw.mode);
+          return active.offer(peer,channel,raw.slot,raw.mode);
         }
         return offer(peer,channel,raw.mode,raw.slot);
       }
@@ -1253,6 +1701,6 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
       default:return false;
     }
   });
-  return {reset,close,selection,poll,blur(){/* cutover: no guest grant exists to pause */}};
+  return {reset,close,selection,cancelSelection,poll,blur(){/* cutover: no guest grant exists to pause */}};
 }
 module.exports={playIPC,normalizeHotkey,modePermissions,projectV2Status,DEFAULT_PLAY_HOTKEY,HOTKEY_PRESETS,V2Runtime};

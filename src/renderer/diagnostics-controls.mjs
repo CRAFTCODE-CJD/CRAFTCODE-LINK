@@ -146,6 +146,9 @@ export function bindDiagnosticsControls($, api) {
     return action('marker', {markerKind: kind, note, includeNote}, result => {
       $('diagMarkerNote').value = '';
       $('diagIncludeNote').checked = false;
+      if (kind === 'INPUT_STOPPED') {
+        try { window.dispatchEvent(new Event('craftlink:input-stopped')); } catch {}
+      }
       return result.marker?.noteIncluded
         ? tr('Отметка добавлена вместе с заметкой.')
         : tr('Отметка добавлена.');

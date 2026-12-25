@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading;
+using HIDMaestro;
 
 namespace CraftCodeLink.DeviceHostApp;
 
@@ -208,6 +209,8 @@ internal static class SelfTest
         Run("real_backend_gate_without_context", RealBackendGateWithoutContext);
         Run("not_elevated_contract", NotElevatedContract);
         Run("real_identity_token_format", RealIdentityTokenFormat);
+        Run("keyboard_code_map_and_unsupported_reject", KeyboardCodeMapAndUnsupportedReject);
+        Run("lease_replay_across_rotations_and_emergency_fault_retry", LeaseReplayAcrossRotationsAndEmergencyFaultRetry);
 
         int passed = 0, failed = 0;
         foreach ((string _, bool ok, string _) in results)
@@ -886,6 +889,108 @@ internal static class SelfTest
         finally
         {
             real.Dispose();
+        }
+    }
+
+    private static void KeyboardCodeMapAndUnsupportedReject()
+    {
+        // Parity guard for the guest allowlist (SUPPORTED_KEY_CODES in
+        // src/renderer/play-input.mjs): every captured KeyboardEvent.code must
+        // translate to a HID usage, otherwise the guest would send a key the
+        // backend rejects.
+        string[] supported =
+        {
+            "KeyA", "KeyZ", "Digit0", "Digit9", "F1", "F12", "F13", "F24",
+            "Numpad0", "Numpad1", "Numpad9", "NumpadAdd", "NumpadSubtract",
+            "NumpadMultiply", "NumpadDivide", "NumpadDecimal", "NumpadEnter",
+            "NumpadEqual", "NumpadComma", "IntlBackslash", "ContextMenu",
+            "IntlRo", "IntlYen", "Convert", "NonConvert", "KanaMode", "Lang1", "Lang2",
+            "Space", "Enter", "Escape", "Tab", "Backspace", "Delete", "Insert", "Home",
+            "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+            "Comma", "Period", "Slash", "Semicolon", "Quote", "BracketLeft", "BracketRight",
+            "Backslash", "Minus", "Equal", "Backquote", "CapsLock", "NumLock", "ScrollLock",
+            "Pause", "PrintScreen", "AudioVolumeMute", "AudioVolumeUp", "AudioVolumeDown",
+            "Help", "Undo", "Cut", "Copy", "Paste", "Find", "Stop", "Again", "Select", "Props",
+        };
+        foreach (string code in supported)
+            Check(HidMaestroBackend.MapKey(code).HasValue, "MapKey maps " + code);
+        Check(HidMaestroBackend.MapKey("Numpad0") == HMKey.Keypad0, "Numpad0 -> Keypad0");
+        Check(HidMaestroBackend.MapKey("Numpad1") == HMKey.Keypad1, "Numpad1 -> Keypad1");
+        Check(HidMaestroBackend.MapKey("Numpad9") == HMKey.Keypad9, "Numpad9 -> Keypad9");
+        Check(HidMaestroBackend.MapKey("NumpadEnter") == HMKey.KeypadEnter, "NumpadEnter -> KeypadEnter");
+        Check(HidMaestroBackend.MapKey("NumpadAdd") == HMKey.KeypadPlus, "NumpadAdd -> KeypadPlus");
+        Check(HidMaestroBackend.MapKey("F13") == HMKey.F13 && HidMaestroBackend.MapKey("F24") == HMKey.F24, "F13/F24 usages");
+        Check(HidMaestroBackend.MapKey("IntlBackslash") == HMKey.NonUsBackslash, "IntlBackslash -> NonUsBackslash");
+        Check(HidMaestroBackend.MapKey("ContextMenu") == HMKey.Application, "ContextMenu -> Application");
+        Check(!HidMaestroBackend.MapKey("UnknownKey").HasValue, "unknown code maps to null");
+        Check(!HidMaestroBackend.MapKey("F25").HasValue, "F25 maps to null");
+
+        // A typed UNSUPPORTED apply refusal must not neutralize, fault or
+        // rotate the lease: the device stays active on its previous snapshot
+        // and the same lease can be reused once a valid snapshot arrives.
+        var backend = new MockDeviceBackend();
+        var engine = new HostEngine(backend, 400);
+        try
+        {
+            JsonElement kb = CreateDevice(engine, "1", "keyboard", "keychron-q6", "map-kb");
+            string h = S(kb, "handle"), t = S(kb, "token");
+            Check(Ok(Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "KeyA" }), leaseId: "kb-1")), "initial apply");
+            backend.InjectFault(h, "unsupported");
+            JsonElement rejected = Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "Numpad1" }), leaseId: "kb-1");
+            Check(!Ok(rejected) && Code(rejected) == "UNSUPPORTED" && Detail(rejected) == "KEY_CODE", "typed UNSUPPORTED reply");
+            Check(!rejected.TryGetProperty("neutralObserved", out JsonElement _), "no neutralization on typed refusal");
+            JsonElement stateReply = State(engine, h, t);
+            Check(StateOf(stateReply) == "active", "device stays active after typed refusal");
+            JsonElement device = stateReply.GetProperty("device");
+            Check(device.GetProperty("armed").GetBoolean(), "device stays armed after typed refusal");
+            Check(engine.StatsSnapshot()["neutralized"] == 0, "no neutralization counted");
+            backend.ClearFaults(h);
+            Check(Ok(Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "KeyA", "Numpad1" }), leaseId: "kb-1")),
+                "same lease applies again after typed refusal");
+            Check(Ok(Neutralize(engine, h, t)), "cleanup");
+        }
+        finally
+        {
+            engine.DisposeBackend();
+        }
+    }
+
+    private static void LeaseReplayAcrossRotationsAndEmergencyFaultRetry()
+    {
+        var backend = new MockDeviceBackend();
+        var engine = new HostEngine(backend, 400);
+        try
+        {
+            // L1 -> neutral -> L2 -> neutral -> L1 (same ownerGeneration) must be
+            // rejected as LEASE_REPLAY; a third lease L3 is accepted.
+            JsonElement kb = CreateDevice(engine, "1", "keyboard", "keychron-q6", "rot-kb");
+            string h = S(kb, "handle"), t = S(kb, "token");
+            Check(Ok(Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "KeyA" }), leaseId: "L1")), "L1 apply");
+            Check(Ok(Neutralize(engine, h, t)), "neutral after L1");
+            Check(Ok(Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "KeyB" }), leaseId: "L2")), "L2 apply");
+            Check(Ok(Neutralize(engine, h, t)), "neutral after L2");
+            JsonElement replay = Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "KeyC" }), leaseId: "L1");
+            Check(!Ok(replay) && Code(replay) == "STALE_GENERATION" && Detail(replay) == "LEASE_REPLAY", "old lease L1 rejected after rotation");
+            Check(Ok(Apply(engine, h, t, "keyboard", 1, KeyboardReport(new[] { "KeyD" }), leaseId: "L3")), "fresh lease L3 applies");
+            Check(Ok(Destroy(engine, h, t)), "destroy kb");
+
+            // emergencyStop must retry a fault device: a transient neutralize
+            // failure must not leave a held key un-neutralized after the stop.
+            JsonElement mouse = CreateDevice(engine, "2", "mouse", "logitech-g502-hero", "fault-em");
+            string mh = S(mouse, "handle"), mt = S(mouse, "token");
+            Check(Ok(Apply(engine, mh, mt, "mouse", 2, MouseReport(1, 1, 0, 0), leaseId: "fm-1")), "mouse apply");
+            backend.InjectFault(mh, "neutralize");
+            JsonElement nf = Neutralize(engine, mh, mt);
+            Check(!Ok(nf) && StateOf(State(engine, mh, mt)) == "fault", "neutralize fault puts device into fault");
+            backend.ClearFaults(mh);
+            JsonElement stop = Send(engine, "emergencyStop");
+            Check(Ok(stop) && B(stop, "emergency") && B(stop, "neutralObserved"), "emergency stop neutralObserved");
+            Check(L(stop, "neutralizedCount") == 1 && stop.GetProperty("devices").GetArrayLength() == 1, "fault device retried by emergencyStop");
+            Check(StateOf(State(engine, mh, mt)) == "neutral", "fault device neutralized after emergencyStop");
+        }
+        finally
+        {
+            engine.DisposeBackend();
         }
     }
 

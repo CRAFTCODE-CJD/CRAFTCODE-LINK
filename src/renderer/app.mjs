@@ -20,6 +20,7 @@ import {attachVideo, bindPlayerControls, localPreviewMode, visualSinkAllowed} fr
 import {rememberHostWatch, restoreHostWatch} from './watch-resume.mjs';
 import {localCaptureFormat, outgoingScreens, videoFormat, playbackProbe} from './stream-inspector.mjs';
 import {captureGame,nativeGame,stopVisual} from './game-capture.mjs';
+import {captureConstraints,acquireDisplayStream,releaseFailedCapture,captureErrorName,captureErrorText,isCaptureConstraintsError,isCaptureNotReadableError} from './capture-media.mjs';
 import {bitrateChoice, streamProfile, gameCadence} from './stream-profile.mjs';
 import { RoomMedia, ROLES } from './peer.mjs';
 import {RoomMicrophoneChoice} from './room-microphone.mjs';
@@ -275,8 +276,8 @@ function action(id, callback) {
 function quality(preset=settings.quality,content=settings.content) {
   return streamProfile(preset,content,settings.bitrate);
 }
-function captureConstraints({width,height,fps}) {
-  return {width:{ideal:width,max:width},height:{ideal:height,max:height},frameRate:{ideal:fps,max:fps}};
+function logCaptureEvent(fields) {
+  try { api.captureLog?.(fields)?.catch?.(()=>{}); } catch { /* diagnostics must not affect capture */ }
 }
 function self() { return state.peers.find(p => p.id === state.session?.selfId); }
 
@@ -1356,23 +1357,67 @@ async function startCapture(source) {
   renderChoice();
   const controller=new AbortController();
   state.captureAbort=controller;
-  let stream, sound, committed=false;
-  try {
-    const token=camera?null:(await api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play})).token;
-    const fastGame=play&&$('gameSpeed').checked;
-    const q = camera?quality('720p30','motion'):fastGame?quality(settings.quality.replace(/p30$/,'p60'),'motion'):quality();
-    if(fastGame)stream=await captureGame(api,token,q,controller.signal);
-    if(controller.signal.aborted||epoch!==state.roomEpoch||captureEpoch!==state.captureEpoch){stopVisual(stream);return;}
-    if(!stream)stream = camera?cameraPreview.take():await navigator.mediaDevices.getDisplayMedia({
-      video: captureConstraints(q),
-      audio:false, systemAudio:'exclude', selfBrowserSurface:'exclude',
+  let stream, sound, committed=false, token=null, usedBasic=false, q=null, released=false, lastConstraints='none';
+  const captureKind=play?'game':source.type==='window'?'window':source.type==='screen'?'screen':'none';
+  // Abort pending capture work, stop any half-open stream/WGC session and
+  // clear the one-time main-process selection before the next attempt.
+  const releaseAttempt=async()=>{
+    if(released)return;
+    released=true;
+    await releaseFailedCapture({
+      controller, stream,
+      stopVisual,
+      resetCapture:failedToken=>api.captureReset?.({token:failedToken}),
+      token:token||null,
     });
+  };
+  try {
+    const fastGame=play&&$('gameSpeed').checked;
+    q = camera?quality('720p30','motion'):fastGame?quality(settings.quality.replace(/p30$/,'p60'),'motion'):quality();
+    const initialConstraints=camera?'none':JSON.stringify(play?true:captureConstraints(q));
+    token=camera?null:(await api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play,constraints:initialConstraints})).token;
+    if(fastGame){
+      try{
+        stream=await captureGame(api,token,q,controller.signal);
+      }catch(error){
+        if(error?.wgcDenied){
+          logCaptureEvent({stage:'wgc',result:'failed',sourceKind:'game',sourceId:source.id,together:true,
+            constraints:'none',errorName:captureErrorName(error),error:captureErrorText(error),width:q.width,height:q.height,fps:q.fps});
+        }
+        throw error;
+      }
+      if(!stream&&!controller.signal.aborted)logCaptureEvent({stage:'wgc',result:'fallback',sourceKind:'game',sourceId:source.id,together:true,
+        constraints:'none',errorName:'none',error:'none',width:q.width,height:q.height,fps:q.fps});
+    }
+    if(controller.signal.aborted||epoch!==state.roomEpoch||captureEpoch!==state.captureEpoch){stopVisual(stream);return;}
+    if(!stream){
+      if(camera){
+        stream=cameraPreview.take();
+      }else{
+        const acquired=await acquireDisplayStream({
+          getDisplayMedia:options=>navigator.mediaDevices.getDisplayMedia(options),
+          selectSource:()=>api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play,constraints:'true'}),
+          onToken:value=>{token=value;},
+          onConstraints:value=>{lastConstraints=value;},
+          profile:q, play, source, signal:controller.signal,
+          log:event=>logCaptureEvent(event),
+        });
+        stream=acquired.stream;
+        usedBasic=acquired.basic;
+        if(acquired.token)token=acquired.token;
+      }
+    }
     if(!stream)return;
     if (epoch !== state.roomEpoch || captureEpoch !== state.captureEpoch || !state.media || !state.media.allowed(state.media.selfSlot,'screen')) { stopVisual(stream); return; }
     endPlaySource();
     state.pendingScreenStream = stream;
     const video = stream.getVideoTracks()[0];
     if (!video || video.readyState !== 'live') throw new Error(tr('Выбранное окно не отдаёт изображение. Попробуйте оконный режим игры или захват экрана.'));
+    if(usedBasic&&typeof video.applyConstraints==='function'){
+      // Basic fallback has no hard size/fps limits; request the stream profile
+      // softly afterwards and keep the captured stream if the driver refuses.
+      try { await video.applyConstraints({width:{ideal:q.width},height:{ideal:q.height},frameRate:{ideal:q.fps}}); } catch { /* keep basic stream */ }
+    }
     captureFormats.set(video,captureFormat(q));
     video.contentHint = q.content;
     removeDisplayAudio(stream);
@@ -1411,6 +1456,9 @@ async function startCapture(source) {
     state.captureKind=camera?'camera':'screen';
     state.captureSoundMode=audioMode;
     state.fastGame=fastGame;
+    if(!camera)logCaptureEvent({stage:'commit',result:'ok',sourceKind:captureKind,sourceId:source.id,together:play,
+      constraints:usedBasic?'true':JSON.stringify(captureConstraints(q)),errorName:'none',error:'none',
+      width:q.width,height:q.height,fps:q.fps});
     if(play&&settings.gameSpeed!==fastGame){settings.gameSpeed=fastGame;saveSettings();}
     if(play){
       const available=await api.play({op:'share',token});
@@ -1441,8 +1489,11 @@ async function startCapture(source) {
       toast(audioMode==='application'||audioMode==='game'?tr('Не удалось записать звук приложения. Показ продолжается без звука. Выберите источник заново.'):tr('Windows не открыла защищённый звук. Показ идёт без звука компьютера. Микрофон работает отдельно.'), true);
     } else toast(camera?tr('Камера включена. Микрофон управляется отдельно.'):state.withSound ? tr('Трансляция со звуком началась.') : tr('Трансляция началась. Системный звук выключен.'));
   } catch (error) {
+    await releaseAttempt();
+    logCaptureEvent({stage:'commit',result:'failed',sourceKind:captureKind,sourceId:source?.id||'none',together:play,
+      constraints:lastConstraints,errorName:captureErrorName(error),error:captureErrorText(error),handlerReason:'none',
+      width:q?.width,height:q?.height,fps:q?.fps});
     if (stream) {
-      stopVisual(stream);
       if (epoch === state.roomEpoch && captureEpoch === state.captureEpoch) {
         endPlaySource();
         // Replacement may have reached only some senders. Stop both generations.
@@ -1453,11 +1504,16 @@ async function startCapture(source) {
         renderStage();
       }
     }
+    if (play&&!stream&&error?.wgcDenied&&error.wgcCode===0x80070005)
+      throw new Error(tr('Windows запретила доступ к выбранному окну (WGC 0x80070005). Если игра запущена от имени администратора, запустите CRAFTCODE LINK от имени администратора или запустите игру без прав администратора.'));
     if (play&&!stream&&(error.name==='NotReadableError'||error.name==='TrackStartError'||error.message==='Could not start video source'))
       throw new Error(tr('Не удалось получить кадр игры. Попробуйте обычный оконный режим с рамкой, заново выберите окно и нажмите «Начать показ».'));
     if (error.name === 'NotAllowedError') throw new Error(tr('Захват не разрешён или отменён. Выберите источник снова и разрешите запись экрана.'));
+    if (isCaptureConstraintsError(error)||isCaptureNotReadableError(error))
+      throw new Error(tr('Не удалось запустить захват выбранного окна. Обновите список окон и выберите окно игры снова.'));
     throw error;
   } finally {
+    if(!committed)await releaseAttempt();
     if(!committed)sound?.close();
     if(state.captureAbort===controller)state.captureAbort=null;
     if (state.pendingScreenStream === stream) state.pendingScreenStream = null;

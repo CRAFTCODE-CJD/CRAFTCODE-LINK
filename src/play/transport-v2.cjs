@@ -1378,7 +1378,11 @@ class TransportV2Endpoint {
       const edgeCheck = validateV2Frame({...fields, v: PROTOCOL_VERSION, op: 'edge'}, {fast: false});
       if (!edgeCheck.ok) return this.#reject(edgeCheck);
       const edgeRaw = JSON.stringify(edgeCheck.frame);
-      if (Buffer.byteLength(edgeRaw, 'utf8') > this.maxFrameBytes) {
+      // edge travels on the reliable lane whose limit is maxControlBytes
+      // (PlayWire rejects a larger reliable frame); using maxFrameBytes here
+      // let a 1025..2048-byte edge advance seq/pendingEdges and then be
+      // dropped by the wire, which ended in EDGE_GAP/SEQUENCE_ERROR.
+      if (Buffer.byteLength(edgeRaw, 'utf8') > Math.min(this.maxFrameBytes, this.maxControlBytes)) {
         return this.#reject(fail('INVALID_ARGUMENT', {detail: 'FRAME_TOO_LARGE'}));
       }
       g.seq = seq;
@@ -2155,8 +2159,13 @@ class TransportV2Host {
       : (typeof coordinator.now === 'function' ? coordinator.now : defaultNow);
     this.emit = createEmitter(onEvent, this.now);
     const coordLeaseMs = Number.isInteger(coordinator.activeLeaseMs) ? coordinator.activeLeaseMs : DEFAULT_LEASE_MS;
+    // The endpoint watchdog runs from a 40 ms poll loop (ipc.cjs). Leaving
+    // only 20 ms before the coordinator lease meant a late poll expired the
+    // coordinator grant too (~50% of idle timeouts became final stop instead
+    // of a resumable pause). Keep two poll steps of margin so the endpoint
+    // pause always wins; an explicit leaseMs still overrides it.
     const endpointLeaseMs = Number.isInteger(leaseMs) && leaseMs > 0
-      ? leaseMs : Math.max(1, coordLeaseMs - 20);
+      ? leaseMs : Math.max(1, coordLeaseMs - 80);
     const coordOfferTtlMs = coordinator.grants && Number.isInteger(coordinator.grants.offerTtlMs)
       ? coordinator.grants.offerTtlMs : DEFAULT_OFFER_TTL_MS;
     const effectiveOfferTtlMs = posInt(offerTtlMs, 1, 600000, coordOfferTtlMs);

@@ -26,6 +26,10 @@ internal sealed class HostEngine
         public long OwnerGeneration;
         public string? LastLeaseId;
         public string? ActiveLeaseId;
+        // Every lease accepted in the current ownerGeneration. A single
+        // LastLeaseId let an older lease replay after two rotations within one
+        // generation (L1 -> neutral -> L2 -> neutral -> L1 was accepted).
+        public readonly HashSet<string> UsedLeases = new(StringComparer.Ordinal);
         public string State = "neutral";
         public bool Armed;
         public long LeaseDeadlineMs;
@@ -349,6 +353,16 @@ internal sealed class HostEngine
             foreach (DeviceRecord existing in _devices.Values)
                 if (existing.Type == type) return Reject(id, "CONFLICT", "SHARED_DEVICE_EXISTS");
         }
+        else
+        {
+            // The real HIDMaestro backend cannot report the assigned XInput
+            // index (TD-A15), so enforce the 4-pad capacity here instead of
+            // relying on the backend to run out of slots.
+            int pads = 0;
+            foreach (DeviceRecord existing in _devices.Values)
+                if (existing.Type == "gamepad") pads++;
+            if (pads >= HostLimits.XInputLimit) return Reject(id, "NO_SLOT", "XINPUT_LIMIT");
+        }
 
         string handle = NewHandle();
         while (_devices.ContainsKey(handle)) handle = NewHandle();
@@ -536,8 +550,7 @@ internal sealed class HostEngine
                 _statsRejected++;
                 return HostFormat.Error(id, "STALE_GENERATION", "OWNER_GENERATION");
             }
-            if (ownerGeneration == d.OwnerGeneration && d.LastLeaseId != null &&
-                string.Equals(leaseId, d.LastLeaseId, StringComparison.Ordinal))
+            if (ownerGeneration == d.OwnerGeneration && d.UsedLeases.Contains(leaseId))
             {
                 _statsRejected++;
                 return HostFormat.Error(id, "STALE_GENERATION", "LEASE_REPLAY");
@@ -547,6 +560,18 @@ internal sealed class HostEngine
         BackendOutcome applied = _backend.Apply(d.Handle, report!);
         if (!applied.Ok)
         {
+            // Typed input rejection (a key code or value the backend cannot
+            // map): not a device fault. Never neutralize, fault or rotate the
+            // lease; the device keeps its previous applied state and the
+            // caller receives the typed refusal. The watchdog still expires
+            // the lease if no valid snapshot follows. Without this, one
+            // unmapped key (e.g. Numpad1) faulted the device and the Node
+            // supervisor killed the whole DeviceHost process.
+            if (applied.Code == "UNSUPPORTED")
+            {
+                _statsRejected++;
+                return HostFormat.Error(id, "UNSUPPORTED", applied.Detail ?? "KEY_CODE", state: d.State);
+            }
             string fault = applied.Reason ?? "BACKEND_ERROR";
             d.OwnerGeneration = ownerGeneration;
             d.LastLeaseId = leaseId;
@@ -572,8 +597,11 @@ internal sealed class HostEngine
                 state: d.State, neutralObserved: observed);
         }
 
+        if (ownerGeneration > d.OwnerGeneration) d.UsedLeases.Clear();
         d.OwnerGeneration = ownerGeneration;
         d.LastLeaseId = leaseId;
+        d.UsedLeases.Add(leaseId);
+        if (d.UsedLeases.Count > 1024) d.UsedLeases.Clear();
         d.ActiveLeaseId = leaseId;
         d.State = "active";
         d.Armed = true;
@@ -686,7 +714,11 @@ internal sealed class HostEngine
         bool observed = true;
         foreach (DeviceRecord d in _devices.Values)
         {
-            if (d.State != "active" && !(clear && d.State == "fault")) continue;
+            // A fault device means an earlier neutralize failed, so its last
+            // applied input may still be held. Every emergency stop retries it
+            // (not only clear=true); a transient backend failure therefore
+            // cannot leave a key or button stuck until destroy.
+            if (d.State != "active" && d.State != "fault") continue;
             BackendOutcome neutral = _backend.Neutralize(d.Handle);
             bool ok = neutral.Ok;
             d.ActiveLeaseId = null;
