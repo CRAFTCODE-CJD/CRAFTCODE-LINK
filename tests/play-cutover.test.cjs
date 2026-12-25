@@ -58,7 +58,7 @@ test('C01: LINK Gamepad SDK, window input helper, fixtures and public SDK instru
   // Fixed installation inventory contains the overlay helper and no legacy input helper.
   assert.equal(integrityComponentNames.includes('resources/app/bin/link-overlay.exe'),true);
   assert.equal(integrityComponentNames.some(name=>/link-play\.exe$/i.test(name)),false);
-  assert.equal(integrityComponentNames.length+1<=128,true);
+  assert.equal(integrityComponentNames.length+1<=132,true);
   // Protocol module cannot construct or validate legacy input/actions frames.
   const protocol=require('../src/play/protocol.cjs');
   for(const name of ['input','encode','assignment','decode'])assert.equal(protocol[name],undefined,'legacy protocol export still present: '+name);

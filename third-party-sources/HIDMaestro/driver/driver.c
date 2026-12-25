@@ -479,8 +479,13 @@ ExtendedFrameDeclared(_In_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *fr
  * here loosely enough to hold every SDK's reading: any page (b4d29d9's
  * extractor reads no page, this one's reads page 0x0F only), any enclosing
  * Logical Collection, and the report ID both with Push and Pop and without
- * (b4d29d9's ignores them). A descriptor this walk cannot follow to its end
- * makes every ID a candidate. */
+ * (b4d29d9's ignores them). A descriptor that does not name the PID usage
+ * page, in a Usage Page item or a four-byte usage, has no PID report, and
+ * its reports on the canonical IDs are its own: the DualShock 4 declares
+ * feature reports 0x11 to 0x14, and through v2.4.2 a GET_FEATURE of 0x11
+ * that no answer covered succeeded with nothing written. A descriptor this
+ * walk cannot follow to its end makes every ID a candidate, for the page
+ * can stand past the point where the walk stopped. */
 static VOID
 BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
 {
@@ -488,7 +493,7 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
     UCHAR idStack[8];
     int depth = 0, idDepth = 0;
     UCHAR ridScoped = 0, ridFlat = 0;
-    BOOLEAN haveUsage = FALSE, complete = TRUE;
+    BOOLEAN haveUsage = FALSE, complete = TRUE, pidPage = FALSE;
     UCHAR firstUsage = 0;
     const UCHAR *d = ctx->ReportDescriptor;
     ULONG n = ctx->ReportDescriptorSize, i = 0;
@@ -532,21 +537,134 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
             }
             haveUsage = FALSE;                      /* locals end at every main item */
         } else if (type == 1) {                     /* global */
-            if (tag == 8) { ridScoped = (UCHAR)val; ridFlat = (UCHAR)val; }
+            if (tag == 0 && val == 0x0F) pidPage = TRUE;
+            else if (tag == 8) { ridScoped = (UCHAR)val; ridFlat = (UCHAR)val; }
             else if (tag == 10) {                   /* Push */
                 if (idDepth == ARRAYSIZE(idStack)) { complete = FALSE; break; }
                 idStack[idDepth++] = ridScoped;
             } else if (tag == 11 && idDepth > 0) {  /* Pop */
                 ridScoped = idStack[--idDepth];
             }
-        } else if (type == 2 && tag == 0 && !haveUsage) {   /* the first Usage */
-            firstUsage = (UCHAR)val;
-            haveUsage = TRUE;
+        } else if (type == 2 && tag == 0) {         /* Usage, the first one kept */
+            if (sz == 4 && (val >> 16) == 0x0F) pidPage = TRUE;
+            if (!haveUsage) { firstUsage = (UCHAR)val; haveUsage = TRUE; }
         }
         i += 1 + sz;
     }
     if (!complete)
         for (ULONG k = 0; k < 256; k++) ctx->PidCandidate[k] = TRUE;
+    else if (!pidPage)
+        RtlZeroMemory(ctx->PidCandidate, sizeof(ctx->PidCandidate));
+}
+
+/* The usages of the PID State report's items on the PID page (0x0F), in the
+ * order of PidStateItem: the effect block index, then State_Flags from bit 0
+ * up (the SDK's PidStateFlags). DirectInput finds each item by its usage
+ * (Wine, dlls/dinput/joystick_hid.c, read_device_state), and devices order
+ * them as they like: the SideWinder Force Feedback 2 sends five flags, then
+ * Effect Playing below a seven-bit index. */
+static const UCHAR k_pidStateUsages[HM_PID_STATE_ITEMS] = {
+    0x22,   /* Effect Block Index */
+    0x9F,   /* Device Paused */
+    0xA0,   /* Actuators Enabled */
+    0xA4,   /* Safety Switch */
+    0xA5,   /* Actuator Override Switch */
+    0xA6,   /* Actuator Power */
+    0x94,   /* Effect Playing */
+};
+
+/* Where the descriptor's PID State input report holds each of those items.
+ * PID 1.0 has one input report, so the first input report that holds one of
+ * them is it. The walk is HidReportMap's in the SDK: a main item's usages
+ * complete with the last Usage Page, those of a delimiter's second set do
+ * not count, and an element past the list takes the last usage. The first
+ * element of a usage counts. An item past the longest report the driver
+ * carries is left out, and a report's bits stop counting there, so no
+ * descriptor's sizes wrap the arithmetic. */
+static VOID
+BuildPidStateLayout(_In_ PDEVICE_CONTEXT ctx)
+{
+    struct { ULONG size, count; USHORT page; UCHAR id; } g = {0}, stack[8];
+    struct { ULONG lo, hi; BOOLEAN whole; } usages[32];
+    const ULONG limit = (HIDMAESTRO_MAX_REPORT_SIZE - 1) * 8;   /* bits after the ID byte */
+    ULONG bits[256];
+    ULONG depth = 0, held = 0, sets = 0, lo = 0;
+    ULONG loSize = 0;                               /* of the Usage Minimum: 0 for none */
+    const UCHAR *d = ctx->ReportDescriptor;
+    ULONG n = ctx->ReportDescriptorSize, i = 0;
+    RtlZeroMemory(bits, sizeof(bits));
+    ctx->PidStateInputId = 0;
+    RtlZeroMemory(ctx->PidStateItem, sizeof(ctx->PidStateItem));
+    while (i < n) {
+        UCHAR prefix = d[i];
+        if (prefix == 0xFE) {                       /* long item: size, tag, data */
+            if (i + 1 >= n) break;
+            i += 3 + (ULONG)d[i + 1];
+            continue;
+        }
+        ULONG sz = prefix & 0x03;
+        if (sz == 3) sz = 4;
+        if (i + 1 + sz > n) break;
+        ULONG val = 0;
+        for (ULONG k = 0; k < sz; k++) val |= (ULONG)d[i + 1 + k] << (8 * k);
+        UCHAR type = (prefix >> 2) & 0x03, tag = prefix >> 4;
+        i += 1 + sz;
+        if (type == 1) {                            /* global */
+            if (tag == 0) g.page = (USHORT)val;
+            else if (tag == 7) g.size = val;
+            else if (tag == 8) g.id = (UCHAR)val;
+            else if (tag == 9) g.count = val;
+            else if (tag == 10 && depth < ARRAYSIZE(stack)) stack[depth++] = g;
+            else if (tag == 11 && depth > 0) g = stack[--depth];
+        } else if (type == 2 && tag == 10) {        /* a delimiter opens a set of usages */
+            if (val != 0) sets++;
+        } else if (type == 2 && tag == 1 && sets <= 1) {        /* Usage Minimum */
+            lo = val;
+            loSize = sz > 0 ? sz : 1;
+        } else if (type == 2 && (tag == 0 || tag == 2) && sets <= 1) {  /* Usage, Usage Maximum */
+            ULONG hi = sz == 4 ? val : ((ULONG)g.page << 16) | (USHORT)val;
+            ULONG from = tag == 0 ? hi
+                       : sz == 4 && loSize == 4 ? lo : (hi & 0xFFFF0000u) | (USHORT)lo;
+            if ((tag == 0 || loSize != 0) && from <= hi && held < ARRAYSIZE(usages)) {
+                usages[held].lo = from;
+                usages[held].hi = hi;
+                usages[held++].whole = sz == 4;
+            }
+            if (tag == 2) loSize = 0;
+        } else if (type == 0) {
+            for (ULONG k = held; k-- > 0;) {
+                if (usages[k].whole) continue;
+                if ((usages[k].hi >> 16) == g.page) break;
+                usages[k].lo = ((ULONG)g.page << 16) | (USHORT)usages[k].lo;
+                usages[k].hi = ((ULONG)g.page << 16) | (USHORT)usages[k].hi;
+            }
+            /* An Input of variable data. Constant ones are padding. */
+            if (tag == 8 && (val & 3) == 2 && g.id != 0 && held > 0 && g.size > 0 && g.size <= 32) {
+                ULONG at = 0, usage = usages[0].lo;
+                for (ULONG e = 0; e < g.count && e < 256; e++) {
+                    ULONG bit = bits[g.id] + e * g.size;
+                    if (bit >= limit || bit + g.size > limit) break;
+                    for (ULONG k = 0; k < HM_PID_STATE_ITEMS; k++) {
+                        if (usage != (0x000F0000u | k_pidStateUsages[k])) continue;
+                        if (ctx->PidStateInputId == 0) ctx->PidStateInputId = g.id;
+                        if (ctx->PidStateInputId == g.id && ctx->PidStateItem[k].Bits == 0) {
+                            ctx->PidStateItem[k].Bit = (USHORT)bit;
+                            ctx->PidStateItem[k].Bits = (UCHAR)g.size;
+                        }
+                    }
+                    if (usage < usages[at].hi) usage++;
+                    else if (at + 1 < held) usage = usages[++at].lo;
+                }
+            }
+            if (tag == 8) {
+                ULONGLONG end = bits[g.id] + (ULONGLONG)g.size * g.count;
+                bits[g.id] = end < limit ? (ULONG)end : limit;
+            }
+            held = 0;
+            sets = 0;
+            loSize = 0;
+        }
+    }
 }
 
 static BOOLEAN
@@ -555,6 +673,68 @@ InputIdCached(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR id)
     for (ULONG i = 0; i < ctx->CachedInputIdCount; i++)
         if (ctx->CachedInputIds[i] == id) return TRUE;
     return FALSE;
+}
+
+/* Room for the latest report of each input report ID, on a descriptor with
+ * more than one: the length the descriptor declares for it. An SDK from
+ * before InputReportId can leave FirstInputReportId on an ID the descriptor
+ * declares no input report for, and that one gets the length the data lane's
+ * report goes out at. The memory goes with the device. */
+static NTSTATUS
+AllocateLatestReports(_In_ WDFDEVICE device, _In_ PDEVICE_CONTEXT ctx)
+{
+    ULONG total = 0, reports = 0;
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDFMEMORY memory;
+    PVOID bytes;
+    NTSTATUS status;
+    if (!ctx->UsesReportIds) return STATUS_SUCCESS;
+    for (ULONG id = 1; id < 256; id++) {
+        ULONG room = ctx->InputLengths[id];
+        if (room == 0 && id == ctx->FirstInputReportId)
+            room = ctx->InputReportByteLength > 0 ? ctx->InputReportByteLength : 17;
+        if (room > HIDMAESTRO_MAX_REPORT_SIZE) room = HIDMAESTRO_MAX_REPORT_SIZE;
+        ctx->LatestOffset[id] = total;
+        ctx->LatestRoom[id] = (USHORT)room;
+        total += room;
+        if (room > 0) reports++;
+    }
+    if (reports < 2) return STATUS_SUCCESS;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
+    attributes.ParentObject = device;
+    status = WdfMemoryCreate(&attributes, NonPagedPoolNx, 0, total, &memory, &bytes);
+    if (NT_SUCCESS(status)) ctx->LatestReports = (UCHAR *)bytes;
+    return status;
+}
+
+/* Keep a report as the latest of its ID, at its declared length. The data
+ * lane's report goes to a READ_REPORT padded to InputReportByteLength, and
+ * the caller of a GET_INPUT_REPORT can bring a buffer as long as the report
+ * it asks for. InputLock is held. */
+static VOID
+KeepLatestLocked(_Inout_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *report, _In_ ULONG size)
+{
+    if (ctx->LatestReports == NULL || size == 0) return;
+    if (size > ctx->LatestRoom[report[0]]) size = ctx->LatestRoom[report[0]];
+    RtlCopyMemory(ctx->LatestReports + ctx->LatestOffset[report[0]], report, size);
+    ctx->LatestSize[report[0]] = (USHORT)size;
+}
+
+/* The latest report of an input report ID, 0 on a descriptor without IDs, or
+ * NULL when none has gone out or CachedInputReportIds leaves the ID out.
+ * InputLock is held. */
+static const UCHAR *
+LatestReportLocked(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR id, _Out_ ULONG *size)
+{
+    *size = 0;
+    if (ctx->CachedInputIdCount > 0 && !InputIdCached(ctx, id)) return NULL;
+    if (ctx->LatestReports != NULL) {
+        *size = ctx->LatestSize[id];
+        return *size > 0 ? ctx->LatestReports + ctx->LatestOffset[id] : NULL;
+    }
+    if (!ctx->InputReportReady || (ctx->UsesReportIds && ctx->InputReport[0] != id)) return NULL;
+    *size = ctx->InputReportSize;
+    return ctx->InputReport;
 }
 
 /* ------------------------------------------------------------------ */
@@ -836,6 +1016,7 @@ static VOID CloseInputAckLocked(_In_ PDEVICE_CONTEXT ctx);
 static VOID AckInputDeliveredLocked(_In_ PDEVICE_CONTEXT ctx, _In_ ULONG seqNo);
 static VOID TryOpenOwnerWatch(_In_ PDEVICE_CONTEXT ctx);
 static VOID CloseOwnerWatch(_In_ PDEVICE_CONTEXT ctx);
+static BOOLEAN OwnerEnded(_In_ PDEVICE_CONTEXT ctx);
 static VOID OwnerGone(_In_ PDEVICE_CONTEXT ctx);
 static VOID ForgetSeen(_In_ PDEVICE_CONTEXT ctx);
 static HANDLE CreateHostEvent(_In_ BOOL manualReset, _In_ BOOL takeOverNullDacl, _In_ LPCWSTR name);
@@ -1050,16 +1231,21 @@ TryOpenInputAck(_In_ PDEVICE_CONTEXT ctx)
     ctx->WideMemPtr = wv;
     /* The release bit says the owner watch is connected. The watch stays
      * open across a reset of the worker's handles, which maps this section
-     * again, so the bit is announced again with it. The ended marker is
-     * kept: only a program that zeroes the section clears it. So is the
-     * SDK's wide flag, which is the program's (HIDMAESTRO_INPUT_ACK_SDK_WIDE). */
+     * again, so the bit is announced again with it. Not for a watch whose
+     * pipe has closed: the next program may have zeroed the bit, which says
+     * that the input section is its own (NextProgramWrites). The ended
+     * marker is kept: only a program that zeroes the section clears it. So
+     * is the SDK's wide flag, which is the program's
+     * (HIDMAESTRO_INPUT_ACK_SDK_WIDE). */
     {
         volatile LONG *caps = &((PHIDMAESTRO_INPUT_ACK)view)->Capabilities;
         LONG old, want;
         do {
             old = *caps;
             want = (LONG)(HIDMAESTRO_INPUT_ACK_CAP_DELIVERED
-                          | (ctx->OwnerPipe != NULL ? HIDMAESTRO_INPUT_ACK_CAP_RELEASE : 0)
+                          | (ctx->OwnerPipe == NULL ? 0
+                             : OwnerEnded(ctx) ? (ULONG)old & HIDMAESTRO_INPUT_ACK_CAP_RELEASE
+                             : HIDMAESTRO_INPUT_ACK_CAP_RELEASE)
                           | (wv != NULL ? HIDMAESTRO_INPUT_ACK_CAP_WIDE : 0)
                           | ((ULONG)old & (HIDMAESTRO_INPUT_ACK_WATCH_ENDED | HIDMAESTRO_INPUT_ACK_SDK_WIDE)));
         } while (InterlockedCompareExchange(caps, want, old) != old);
@@ -1533,22 +1719,23 @@ OwnerGone(_In_ PDEVICE_CONTEXT ctx)
     if (ctx->InputReportPending) ctx->InputPublishCount++;
     dropped = pending && !keep;
     /* Polled reads (IOCTL_UMDF_HID_GET_INPUT_REPORT) see the released
-     * state too: the release frame for the cached report's ID replaces it,
-     * a frame put ahead of them aside. */
-    for (ULONG i = first; i < ctx->ReleaseCount; i++) {
-        if (ctx->ReleaseSizes[i] == ctx->InputReportSize
-            && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->InputReport[0])) {
-            RtlCopyMemory(ctx->InputReport, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
-            break;
+     * state too: each release frame replaces the latest report of its ID, a
+     * frame put ahead of them aside. A next program whose frame came before
+     * this keeps its reports (LatestNext): it holds nothing of what these
+     * frames let go of. */
+    if (!ctx->LatestNext) {
+        for (ULONG i = first; i < ctx->ReleaseCount; i++) {
+            if (ctx->ReleaseSizes[i] == ctx->InputReportSize
+                && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->InputReport[0])) {
+                RtlCopyMemory(ctx->InputReport, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
+                break;
+            }
         }
+        for (ULONG i = first; i < ctx->ReleaseCount; i++)
+            KeepLatestLocked(ctx, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
+        ctx->LatestEnded = TRUE;
     }
-    for (ULONG i = first; i < ctx->ReleaseCount && ctx->CachedInputIdCount > 0 && ctx->PolledReportReady; i++) {
-        if (ctx->ReleaseSizes[i] == ctx->PolledReportSize
-            && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->PolledReport[0])) {
-            RtlCopyMemory(ctx->PolledReport, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
-            break;
-        }
-    }
+    ctx->LatestNext = FALSE;
     BOOLEAN waiting = ReportWaitingLocked(ctx);
     ReleaseSRWLockExclusive(&ctx->InputLock);
     if (dropped) ForgetSeen(ctx);
@@ -1621,8 +1808,14 @@ EnsurePidStateMapping(_In_ PDEVICE_CONTEXT ctx)
                                sizeof(HIDMAESTRO_SHARED_PID_STATE));
     if (view == NULL) { CloseHandle(h); return FALSE; }
 
-    ctx->PidStateMemHandle = h;
-    ctx->PidStateMemPtr = view;
+    /* Two first requests can run at once. The view of the first one here
+     * stays, and the other's goes. */
+    if (InterlockedCompareExchangePointer(&ctx->PidStateMemPtr, view, NULL) != NULL) {
+        UnmapViewOfFile(view);
+        CloseHandle(h);
+    } else {
+        ctx->PidStateMemHandle = h;
+    }
     return TRUE;
 }
 
@@ -1662,6 +1855,28 @@ ReadPidState(_In_ PDEVICE_CONTEXT ctx, _Out_ HIDMAESTRO_SHARED_PID_STATE *out)
     } while (--retries > 0);
 
     return retries > 0;
+}
+
+/* The PID State input report as the descriptor lays it out, at its declared
+ * length: the state the program published, all zero past the ID while it has
+ * published none (BuildPidStateLayout). Returns the length. */
+static ULONG
+ComposePidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPORT_SIZE) UCHAR *report)
+{
+    HIDMAESTRO_SHARED_PID_STATE pid = {0};
+    ULONG size = ctx->InputLengths[ctx->PidStateInputId];
+    if (size > HIDMAESTRO_MAX_REPORT_SIZE) size = HIDMAESTRO_MAX_REPORT_SIZE;
+    RtlZeroMemory(report, HIDMAESTRO_MAX_REPORT_SIZE);
+    report[0] = ctx->PidStateInputId;
+    if (!ReadPidState(ctx, &pid)) return size;
+    for (ULONG k = 0; k < HM_PID_STATE_ITEMS; k++) {
+        ULONG value = k == 0 ? pid.State_EffectBlockIndex : (pid.State_Flags >> (k - 1)) & 1u;
+        for (ULONG b = 0; b < ctx->PidStateItem[k].Bits && b < 8; b++) {
+            ULONG at = 8 + ctx->PidStateItem[k].Bit + b;
+            if (at / 8 < size && (value & (1u << b)) != 0) report[at / 8] |= (UCHAR)(1u << (at % 8));
+        }
+    }
+    return size;
 }
 
 /* Driver-side EBI allocator. Picks the next free EBI from the
@@ -2017,6 +2232,26 @@ OwnerEnded(_In_ PDEVICE_CONTEXT ctx)
     return ctx->OwnerPipe != NULL && HasOverlappedIoCompleted(&ctx->OwnerOverlapped);
 }
 
+/* The input section is the next program's: the watched program's pipe has
+ * closed, and the release bit this driver set in the acknowledgement when it
+ * connected that watch is gone. Every SDK that makes the acknowledgement
+ * zeroes the input section first and the acknowledgement after it
+ * (SharedMemoryIO.EnsureInputMapping, v1.12.0 on), so a frame read once the
+ * bit is gone is one the next program wrote. Called before the read, with a
+ * barrier between the two looks. Worker thread only. */
+static BOOLEAN
+NextProgramWrites(_In_ PDEVICE_CONTEXT ctx)
+{
+    BOOLEAN next;
+    if (!OwnerEnded(ctx)) return FALSE;
+    AcquireSRWLockExclusive(&ctx->InputLock);
+    next = ctx->InputAckMemPtr != NULL
+        && ((ULONG)((PHIDMAESTRO_INPUT_ACK)ctx->InputAckMemPtr)->Capabilities & HIDMAESTRO_INPUT_ACK_CAP_RELEASE) == 0;
+    ReleaseSRWLockExclusive(&ctx->InputLock);
+    MemoryBarrier();
+    return next;
+}
+
 /* Core per-frame work extracted from the old EvtSharedMemTimer.
  * Called from the event-driven worker thread whenever the SDK signals
  * InputDataEvent (or the 50 ms safety tick fires). Doing all the HID
@@ -2031,6 +2266,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * hold the frame read last (KeepSeen). */
     HIDMAESTRO_SHARED_INPUT *frame = &ctx->Frames[ctx->SeenFrame ^ 1];
     UCHAR *wide = ctx->WideFrames[ctx->SeenFrame ^ 1];
+    BOOLEAN next = NextProgramWrites(ctx);
     if (!ReadSharedInput(ctx, frame, wide)) return;
 
     ULONG seqNo = frame->SeqNo;
@@ -2065,13 +2301,16 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * the index, and no frame. v2.0.3 read it as one: SeenSeqNo became 0,
      * the cache took an all-zero report at SeqNo 0 (with LiveFeatureReport,
      * an empty answer), and a read parked got that report. This driver
-     * does all of it but the read: the polled reports and the SeqNos are
-     * v2.0.3's, so a program before 2.1.0 that starts next, counting from
-     * 0, has its first frame go out, a read that comes late parks instead
-     * of taking the last program's frame from the cache, and a polling
-     * caller no longer sees that program's last report, but no READ_REPORT
-     * completes with the all-zero one. A program before 2.1.0 stores 0 with
-     * its frame at every 2^31st frame, and that frame goes on. */
+     * does all of it but the read: the data lane's polled report and the
+     * SeqNos are v2.0.3's, so a program before 2.1.0 that starts next,
+     * counting from 0, has its first frame go out, a read that comes late
+     * parks instead of taking the last program's frame from the cache, and
+     * a polling caller no longer sees a report of that program's under any
+     * ID (LatestEnded), but no READ_REPORT completes with the all-zero one.
+     * With LiveFeatureReport it replaces that answer alone, and a polling
+     * caller sees that program's reports until the next one's first.
+     * A program before 2.1.0 stores 0 with its frame at every 2^31st frame,
+     * and that frame goes on. */
     BOOLEAN zeroed = seqNo == 0 && frame->DataSize == 0 && frame->ExtendedReportSize == 0;
     /* 2.1.0: a next program counting from 0 started since the last read
      * when, after a frame, the worker reads a zeroed section, a frame that
@@ -2094,6 +2333,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * frame the driver does not send leaves SharedMemSeqNo alone. */
     KeepSeen(ctx, frame);
     if (restart && ctx->OwnerPipe == NULL) ctx->RestartSeen = TRUE;
+    if (zeroed || restart || (next && !ctx->LatestNext)) ctx->LatestEnded = TRUE;
     /* NOTE: SharedMemSeqNo is advanced LATER, under InputLock, together
      * with the InputReport cache write (see the completion block below).
      * Publishing it here would let a concurrent IOCTL_HID_READ_REPORT
@@ -2218,12 +2458,15 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
         RtlCopyMemory(ctx->InputReport, inputReport, inputSize);
         ctx->InputReportSize = inputSize;
         ctx->InputReportReady = TRUE;
-        if (ctx->CachedInputIdCount > 0
-            && InputIdCached(ctx, ctx->UsesReportIds ? inputReport[0] : (UCHAR)0)) {
-            RtlCopyMemory(ctx->PolledReport, inputReport, inputSize);
-            ctx->PolledReportSize = inputSize;
-            ctx->PolledReportReady = TRUE;
+        /* A next program's first report ends the last one's of every ID. A
+         * zeroed section ends them too, and its all-zero report ends with
+         * that first report. */
+        if (ctx->LatestEnded) {
+            RtlZeroMemory(ctx->LatestSize, sizeof(ctx->LatestSize));
+            ctx->LatestEnded = zeroed;
         }
+        KeepLatestLocked(ctx, inputReport, inputSize);
+        ctx->LatestNext = next && !zeroed;
         if (ctx->LiveFeatureReport != 0)
             KeepLiveFeatureLocked(ctx, frame);
         /* Publish the seqno LAST, under the same lock IOCTL_HID_READ_REPORT
@@ -2993,9 +3236,12 @@ EvtDeviceAdd(
     }
 
     /* v2.0.0: each input report's declared length, for the extended lane's
-     * bound. */
+     * bound and the room of the latest report of each ID. */
     BuildInputLengths(ctx);
     BuildPidCandidates(ctx);
+    BuildPidStateLayout(ctx);
+    status = AllocateLatestReports(device, ctx);
+    if (!NT_SUCCESS(status)) return status;
 
     /* v2.0.0: this driver's half of the version section at add, then the
      * controller's v2.0.0 values under the contract. A value it cannot
@@ -3236,7 +3482,7 @@ EvtIoDeviceControl(
          * with stale cached data, HIDClass immediately re-issues, and we
          * burn a core per device hammering the kernel↔user mode bridge.
          * GET_INPUT_REPORT (a different IOCTL, polled diagnostic path) is
-         * unaffected: it still reads the cache directly.
+         * unaffected: it reads the latest report of its ID directly.
          *
          * 2.1.0: a report taken here completes under InputLock, as
          * DeliverParked completes its reads, so it reaches HID class before
@@ -3448,6 +3694,10 @@ EvtIoDeviceControl(
          * default STATUS_SUCCESS init). HIDMaestro pre-1.1.37 returned
          * STATUS_NOT_SUPPORTED, a divergence from vJoy that may have
          * contributed to issue #16.
+         *
+         * All of this is for a descriptor with PID reports
+         * (BuildPidCandidates). On any other these IDs are the device's own,
+         * and a GET no answer covers fails with STATUS_NOT_SUPPORTED.
          */
         PVOID  outBuf;
         size_t outSize;
@@ -3550,9 +3800,9 @@ EvtIoDeviceControl(
         }
 
         /* GetFeature(Create New Effect): silent success (mirrors vJoy).
-         * Buffer left untouched. Doesn't gate on PidEnabled so this works
-         * even for non-FFB consumers, matching vJoy's "always SUCCESS for
-         * unhandled report IDs" fallthrough behavior. */
+         * Buffer left untouched. Doesn't gate on PidEnabled, so a program
+         * that publishes no force feedback answers the same, as vJoy's
+         * "always SUCCESS for unhandled report IDs" fallthrough does. */
         if (reportId == createNewEffectRid) {
             status = STATUS_SUCCESS;
             break;
@@ -3686,82 +3936,88 @@ EvtIoDeviceControl(
 
     case IOCTL_UMDF_HID_GET_INPUT_REPORT: {
         /*
-         * v1.1.38: vJoy returns STATUS_NOT_SUPPORTED for this IOCTL
-         * unconditionally (vJoy-Brunner/driver/sys/hid.c:244). HIDMaestro
-         * pre-1.1.38 returned 17 zeroed bytes via a default-size fallback,
-         * which dinput8 would parse against descriptor-declared report
-         * lengths (e.g. PID State at 3 bytes) and AV when the lengths
-         * disagreed. Strong AV candidate per the v1.1.38 audit.
+         * HidD_GetInputReport: the latest report of the ID the caller asks
+         * for, at the length the descriptor declares for it, and
+         * STATUS_NOT_SUPPORTED for one that has not gone out. Before v1.1.38
+         * an ID with no report got 17 zeroed bytes, which dinput8 would
+         * parse against the length the descriptor declares.
          *
-         * Fix: if the caller asks for a specific report ID we know about
-         * (PID State 0x14), return correctly-sized bytes from shared
-         * state. For everything else, return STATUS_NOT_SUPPORTED to
-         * mirror vJoy. dinput8 falls back to other paths (or accepts
-         * the device as unread-state) on NOT_SUPPORTED.
+         * The ID is byte 0 of the request's input buffer, as for
+         * GET_FEATURE above (vhidmini2, umdf2/util.c,
+         * RequestGetHidXferPacket_ToReadFromDevice). The output buffer comes
+         * zeroed. v1.1.38 to v2.4.2 read the ID there, took every request
+         * for report 0 and answered it with the last report of any ID.
          */
-        PVOID  inBuf;
-        size_t inBufSize;
+        PVOID  outBuf, idBuf;
+        size_t outSize, idSize;
 
-        status = WdfRequestRetrieveOutputBuffer(Request, 1, &inBuf, &inBufSize);
+        status = WdfRequestRetrieveOutputBuffer(Request, 1, &outBuf, &outSize);
         if (!NT_SUCCESS(status)) break;
 
-        if (inBufSize < 1) {
+        if (outSize < 1) {
             status = STATUS_BUFFER_TOO_SMALL;
             break;
         }
 
-        UCHAR inReportId = ((UCHAR *)inBuf)[0];
+        UCHAR reportId = 0;
+        if (ctx->UsesReportIds) {
+            if (NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, 1, &idBuf, &idSize)) && idSize >= 1)
+                reportId = ((const UCHAR *)idBuf)[0];
+            if (reportId == 0) reportId = ((const UCHAR *)outBuf)[0];
+        }
 
-        /* PID State Report (Input direction in the canonical descriptor
-         * vJoy hidReportDescSingle.h:752 declares 0x14 with embedded
-         * Input items inside a Feature collection). dinput8 may issue
-         * HidD_GetInputReport(StateRid) during CreateEffect to read State.
-         * v1.3.7: match against SDK-published State RID with canonical
-         * fallback so non-canonical PID layouts (SideWinder etc.) resolve.
-         * Open shared section first; otherwise the very first IOCTL read
-         * before any other handler ran would miss the override.
+        /* PID State Report. Where the descriptor declares it as an input
+         * report, the SideWinder Force Feedback 2's report 2, the answer is
+         * the published state in that report's own layout, as long as the
+         * descriptor makes it (BuildPidStateLayout), unless the program has
+         * sent the report itself: then the latest one sent answers, as for
+         * any input report.
+         * Elsewhere it is the State report the SDK found or the canonical
+         * 0x14 (v1.3.7), in the three bytes GET_FEATURE answers it with.
+         * The section opens first, or the very first request before any
+         * other handler ran would miss the SDK's ID.
          * v2.0.0: an ID no PID report can arrive on goes straight to the
-         * input cache below (BuildPidCandidates). */
-        if (ctx->PidCandidate[inReportId])
+         * latest reports below (BuildPidCandidates). So does any other
+         * input report the descriptor declares, which is the device's own
+         * on every ID: the Thrustmaster wheels, the DualShock 4 over
+         * Bluetooth and the HORIPAD Steam declare an input report 0x14. */
+        UCHAR state[HIDMAESTRO_MAX_REPORT_SIZE];
+        ULONG stateSize = 0;
+        if (ctx->PidStateInputId != 0) {
+            if (reportId == ctx->PidStateInputId) stateSize = ComposePidState(ctx, state);
+        } else if (ctx->PidCandidate[reportId] && ctx->InputLengths[reportId] == 0) {
+            UCHAR stateRid = HIDMAESTRO_PID_STATE_REPORT_ID;
             (void)EnsurePidStateMapping(ctx);
-        UCHAR stateRid = HIDMAESTRO_PID_STATE_REPORT_ID;
-        if (ctx->PidCandidate[inReportId] && ctx->PidStateMemPtr != NULL) {
-            volatile HIDMAESTRO_SHARED_PID_STATE *sec =
-                (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
-            if (sec->StateReportId) stateRid = sec->StateReportId;
-        }
-        if (inReportId == stateRid) {
-            HIDMAESTRO_SHARED_PID_STATE pid = {0};
-            BOOLEAN haveState = ReadPidState(ctx, &pid);
-            if (inBufSize < 3) { status = STATUS_BUFFER_TOO_SMALL; break; }
-            ((UCHAR *)inBuf)[0] = inReportId;
-            ((UCHAR *)inBuf)[1] = haveState ? pid.State_EffectBlockIndex : 0;
-            ((UCHAR *)inBuf)[2] = haveState ? pid.State_Flags : 0;
-            WdfRequestSetInformation(Request, 3);
-            status = STATUS_SUCCESS;
-            break;
-        }
-
-        /* Standard input report (Report ID 1 or no-RID descriptors): return
-         * the latest cached input frame the SDK published. v2.0.0: with a
-         * cached-ID list, the latest frame of a listed report. */
-        AcquireSRWLockExclusive(&ctx->InputLock);
-        {
-            BOOLEAN listed = ctx->CachedInputIdCount > 0;
-            BOOLEAN ready = listed ? ctx->PolledReportReady : ctx->InputReportReady;
-            if (ready && (inReportId == 0x01 || inReportId == 0x00))
-            {
-                status = RequestCopyFromBuffer(Request,
-                    listed ? ctx->PolledReport : ctx->InputReport,
-                    listed ? ctx->PolledReportSize : ctx->InputReportSize);
-                ReleaseSRWLockExclusive(&ctx->InputLock);
+            if (ctx->PidStateMemPtr != NULL) {
+                volatile HIDMAESTRO_SHARED_PID_STATE *sec =
+                    (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
+                if (sec->StateReportId) stateRid = sec->StateReportId;
+            }
+            if (reportId == stateRid) {
+                HIDMAESTRO_SHARED_PID_STATE pid = {0};
+                BOOLEAN haveState = ReadPidState(ctx, &pid);
+                if (outSize < 3) { status = STATUS_BUFFER_TOO_SMALL; break; }
+                ((UCHAR *)outBuf)[0] = reportId;
+                ((UCHAR *)outBuf)[1] = haveState ? pid.State_EffectBlockIndex : 0;
+                ((UCHAR *)outBuf)[2] = haveState ? pid.State_Flags : 0;
+                WdfRequestSetInformation(Request, 3);
+                status = STATUS_SUCCESS;
                 break;
             }
         }
-        ReleaseSRWLockExclusive(&ctx->InputLock);
 
-        /* Anything else: vJoy parity: STATUS_NOT_SUPPORTED. */
-        status = STATUS_NOT_SUPPORTED;
+        AcquireSRWLockExclusive(&ctx->InputLock);
+        {
+            ULONG size;
+            const UCHAR *latest = LatestReportLocked(ctx, reportId, &size);
+            if (latest == NULL && stateSize > 0) {
+                latest = state;
+                size = stateSize;
+            }
+            status = latest == NULL ? STATUS_NOT_SUPPORTED
+                                    : RequestCopyFromBuffer(Request, (PVOID)latest, size);
+        }
+        ReleaseSRWLockExclusive(&ctx->InputLock);
         break;
     }
 

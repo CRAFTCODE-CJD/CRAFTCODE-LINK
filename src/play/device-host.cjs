@@ -10,9 +10,10 @@
 // synchronous DeviceManager/PlayCoordinator model; they are never an automatic
 // fallback for the real host or for the legacy src/play/device.cjs helper.
 
+const fs = require('node:fs');
 const path = require('node:path');
 const {spawn, spawnSync} = require('node:child_process');
-const {randomBytes, timingSafeEqual} = require('node:crypto');
+const {randomBytes, timingSafeEqual, createHash} = require('node:crypto');
 const {validateSnapshot} = require('./model/snapshot.cjs');
 const {ERROR_CODES} = require('./model/reasons.cjs');
 
@@ -3065,17 +3066,34 @@ function validConsentReference(value) {
 // only in its explicit mode with the mandatory gate flags and HM_INSTALL_VM=1;
 // Program.cs itself forces PrewarmGameInputService=false and records it in the
 // JSON result. The uninstaller is the checked-in uninstall-hidmaestro.ps1.
+// The elevated inner script verifies the installer/uninstaller bytes against
+// the SHA-256 computed before UAC. A portable build lives in a user-writable
+// folder, so a file swapped between the click and the UAC consent must not run
+// elevated: mismatch exits 21 (INTEGRITY_MISMATCH) before anything executes.
+function sha256File(filePath) {
+  try { return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex'); } catch { return null; }
+}
+
 function buildHidmaestroInnerScript({
   action, installerPath, uninstallerPath, consentRef, resultPath, powerShellPath = 'powershell.exe',
+  installerSha256 = null, uninstallerSha256 = null,
 } = {}) {
   if (!['install', 'uninstall'].includes(action)) throw new TypeError('action must be install or uninstall');
   if (typeof resultPath !== 'string' || !resultPath) throw new TypeError('resultPath is required');
   const q = powerShellLiteral;
+  const hashGate = (pathValue, expected) => expected && /^[a-f0-9]{64}$/.test(expected)
+    ? [
+        `$expectedSha = '${expected}'`,
+        `$actualSha = (Get-FileHash -LiteralPath ${q(pathValue)} -Algorithm SHA256).Hash.ToLowerInvariant()`,
+        "if ($actualSha -ne $expectedSha) { [Console]::Error.WriteLine('INTEGRITY_MISMATCH'); exit 21 }",
+      ]
+    : [];
   if (action === 'install') {
     if (typeof installerPath !== 'string' || !installerPath) throw new TypeError('installerPath is required');
     if (!validConsentReference(consentRef)) throw new TypeError('consentRef is invalid');
     return [
       "$ErrorActionPreference = 'Stop'",
+      ...hashGate(installerPath, installerSha256),
       "$env:HM_INSTALL_VM = '1'",
       `& ${q(installerPath)} install --vm-install-approved --consent-ref ${q(consentRef)} --result-path ${q(resultPath)}`,
       'exit $LASTEXITCODE',
@@ -3085,6 +3103,7 @@ function buildHidmaestroInnerScript({
   if (typeof uninstallerPath !== 'string' || !uninstallerPath) throw new TypeError('uninstallerPath is required');
   return [
     "$ErrorActionPreference = 'Stop'",
+    ...hashGate(uninstallerPath, uninstallerSha256),
     `& ${q(powerShellPath)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${q(uninstallerPath)} -ResultPath ${q(resultPath)}`,
     'exit $LASTEXITCODE',
     '',
@@ -3114,7 +3133,11 @@ function buildHidmaestroLauncherScript({innerScript, powerShellPath = 'powershel
 }
 
 function buildHidmaestroActionScript(options = {}) {
-  const innerScript = buildHidmaestroInnerScript(options);
+  const installerSha256 = options.installerSha256 !== undefined ? options.installerSha256
+    : (options.action === 'install' ? sha256File(options.installerPath) : null);
+  const uninstallerSha256 = options.uninstallerSha256 !== undefined ? options.uninstallerSha256
+    : (options.action === 'uninstall' ? sha256File(options.uninstallerPath) : null);
+  const innerScript = buildHidmaestroInnerScript({...options, installerSha256, uninstallerSha256});
   const powerShellPath = options.powerShellPath || 'powershell.exe';
   const launcherScript = buildHidmaestroLauncherScript({innerScript, powerShellPath});
   return {innerScript, launcherScript};
@@ -3126,6 +3149,7 @@ function summarizeHidmaestroOperation({action, exitCode, result = null, probe = 
   const status = backend ? backend.driver : (action === 'install' ? 'NEEDS_INSTALL' : 'NEEDS_INSTALL');
   const payload = result && typeof result === 'object' ? result : null;
   const base = {exitCode: Number.isInteger(exitCode) ? exitCode : null, status, ...(backend ? {backend} : {}), ...(probeSummary ? {probe: probeSummary} : {})};
+  if (exitCode === 21) return {...base, ok: false, code: 'INTEGRITY_MISMATCH'};
   if (exitCode === 1223) return {...base, ok: false, code: 'UAC_CANCELLED'};
   if (action === 'install') {
     const details = payload ? {
@@ -3175,6 +3199,6 @@ module.exports = {
   resolveDeviceHostLaunch, sanitizeHostStderr,
   HIDMAESTRO_INSTALLER_EXE, HIDMAESTRO_UNINSTALLER_PS1, hidmaestroInstallerPaths,
   summarizeDriverProbe, backendStatusFromProbe, powerShellLiteral, powerShellEncoded,
-  validConsentReference, buildHidmaestroInnerScript, buildHidmaestroLauncherScript,
+  sha256File, validConsentReference, buildHidmaestroInnerScript, buildHidmaestroLauncherScript,
   buildHidmaestroActionScript, summarizeHidmaestroOperation,
 };

@@ -161,6 +161,30 @@ internal static class Native
         return list;
     }
 
+    /// <summary>The present devnodes under ROOT and SWD whose instance is
+    /// <paramref name="name"/>: the devices of one identity token.</summary>
+    internal static List<string> PresentNamed(string name)
+    {
+        var list = new List<string>();
+        foreach (string root in new[] { "ROOT", "SWD" })
+        {
+            const uint FilterEnumerator = 0x1;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                if (CM_Get_Device_ID_List_SizeW(out uint len, root, FilterEnumerator) != 0 || len <= 1) break;
+                var buf = new char[len];
+                uint cr = CM_Get_Device_ID_ListW(root, buf, len, FilterEnumerator);
+                if (cr == 0x1A) continue;   // CR_BUFFER_SMALL: a device arrived between the calls
+                if (cr != 0) break;
+                foreach (string id in new string(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                    if (id.EndsWith(@"\" + name, StringComparison.OrdinalIgnoreCase) && IsPresent(id))
+                        list.Add(id);
+                break;
+            }
+        }
+        return list;
+    }
+
     /// <summary>Neither live nor phantom: what DeviceManager.RemoveDevice ends with.
     /// A USB/IP persona leaves by a bus unplug, after which Windows keeps a
     /// not-present record of the USB device and each devnode below it, so
@@ -315,6 +339,22 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)]
     internal struct XINPUT_STATE { public uint dwPacketNumber; public XINPUT_GAMEPAD Gamepad; }
     [DllImport("xinput1_4.dll")] internal static extern uint XInputGetState(uint idx, out XINPUT_STATE st);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct XINPUT_CAPABILITIES { public byte Type, SubType; public ushort Flags; public XINPUT_GAMEPAD Gamepad; public ushort LeftMotor, RightMotor; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct XINPUT_CAPABILITIES_EX { public XINPUT_CAPABILITIES Capabilities; public ushort VendorId, ProductId, Revision; public uint Unknown; }
+    [DllImport("xinput1_4.dll", EntryPoint = "#108")]
+    static extern uint XInputGetCapabilitiesEx(uint one, uint idx, uint flags, out XINPUT_CAPABILITIES_EX caps);
+    const ushort XINPUT_CAPS_WIRELESS = 0x0002;
+
+    /// <summary>The pad in a slot as XInput names it: wired or wireless,
+    /// and the vendor and product IDs of the extended capabilities (ordinal
+    /// 108), as identity_fidelity_check reads them. Null for an empty
+    /// slot.</summary>
+    internal static string? XInputIdentity(uint slot) =>
+        XInputGetCapabilitiesEx(1, slot, 0, out var c) != 0 ? null
+            : $"{((c.Capabilities.Flags & XINPUT_CAPS_WIRELESS) != 0 ? "wireless" : "wired")} {c.VendorId:X4}:{c.ProductId:X4}";
 
     // ── The version handshake ──────────────────────────────────────────
 

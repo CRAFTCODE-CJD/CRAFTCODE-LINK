@@ -30,6 +30,10 @@ internal sealed record LayoutForm(string Name, int ReportId, int Size, Condition
     /// <summary>A layout of a named stream sent on change whose first report
     /// after it becomes selected is kept as sent, not sent.</summary>
     public bool SkipFirst { get; init; }
+
+    /// <summary>True when the program reads the orientation block, which the
+    /// device then writes before each report of this layout.</summary>
+    public bool ReadsOrientation { get; init; }
 }
 
 /// <summary>A decoder, compiled: the reports it applies to, the bytes it needs
@@ -78,6 +82,9 @@ internal sealed class CompiledModel
     /// counter skips it.</summary>
     public bool[] CounterSkipZero { get; init; } = Array.Empty<bool>();
     public required int StateSize { get; init; }
+    /// <summary>The orientation the device keeps, whose block follows the
+    /// state block where a layout reads it, or null.</summary>
+    public OrientationForm? Orientation { get; init; }
     public required LayoutForm[] Layouts { get; init; }
     public required DecoderForm[] Decoders { get; init; }
     public required EmitForm?[] RuleEmits { get; init; }
@@ -136,6 +143,13 @@ internal static class ModelCompiler
         if (g.StateBlock != null && g.InputReports == null && g.LiveFeatureReports == null)
             throw new FormException("$.stateBlock", "no inputReports or liveFeatureReports reads it: a state block goes with the reports a device builds from it");
 
+        // An orientation's own values are checked whether or not a layout
+        // reads its block, and its fit with the state block, the clock and
+        // the registers once one does: a copy of a profile that builds
+        // reports of its own leaves the original's behind.
+        bool declared = Orientation(g, stateSize, regs, read: false) != null;
+        OrientationForm? orientation = null;
+        int OrientationBlock() => (orientation ??= Orientation(g, stateSize, regs, read: true)!).Size;
         var layouts = new List<LayoutForm>();
         if (g.InputReports != null)
         {
@@ -157,7 +171,12 @@ internal static class ModelCompiler
                     _ => throw new FormException(path + ".send", $"\"{spec.Send}\" is not one of clock, change, submit"),
                 };
                 var when = spec.While == null ? null : ConditionParser.Parse(spec.While, regs, path + ".while");
-                var program = Program(spec.Name, spec.Size, stateSize, regs, counterNames, spec.Program, path + ".program", path + ".size", reportId: id);
+                // The orientation block follows the state block for a layout
+                // sent on the clock, which the device turns it for. A layout
+                // that reads none of it keeps the state block's own size.
+                var program = Program(spec.Name, spec.Size, stateSize, regs, counterNames, spec.Program, path + ".program", path + ".size", reportId: id,
+                    behindState: declared && send == SendRule.Clock ? OrientationBlock : null);
+                bool oriented = program.Spec.StateSize > stateSize;
                 // A named stream goes out beside the others on its own clock
                 // tick or change. A submit layout goes out on SubmitState,
                 // where one report is built, so it stays in the unnamed one.
@@ -174,7 +193,7 @@ internal static class ModelCompiler
                 };
                 if (spec.First != null && (spec.Stream == null || send != SendRule.Change))
                     throw new FormException(path + ".first", "first goes with a layout of a named stream sent on change, whose first report after it becomes selected it decides");
-                layouts.Add(new LayoutForm(spec.Name, id, spec.Size, when, send, program) { Stream = spec.Stream, SkipFirst = skipFirst });
+                layouts.Add(new LayoutForm(spec.Name, id, spec.Size, when, send, program) { Stream = spec.Stream, SkipFirst = skipFirst, ReadsOrientation = oriented });
             }
             // Two layouts on one report ID may share it only when their
             // conditions cannot hold together.
@@ -241,6 +260,7 @@ internal static class ModelCompiler
             CounterNames = counterNames, CounterBits = counterBits, CounterOn = counterOn, CounterPeriodUs = counterPeriod, CounterInitial = counterInitial,
             CounterSkipZero = counterSkipZero,
             StateSize = stateSize,
+            Orientation = orientation,
             Layouts = layouts.ToArray(),
             Decoders = decoders.ToArray(),
             RuleEmits = emits.ToArray(),
@@ -283,6 +303,111 @@ internal static class ModelCompiler
             }
             else if (p.Ops[i] is not ConstOp && AtZero(p.Ops[i])) throw new FormException($"$.ops[{i}]", why);
         }
+    }
+
+    /// <summary>Whether any op reads a state byte at or past
+    /// <paramref name="size"/>.</summary>
+    static bool ReadsPast(Op[] ops, int size)
+    {
+        long bits = size * 8L;
+        bool Past(Src s) => s.BitOffset + (long)s.Bits > bits;
+        foreach (var op in ops)
+        {
+            bool past = op switch
+            {
+                CopyOp c => c.Src + (long)c.Len > size,
+                BitsOp b => Enumerable.Range(0, b.Moves.Length / 2).Any(k => b.Moves[2 * k] >= bits),
+                XorOp x => x.Src + (long)x.Len > size,
+                Swap16Op w => w.Src + 2L * w.Words > size,
+                LookupOp l => l.SrcBit + (long)l.Bits > bits,
+                FieldOp f => Past(f.From),
+                Pack12Op k => Math.Max(k.SrcX, k.SrcY) + 2L > size,
+                Hat8Op h => Past(h.X) || Past(h.Y),
+                WhenOp w => ReadsPast(w.Ops, size),
+                _ => false,
+            };
+            if (past) return true;
+        }
+        return false;
+    }
+
+    // ── Orientation ──────────────────────────────────────────────────────
+
+    /// <summary>The orientation a profile declares, or null for one with
+    /// none and for one that builds no reports to carry it. Its own values
+    /// are checked, and with <paramref name="read"/>, for a layout that reads
+    /// the block, what they need of the rest of the profile: rates inside the
+    /// state block, room behind it, a sample and a step wide enough for every
+    /// report of the clock, and the registers its condition names.</summary>
+    static OrientationForm? Orientation(DeviceModelGroups g, int stateSize, RegisterTable regs, bool read)
+    {
+        if (g.Protocol?.Orientation is not { } o || g.StateBlock == null || g.InputReports == null) return null;
+        const string path = "$.protocol.orientation";
+        if (o.Rates is not { Count: 3 } rates) throw new FormException(path + ".rates", "an orientation turns by three rates, about x, y and z");
+        if (o.CountsPerDegree is not double counts || !(counts > 0) || double.IsInfinity(counts))
+            throw new FormException(path + ".countsPerDegree", "the counts of a rate for one degree a second are a number above 0");
+        var at = new int[3];
+        var radians = new double[3];
+        for (int i = 0; i < 3; i++)
+        {
+            string rp = $"{path}.rates[{i}]";
+            var r = rates[i] ?? throw new FormException(rp, "the entry is null");
+            at[i] = r.Word ?? throw new FormException(rp + ".word", "a rate needs its word's offset in the state block");
+            if (at[i] < 0 || (read && at[i] > stateSize - 2)) throw new FormException(rp + ".word", $"state bytes {at[i]} to {at[i] + 1L} are outside 0 to {stateSize - 1}");
+            radians[i] = Math.PI / 180 / counts * (r.Negate == true ? -1 : 1);
+        }
+        int samples = o.SamplesPerSecond ?? throw new FormException(path + ".samplesPerSecond", "an orientation needs its sensor's rate");
+        if (samples < 1 || samples > 100_000) throw new FormException(path + ".samplesPerSecond", $"{samples} is outside 1 to 100000");
+        // The device counts samples by the clock's period in whole
+        // microseconds, so the samples of one report are checked by it too.
+        long most = 0;
+        if (read && g.Protocol.Input?.Clock?.PeriodMs is double ms)
+        {
+            double each = samples * Math.Round(ms * 1000) / 1_000_000;
+            if (each < 1)
+                throw new FormException(path + ".samplesPerSecond", $"{samples} a second is less than one sample for each report, which the clock sends every {ms.ToString(I)} ms");
+            most = (long)Math.Ceiling(each);
+        }
+
+        var initial = new double[] { 0, 0, 0, 1 };
+        if (o.Initial != null)
+        {
+            if (o.Initial.Count != 4) throw new FormException(path + ".initial", "an orientation is x, y, z, w");
+            double length = Math.Sqrt(o.Initial.Sum(v => v * v));
+            if (!(length > 0) || double.IsInfinity(length)) throw new FormException(path + ".initial", "an orientation needs a component other than 0");
+            for (int i = 0; i < 4; i++) initial[i] = o.Initial[i] / length;
+        }
+
+        int size = o.Size ?? throw new FormException(path + ".size", "the block needs its size in bytes");
+        if (size < 1 || size > 32) throw new FormException(path + ".size", $"{size} is outside 1 to 32");
+        if (read && stateSize + size > ProgramForm.MaxState) throw new FormException(path + ".size", $"the state block's {stateSize} bytes and these {size} are past the {ProgramForm.MaxState} a program reads");
+        var taken = new bool[size * 8];
+        BitRun Run(List<int>? run, string rp, int least, int most)
+        {
+            if (run is not { Count: 2 }) throw new FormException(rp, "a run of bits is [bit, bits]");
+            int bit = run[0], bits = run[1];
+            if (bits < least || bits > most) throw new FormException(rp, $"{bits} bits is outside {least} to {most}");
+            if (bit < 0 || (long)bit + bits > taken.Length) throw new FormException(rp, $"bits {bit} to {(long)bit + bits - 1} are outside the block's 0 to {taken.Length - 1}");
+            for (int i = bit; i < bit + bits; i++)
+            {
+                if (taken[i]) throw new FormException(rp, $"bit {i} belongs to another value of the block");
+                taken[i] = true;
+            }
+            return new BitRun(bit, bits);
+        }
+        if (o.Others is not { Count: 3 } others) throw new FormException(path + ".others", "three components follow the largest");
+        var form = new OrientationForm
+        {
+            While = o.While == null || !read ? null : ConditionParser.Parse(o.While, regs, path + ".while"),
+            RateAt = at, RadiansPerCount = radians, SamplesPerSecond = samples, Initial = initial, Size = size,
+            Sample = o.Sample == null ? default : Run(o.Sample, path + ".sample", 1, 32),
+            Step = o.Step == null ? default : Run(o.Step, path + ".step", 1, 32),
+            Largest = Run(o.Largest, path + ".largest", 2, 8),
+            Others = new[] { Run(others[0], path + ".others[0]", 2, 32), Run(others[1], path + ".others[1]", 2, 32), Run(others[2], path + ".others[2]", 2, 32) },
+        };
+        if (o.Step != null && most >> form.Step.Bits != 0)
+            throw new FormException(path + ".step", $"{form.Step.Bits} bits do not hold the {most} samples a report carries");
+        return form;
     }
 
     // ── Registers and counters ───────────────────────────────────────────
@@ -374,8 +499,11 @@ internal static class ModelCompiler
     /// validated. With <paramref name="reportId"/> 0 or more, byte 0 is that
     /// report ID: a top-level const puts it there, and no other op writes
     /// it.</summary>
+    /// <param name="behindState">The size of what follows the state block,
+    /// for a program that may read it, asked once the program reads past the
+    /// state block. The program's state then ends with it.</param>
     public static ValidProgram Program(string name, int size, int stateSize, RegisterTable regs, string[] counters,
-        List<ProgramOpSpec>? ops, string path, string sizePath, int reportId = -1)
+        List<ProgramOpSpec>? ops, string path, string sizePath, int reportId = -1, Func<int>? behindState = null)
     {
         if (ops == null) throw new FormException(path, "a layout needs a program");
         if (size < 1 || size > ProgramForm.MaxReport) throw new FormException(sizePath, $"{size} is outside 1 to {ProgramForm.MaxReport}");
@@ -384,7 +512,9 @@ internal static class ModelCompiler
         var subPaths = new List<List<string>?>();
         for (int i = 0; i < ops.Count; i++)
             Lower(ops[i], $"{path}[{i}]", regs, counters, ir, paths, subPaths, inBlock: false);
-        var spec = new ProgramSpec(name, size, stateSize, regs.Bits, ir.ToArray());
+        var lowered = ir.ToArray();
+        if (behindState != null && ReadsPast(lowered, stateSize)) stateSize += behindState();
+        var spec = new ProgramSpec(name, size, stateSize, regs.Bits, lowered);
         ValidProgram valid;
         try
         {

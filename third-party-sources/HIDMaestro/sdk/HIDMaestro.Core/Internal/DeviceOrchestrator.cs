@@ -932,12 +932,12 @@ internal static partial class DeviceOrchestrator
         // header alone. The driver reads it only under the version
         // contract.
         key.SetValue("FeatureAnswers", FeatureAnswersBlob(profile, controllerIndex), RegistryValueKind.Binary);
-        // v2.0.0: the input report IDs a polled GET_INPUT_REPORT answers
-        // from a cache of their own: the report IDs of a protocol host's
-        // layouts, so a reply the host sends never becomes the polled
-        // report, as the Switch Pro's 0x21 never did (driver.c:1856-1859
-        // and 3603-3613 at 9bd6279). Empty for every other profile, and
-        // the driver answers IDs 0 and 1 from the last frame as before.
+        // v2.0.0: the input report IDs a polled GET_INPUT_REPORT answers:
+        // the report IDs of a protocol host's layouts, so a reply the host
+        // sends is never a polled report, as the Switch Pro's 0x21 never
+        // was (driver.c:1856-1859 and 3603-3613 at 9bd6279). Empty for
+        // every other profile, and the driver answers each input report's
+        // ID with the latest report that went out under it.
         key.SetValue("CachedInputReportIds", CachedInputReportIds(profile), RegistryValueKind.Binary);
         // v2.0.0: the feature report whose answer is the device's state,
         // one plus its ID: the protocol host writes it on the data lane and
@@ -1683,23 +1683,22 @@ internal static partial class DeviceOrchestrator
             $"The {what} {instanceId} of profile '{profileId}' at index {controllerIndex} was not created: " +
             (failed is { } f
                 ? f.Cause ?? $"hmswd.exe returned 0x{f.HResult:X8}."
-                : "a prior life of it or a device with its ParentIdPrefix was still there after its removal."));
+                : "a prior life of it or a device with its ParentIdPrefix was still there after its removal." +
+                  (DeviceManager.CloseFailureOf(instanceId) is { } why ? " " + why : "")));
         if (failed is { } r) e.HResult = r.HResult;
         return e;
     }
 
-    /// <summary>Runs between a gamepad companion's SwDeviceCreate and its
-    /// ParentIdPrefix write, with the parent's instance id. A check holds
-    /// the write back with it until the HID child has arrived, as a loaded
-    /// machine does. Null outside checks.</summary>
+    /// <summary>Runs between the SwDeviceCreate of a HID-bearing software
+    /// parent, a gamepad companion's or a mouse's, and its ParentIdPrefix
+    /// write, with the parent's instance id. A check holds the write back
+    /// with it until the HID child has arrived, as a loaded machine does.
+    /// Null outside checks.</summary>
     internal static Action<string>? CompanionPrefixWriteHook;
 
     private static string? CreateGamepadCompanion(int controllerIndex, ControllerProfile profile,
-                                                  PresentationPlan plan, DeviceIdentity identity)
+                                                  PresentationPlan plan, DeviceIdentity identity, Action<string>? created)
     {
-        string gpVid = $"{profile.VendorId:X4}";
-        string hwPid = $"{plan.HardwarePid:X4}";
-        string gpEnumeratorLegacy = $"VID_{gpVid}&PID_{hwPid}&IG_00";                 // ROOT\… path
         // SWD enumerator: `HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00`. The only
         // load-bearing detail vs the pre-experiment `HIDMAESTRO_VID_xxx&PID_yyy&IG_00`
         // form is the single `&` → `_` swap between VID and PID. That form
@@ -1709,175 +1708,179 @@ internal static partial class DeviceOrchestrator
         // VID and PID breaks the substring match without losing HIDMAESTRO
         // branding or the `&IG_` suffix (load-bearing for HIDAPI/SDL3
         // blocklist + xinputhid INF match).
-        string gpEnumeratorSwd    = plan.Enumerator!;                                  // SWD\… path
+        //
+        // Always a new device. A prior life of it still in the tree goes at
+        // the registration gate (CreateSoftwareParent), by its close, which
+        // no program refuses. Through 2.4.2 a prior life on this transport
+        // index, one a killed program left, was taken over and restarted.
+        // Windows refuses that restart while a program has the HID child
+        // open, as any program that reads XInput does, and the pad was handed
+        // over with HID calls that failed (DeviceManager.RestartDevice).
+        //
+        // Migrated from SetupDiCreateDeviceInfoW + DIF_REGISTERDEVICE (ROOT
+        // enumerator) to SwDeviceCreate (SWD enumerator) on 2026-04-24 for
+        // the slot-1-skip fix. xinputhid publishes the {EC87F1E3} XUSB
+        // interface on this HID device's stack; xinput1_4's de2c queries
+        // THIS device's ContainerId, and a real (non-sentinel) container
+        // keeps bit 2 clear so the XInput slot allocator fills 0..3
+        // contiguously for multi-controller setups.
+        //
+        // Hardware IDs unchanged from the previous SetupDi path. The first
+        // entry (root\VID_xxxx&PID_yyyy&IG_00) is the xinputhid-INF match
+        // anchor that makes xinputhid attach as an upper filter. The
+        // &IG_00 suffix is load-bearing for SDL3 / HIDAPI blocklist
+        // (makes those APIs route through XInput instead of trying to
+        // read native HID).
 
-        // 1. Look for an existing companion claimed by THIS controllerIndex
-        //    check new SWD path first, then legacy ROOT path.
-        string? gpInstId = FindExistingCompanion(gpEnumeratorSwd, controllerIndex)
-                        ?? FindExistingCompanion(gpEnumeratorLegacy, controllerIndex);
+        // Enumerator: `HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00`. Two pieces
+        // meet at the HID child's instance path:
+        //   1. xinputhid's INF matches on HID child HardwareIds, which
+        //      carry `HID\VID_xxxx&PID_yyyy&IG_00` via our parent's
+        //      `root\VID_xxx&PID_yyy&IG_00` hardware ID. Unaffected by
+        //      the enumerator name choice.
+        //   2. HIDAPI / SDL3 blocklist substring-matches `&IG_` in the
+        //      HID child's instance path (`HID\<enumerator>\<instance>`)
+        //      to decide "XInput-bound, skip for HIDAPI." The `&IG_00`
+        //      suffix here satisfies that match.
+        // The underscore between VID and PID is load-bearing. The form
+        // `HIDMAESTRO_VID_xxx&PID_yyy&IG_00` (matching `VID_*&PID_*&IG_*`)
+        // triggered a Windows PnP edge case where the SWD device registered
+        // but never fully enumerated: pnputil reported not-found, the
+        // companion stayed Stopped, HID child Disconnected. Swapping the
+        // `&` between VID and PID for `_` breaks the substring match
+        // without touching anything else.
+        // The device node's name. The HID child under it takes the HID
+        // device's (SetupControllerCore's naming steps).
+        string companionDesc = profile.DeviceDescription ?? profile.ProductString ?? "HIDMaestro Gamepad";
 
-        if (gpInstId == null)
+        return CreateSoftwareParent(controllerIndex, profile, plan, identity, "gamepad companion", companionDesc, created);
+    }
+
+    /// <summary>Makes a HID-bearing parent as a software device, under
+    /// <c>SWD\&lt;plan.Enumerator&gt;\&lt;token&gt;</c> with the plan's hardware
+    /// and compatible IDs, in the controller's own container
+    /// (<see cref="DeviceIdentity.ContainerId"/>), and waits for its HID child
+    /// under the identity's ParentIdPrefix. The instance name is the
+    /// identity's token, the same on every life (issue #60), and the only one
+    /// the driver serves (driver.c, ChooseControllerIndex). An xinputhid pad's
+    /// parent is made here, and a mouse's (issue #81).
+    /// <paramref name="created"/> is called with the instance ID as soon as
+    /// the device exists, so a create that fails later removes it by its
+    /// ID.</summary>
+    private static string? CreateSoftwareParent(int controllerIndex, ControllerProfile profile, PresentationPlan plan,
+                                                DeviceIdentity identity, string what, string description, Action<string>? created)
+    {
+        string enumerator = plan.Enumerator!;
+        string[] hardwareIds = new List<string>(plan.HardwareIds).ToArray();
+        string[] compatIds = new List<string>(plan.CompatibleIds).ToArray();
+
+        // Through the registration gate (DeviceManager.EnterRegistrationGate),
+        // which returns holding the machine-wide PnP lock for
+        // SwDeviceCreate. A prior life of this id still in the tree goes
+        // first, and must pass its removal test: Learn's promise that a
+        // create after
+        // SwDeviceClose "will be queued until the previous removal
+        // processing completes" covers SwDeviceClose only, and the SDK
+        // and programs before v2.0.0 remove these devnodes other ways
+        // too. Its record stays, since SwDeviceCreate takes it over. This
+        // parent has a HID child, so the one-parent-per-prefix rule
+        // applies to it exactly as it does to a ROOT parent.
+        string swdId = $@"SWD\{enumerator}\{identity.Token}";
+        string? CreateParent()
         {
-            // 2. Create a new SWD-enumerated gamepad companion.
-            //
-            // Migrated from SetupDiCreateDeviceInfoW + DIF_REGISTERDEVICE (ROOT
-            // enumerator) to SwDeviceCreate (SWD enumerator) on 2026-04-24 for
-            // the slot-1-skip fix. xinputhid publishes the {EC87F1E3} XUSB
-            // interface on this HID device's stack; xinput1_4's de2c queries
-            // THIS device's ContainerId, and a real (non-sentinel) container
-            // keeps bit 2 clear so the XInput slot allocator fills 0..3
-            // contiguously for multi-controller setups.
-            //
-            // Hardware IDs unchanged from the previous SetupDi path. The first
-            // entry (root\VID_xxxx&PID_yyyy&IG_00) is the xinputhid-INF match
-            // anchor that makes xinputhid attach as an upper filter. The
-            // &IG_00 suffix is load-bearing for SDL3 / HIDAPI blocklist
-            // (makes those APIs route through XInput instead of trying to
-            // read native HID).
-            string[] hardwareIds = new List<string>(plan.HardwareIds).ToArray();
-            string[] compatIds = new List<string>(plan.CompatibleIds).ToArray();
-
-            // Enumerator: `HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00`. Two pieces
-            // meet at the HID child's instance path:
-            //   1. xinputhid's INF matches on HID child HardwareIds, which
-            //      carry `HID\VID_xxxx&PID_yyyy&IG_00` via our parent's
-            //      `root\VID_xxx&PID_yyy&IG_00` hardware ID. Unaffected by
-            //      the enumerator name choice.
-            //   2. HIDAPI / SDL3 blocklist substring-matches `&IG_` in the
-            //      HID child's instance path (`HID\<enumerator>\<instance>`)
-            //      to decide "XInput-bound, skip for HIDAPI." The `&IG_00`
-            //      suffix here satisfies that match.
-            // The underscore between VID and PID is load-bearing. The form
-            // `HIDMAESTRO_VID_xxx&PID_yyy&IG_00` (matching `VID_*&PID_*&IG_*`)
-            // triggered a Windows PnP edge case where the SWD device registered
-            // but never fully enumerated: pnputil reported not-found, the
-            // companion stayed Stopped, HID child Disconnected. Swapping the
-            // `&` between VID and PID for `_` breaks the substring match
-            // without touching anything else.
-            string gpSwdEnumerator = gpEnumeratorSwd;
-            // The identity's token: the same instance id on every life
-            // (issue #60; see the note above CreateGamepadCompanion's
-            // caller on why a fixed tuple is safe now).
-            string instanceSuffix = identity.Token;
-            // The device node's name. The HID child under it takes the HID
-            // device's (SetupControllerCore's naming steps).
-            string companionDesc = profile.DeviceDescription ?? profile.ProductString ?? "HIDMaestro Gamepad";
-
-            // Through the registration gate (DeviceManager.EnterRegistrationGate),
-            // which returns holding the machine-wide PnP lock for
-            // SwDeviceCreate. A prior life of this id still in the tree, one
-            // FindExistingCompanion did not take, goes first, and must pass
-            // its removal test: Learn's promise that a create after
-            // SwDeviceClose "will be queued until the previous removal
-            // processing completes" covers SwDeviceClose only, and the SDK
-            // and programs before v2.0.0 remove these devnodes other ways
-            // too. Its record stays, since SwDeviceCreate takes it over. This
-            // parent has a HID child, so the one-parent-per-prefix rule
-            // applies to it exactly as it does to a ROOT parent.
-            string gpSwdId = $@"SWD\{gpSwdEnumerator}\{instanceSuffix}";
-            string? CreateParent()
+            SwdDeviceFactory.Result result;
+            using (var pnp = DeviceManager.EnterRegistrationGate(swdId, DeviceManager.RegistrationKind.Software,
+                       () => DeviceManager.IsHidMaestroOwned(swdId) ? DeviceManager.RemovePriorLife(swdId, timeoutMs: 120_000) : null,
+                       remove => ClearGamepadParentRivals(enumerator, identity, remove),
+                       out _))
             {
-                SwdDeviceFactory.Result result;
-                using (var pnp = DeviceManager.EnterRegistrationGate(gpSwdId, DeviceManager.RegistrationKind.Software,
-                           () => DeviceManager.IsHidMaestroOwned(gpSwdId) ? DeviceManager.RemovePriorLife(gpSwdId, timeoutMs: 120_000) : null,
-                           remove => ClearGamepadParentRivals(gpSwdEnumerator, identity, remove),
-                           out _))
-                {
-                    if (pnp == null)
-                        throw CompanionNotCreated("gamepad companion", gpSwdId, profile.Id, controllerIndex, null);
+                if (pnp == null)
+                    throw CompanionNotCreated(what, swdId, profile.Id, controllerIndex, null);
 
-                    result = SwdDeviceFactory.Create(
-                        instanceSuffix,
-                        hardwareIds,
-                        compatIds,
-                        identity.ContainerId,
-                        companionDesc,
-                        enumeratorName: gpSwdEnumerator);
-                }
-
-                if (result.Success && result.InstanceId != null)
-                {
-                    // Write ControllerIndex so any downstream consumer that reads
-                    // it (companion driver, future filters) can locate its shared
-                    // memory. Matches pre-migration behavior.
-                    try
-                    {
-                        string dpPath = $@"SYSTEM\CurrentControlSet\Enum\{result.InstanceId}\Device Parameters";
-                        using var dpKey = Registry.LocalMachine.CreateSubKey(dpPath);
-                        dpKey?.SetValue("ControllerIndex", controllerIndex, RegistryValueKind.DWord);
-                    }
-                    catch { }
-                    return result.InstanceId;
-                }
-                if (!result.Success)
-                {
-                    try
-                    {
-                        using var k = Registry.LocalMachine.CreateSubKey(RegPathForIndex(controllerIndex));
-                        k?.SetValue("LastSwdGamepadHResult", result.HResult, RegistryValueKind.DWord);
-                    }
-                    catch { }
-                    throw CompanionNotCreated("gamepad companion", gpSwdId, profile.Id, controllerIndex, result);
-                }
-                return null;
+                result = SwdDeviceFactory.Create(
+                    identity.Token,
+                    hardwareIds,
+                    compatIds,
+                    identity.ContainerId,
+                    description,
+                    enumeratorName: enumerator);
             }
 
-            // A HID child's instance id is HID\<enumerator>\<prefix>&<collection>.
-            static bool CarriesPrefix(string childId, string prefix)
+            if (result.Success && result.InstanceId != null)
             {
-                string instance = childId[(childId.LastIndexOf('\\') + 1)..];
-                int collection = instance.LastIndexOf('&');
-                return collection > 0 && string.Equals(instance[..collection], prefix, StringComparison.OrdinalIgnoreCase);
+                created?.Invoke(result.InstanceId);
+                // Write ControllerIndex so any downstream consumer that reads
+                // it (companion driver, future filters) can locate its shared
+                // memory. Matches pre-migration behavior.
+                try
+                {
+                    string dpPath = $@"SYSTEM\CurrentControlSet\Enum\{result.InstanceId}\Device Parameters";
+                    using var dpKey = Registry.LocalMachine.CreateSubKey(dpPath);
+                    dpKey?.SetValue("ControllerIndex", controllerIndex, RegistryValueKind.DWord);
+                }
+                catch { }
+                return result.InstanceId;
             }
-
-            gpInstId = CreateParent();
-            if (gpInstId == null) return null;
-
-            // 3. The HID child, under the identity's ParentIdPrefix (issue
-            //    #60). Windows names the child after the parent record's
-            //    prefix as the child arrives: the identity's when the record
-            //    kept it from an earlier life, or when the write below lands
-            //    first. When Windows starts the parent before the write, the
-            //    child arrives under a prefix of Windows' own, as it did on
-            //    the development laptop on 2026-11-25, 18 ms before the
-            //    write. A restart cannot move it then. Programs open a game
-            //    controller's HID child as it arrives (dwm, explorer,
-            //    GameInputSvc, any program reading XInput), Windows refuses
-            //    the disable after about 5.5 s, and the child it leaves
-            //    fails its HID calls with ERROR_DEVICE_NOT_CONNECTED. So the
-            //    parent is removed, by a software device's close, which no
-            //    program refuses (RemoveDevice), and created again. Its record
-            //    keeps the identity's prefix through the removal, so the child
-            //    of the second create arrives under it. The wait polls for
-            //    the child (it replaced a fixed 2000 ms sleep), and a failed
-            //    start fails the create in step 4.
-            CompanionPrefixWriteHook?.Invoke(gpInstId);
-            DeviceIdentity.ApplyParentIdPrefix(gpInstId, identity.ParentIdPrefix, createKey: false);
-            if (WaitForHidChild(gpInstId, controllerIndex, timeoutMs: 5000) == StartWait.Done
-                && HidChildOf(gpInstId) is string early && !CarriesPrefix(early, identity.ParentIdPrefix))
+            if (!result.Success)
             {
-                LogDiag($"      {early} arrived before {gpInstId}'s ParentIdPrefix was written: " +
-                        $"removing the parent and creating it again under {identity.ParentIdPrefix}");
-                DeviceManager.RemoveDevice(gpInstId, timeoutMs: 120_000, forceFallbacks: true);
-                gpInstId = CreateParent();
-                if (gpInstId == null) return null;
-                DeviceIdentity.ApplyParentIdPrefix(gpInstId, identity.ParentIdPrefix, createKey: false);
-                WaitForHidChild(gpInstId, controllerIndex, timeoutMs: 5000);
+                try
+                {
+                    using var k = Registry.LocalMachine.CreateSubKey(RegPathForIndex(controllerIndex));
+                    k?.SetValue("LastSwdGamepadHResult", result.HResult, RegistryValueKind.DWord);
+                }
+                catch { }
+                throw CompanionNotCreated(what, swdId, profile.Id, controllerIndex, result);
             }
-            return gpInstId;
+            return null;
         }
 
-        // 3. An existing companion of this index, adopted: restart it so its
-        //    driver picks up the latest descriptor and VID/PID, then poll for
-        //    its HID child. A failed start fails the create in step 4.
-        DeviceIdentity.ApplyParentIdPrefix(gpInstId, identity.ParentIdPrefix, createKey: false);
-        DeviceManager.RestartDevice(gpInstId);
-        WaitForHidChild(gpInstId, controllerIndex, timeoutMs: 5000);
-        return gpInstId;
+        // A HID child's instance id is HID\<enumerator>\<prefix>&<collection>.
+        // With more than one top-level collection the segment carries &ColNN
+        // and the instance keeps the same form.
+        static bool CarriesPrefix(string childId, string prefix)
+        {
+            string instance = childId[(childId.LastIndexOf('\\') + 1)..];
+            int collection = instance.LastIndexOf('&');
+            return collection > 0 && string.Equals(instance[..collection], prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        string? id = CreateParent();
+        if (id == null) return null;
+
+        // The HID child, under the identity's ParentIdPrefix (issue #60).
+        // Windows names the child after the parent record's prefix as the
+        // child arrives: the identity's when the record kept it from an
+        // earlier life, or when the write below lands first. When Windows
+        // starts the parent before the write, the child arrives under a
+        // prefix of Windows' own, as it did on the development laptop on
+        // 2026-11-25, 18 ms before the write. A restart cannot move it then.
+        // Programs open a game controller's HID child as it arrives (dwm,
+        // explorer, GameInputSvc, any program reading XInput), Windows
+        // refuses the disable after about 5.5 s, and the child it leaves
+        // fails its HID calls with ERROR_DEVICE_NOT_CONNECTED. So the parent
+        // is removed, by a software device's close, which no program refuses
+        // (RemoveDevice), and created again. Its record keeps the identity's
+        // prefix through the removal, so the child of the second create
+        // arrives under it. The wait polls for the child (it replaced a fixed
+        // 2000 ms sleep), and a failed start fails the create in step 4.
+        CompanionPrefixWriteHook?.Invoke(id);
+        DeviceIdentity.ApplyParentIdPrefix(id, identity.ParentIdPrefix, createKey: false);
+        if (WaitForHidChild(id, controllerIndex, timeoutMs: 5000) == StartWait.Done
+            && HidChildOf(id) is string early && !CarriesPrefix(early, identity.ParentIdPrefix))
+        {
+            LogDiag($"      {early} arrived before {id}'s ParentIdPrefix was written: " +
+                    $"removing the parent and creating it again under {identity.ParentIdPrefix}");
+            DeviceManager.RemoveDevice(id, timeoutMs: 120_000, forceFallbacks: true);
+            id = CreateParent();
+            if (id == null) return null;
+            DeviceIdentity.ApplyParentIdPrefix(id, identity.ParentIdPrefix, createKey: false);
+            WaitForHidChild(id, controllerIndex, timeoutMs: 5000);
+        }
+        return id;
     }
 
     /// <summary>The registration gate's rival step for a gamepad
-    /// companion's SWD parent: its retained record is rewritten to the
+    /// companion's or a mouse's SWD parent: its retained record is rewritten to the
     /// identity's ParentIdPrefix first, since SwDeviceCreate starts the HID
     /// child under the record's value, and no other parent may hold a prefix
     /// the child can arrive under (<see cref="DeviceManager.ClearParentIdPrefixRivals"/>).</summary>
@@ -1892,7 +1895,10 @@ internal static partial class DeviceOrchestrator
     private static string? CreateXusbCompanion(int controllerIndex, ControllerProfile profile,
                                                PresentationPlan plan, DeviceIdentity identity)
     {
-        // Look for a live HIDMAESTRO already claimed by THIS controllerIndex.
+        // Always a new device, as the gamepad companion is
+        // (CreateGamepadCompanion): what a closed program left has gone by now
+        // (OwnerSweep.RemoveLeftover), and a prior life still in the tree
+        // goes at the registration gate.
         // The "HIDMAESTRO" enumerator name is load-bearing for WGI's
         // RawGameController dedup: with any other name (HIDMAESTRO,
         // HIDMAESTRO, etc.), WGI counts the XUSB companion AND the
@@ -1901,104 +1907,95 @@ internal static partial class DeviceOrchestrator
         // ContainerID. HIDMAESTRO gets deduped; others don't. Empirical
         // I don't know which specific WGI code path treats "HIDMAESTRO" as
         // "merge with sibling," so changing it breaks multi-consumer counts.
-        string? xusbInstId = FindExistingCompanion("HIDMAESTRO", controllerIndex);
+        string? xusbInstId = null;
 
-        bool xusbExists = xusbInstId != null;
-        if (!xusbExists)
+        // ── SWD-enumerated creation ──────────────────────────────────
+        //
+        // Migrated from SetupDiCreateDeviceInfoW + DIF_REGISTERDEVICE (ROOT
+        // enumerator) to SwDeviceCreate (SWD enumerator) on 2026-04-24 for
+        // the slot-1-skip fix. The critical change is the explicit
+        // pContainerId: ROOT-enumerated devices get the null-sentinel
+        // {00000000-0000-0000-FFFF-FFFFFFFFFFFF} container, which xinput1_4!
+        // FUN_18000de2c treats as "embedded/primary device" (sets bit 2 on
+        // its device struct), causing the fallback slot allocator to skip
+        // internal slot 0 and the presentation swap to surface an empty
+        // slot 1. With an explicit non-sentinel pContainerId, de2c returns
+        // 0 via the HardwareIds branch (no XINPUT_EMBEDDED_DEVICE in our
+        // HW IDs, verified), bit 2 stays clear, and multi-controller
+        // setups fill slots 0..3 contiguously.
+        //
+        // See memory:project-slot-1-skip-swd-migration-plan.md for the
+        // full disassembly + path trace.
+        //
+        // Hardware IDs exactly match the previous SetupDi path so the
+        // existing hidmaestro_xusb.inf [Models] entries (root\VID_045E&
+        // PID_028E&XI_00, root\HIDMaestroXUSB) still bind.
+        string[] hardwareIds = new List<string>(plan.CompanionHardwareIds).ToArray();
+        string[] compatIds = new List<string>(plan.CompanionCompatibleIds).ToArray();
+        string companionDesc = profile.DeviceDescription ?? profile.ProductString ?? "Controller";
+        // The identity's token, fixed across lives (issue #60). The
+        // companion has no HID child, so its XUSB interface path is
+        // SWD#HIDMAESTRO#<token>#{EC87F1E3-...} on every life.
+        string instanceSuffix = identity.Token;
+
+        // Through the registration gate, as the gamepad companion in
+        // CreateGamepadCompanion. It has no HID child, so no prefix rule.
+        string xusbId = $@"SWD\HIDMAESTRO\{instanceSuffix}";
+        SwdDeviceFactory.Result result;
+        using (var pnp = DeviceManager.EnterRegistrationGate(xusbId, DeviceManager.RegistrationKind.Software,
+                   () => DeviceManager.IsHidMaestroOwned(xusbId) ? DeviceManager.RemovePriorLife(xusbId, timeoutMs: 120_000) : null,
+                   clearRivals: null, out _))
         {
-            // ── SWD-enumerated creation ──────────────────────────────────
-            //
-            // Migrated from SetupDiCreateDeviceInfoW + DIF_REGISTERDEVICE (ROOT
-            // enumerator) to SwDeviceCreate (SWD enumerator) on 2026-04-24 for
-            // the slot-1-skip fix. The critical change is the explicit
-            // pContainerId: ROOT-enumerated devices get the null-sentinel
-            // {00000000-0000-0000-FFFF-FFFFFFFFFFFF} container, which xinput1_4!
-            // FUN_18000de2c treats as "embedded/primary device" (sets bit 2 on
-            // its device struct), causing the fallback slot allocator to skip
-            // internal slot 0 and the presentation swap to surface an empty
-            // slot 1. With an explicit non-sentinel pContainerId, de2c returns
-            // 0 via the HardwareIds branch (no XINPUT_EMBEDDED_DEVICE in our
-            // HW IDs, verified), bit 2 stays clear, and multi-controller
-            // setups fill slots 0..3 contiguously.
-            //
-            // See memory:project-slot-1-skip-swd-migration-plan.md for the
-            // full disassembly + path trace.
-            //
-            // Hardware IDs exactly match the previous SetupDi path so the
-            // existing hidmaestro_xusb.inf [Models] entries (root\VID_045E&
-            // PID_028E&XI_00, root\HIDMaestroXUSB) still bind.
-            string[] hardwareIds = new List<string>(plan.CompanionHardwareIds).ToArray();
-            string[] compatIds = new List<string>(plan.CompanionCompatibleIds).ToArray();
-            string companionDesc = profile.DeviceDescription ?? profile.ProductString ?? "Controller";
-            // The identity's token, fixed across lives (issue #60). The
-            // companion has no HID child, so its XUSB interface path is
-            // SWD#HIDMAESTRO#<token>#{EC87F1E3-...} on every life.
-            string instanceSuffix = identity.Token;
+            if (pnp == null)
+                throw CompanionNotCreated("XUSB companion", xusbId, profile.Id, controllerIndex, null);
 
-            // Through the registration gate, as the gamepad companion in
-            // CreateGamepadCompanion. It has no HID child, so no prefix rule.
-            string xusbId = $@"SWD\HIDMAESTRO\{instanceSuffix}";
-            SwdDeviceFactory.Result result;
-            using (var pnp = DeviceManager.EnterRegistrationGate(xusbId, DeviceManager.RegistrationKind.Software,
-                       () => DeviceManager.IsHidMaestroOwned(xusbId) ? DeviceManager.RemovePriorLife(xusbId, timeoutMs: 120_000) : null,
-                       clearRivals: null, out _))
-            {
-                if (pnp == null)
-                    throw CompanionNotCreated("XUSB companion", xusbId, profile.Id, controllerIndex, null);
-
-                result = SwdDeviceFactory.Create(
-                    instanceSuffix,
-                    hardwareIds,
-                    compatIds,
-                    identity.ContainerId,
-                    companionDesc,
-                    enumeratorName: "HIDMAESTRO");
-            }
-
-            if (result.Success && result.InstanceId != null)
-            {
-                xusbInstId = result.InstanceId;
-
-                // Write ControllerIndex to Device Parameters so the companion
-                // driver (HMXInput.dll) reads the right shared section at
-                // startup. Matches the pre-migration behavior.
-                try
-                {
-                    string dpPath = $@"SYSTEM\CurrentControlSet\Enum\{xusbInstId}\Device Parameters";
-                    using var dpKey = Registry.LocalMachine.CreateSubKey(dpPath);
-                    dpKey?.SetValue("ControllerIndex", controllerIndex, RegistryValueKind.DWord);
-                }
-                catch { }
-
-                // SwDeviceCreate with DriverRequired binds the INF synchronously
-                // as part of the callback; the XUSB interface should publish by
-                // the time the callback fires. Still wait a short time for the
-                // interface to actually register (some PnP coinstallers are
-                // asynchronous even after driver load).
-                // Floor-bumped 2 → 5 s base in v1.3.0: 2 s was tight even on
-                // fast hw; some XUSB coinstallers can take 1–4 s to register
-                // the interface even after the SwDeviceCreate callback fires.
-                // Scaling is layered on top of the 5 s base by DeviceManager.
-                AwaitCompanionInterface(xusbInstId, controllerIndex);
-            }
-            else if (!result.Success)
-            {
-                // SwDeviceCreate failed: record HRESULT in a trace breadcrumb
-                // so post-mortem diagnostics know why the companion didn't
-                // materialize, then refuse the create.
-                try
-                {
-                    using var k = Registry.LocalMachine.CreateSubKey(RegPathForIndex(controllerIndex));
-                    k?.SetValue("LastSwdCompanionHResult", result.HResult, RegistryValueKind.DWord);
-                }
-                catch { }
-                throw CompanionNotCreated("XUSB companion", xusbId, profile.Id, controllerIndex, result);
-            }
+            result = SwdDeviceFactory.Create(
+                instanceSuffix,
+                hardwareIds,
+                compatIds,
+                identity.ContainerId,
+                companionDesc,
+                enumeratorName: "HIDMAESTRO");
         }
-        else
+
+        if (result.Success && result.InstanceId != null)
         {
-            // Existing device: kick it to pick up any changed descriptor.
-            DeviceManager.RestartDevice(xusbInstId!);
+            xusbInstId = result.InstanceId;
+
+            // Write ControllerIndex to Device Parameters so the companion
+            // driver (HMXInput.dll) reads the right shared section at
+            // startup. Matches the pre-migration behavior.
+            try
+            {
+                string dpPath = $@"SYSTEM\CurrentControlSet\Enum\{xusbInstId}\Device Parameters";
+                using var dpKey = Registry.LocalMachine.CreateSubKey(dpPath);
+                dpKey?.SetValue("ControllerIndex", controllerIndex, RegistryValueKind.DWord);
+            }
+            catch { }
+
+            // SwDeviceCreate with DriverRequired binds the INF synchronously
+            // as part of the callback; the XUSB interface should publish by
+            // the time the callback fires. Still wait a short time for the
+            // interface to actually register (some PnP coinstallers are
+            // asynchronous even after driver load).
+            // Floor-bumped 2 → 5 s base in v1.3.0: 2 s was tight even on
+            // fast hw; some XUSB coinstallers can take 1–4 s to register
+            // the interface even after the SwDeviceCreate callback fires.
+            // Scaling is layered on top of the 5 s base by DeviceManager.
+            AwaitCompanionInterface(xusbInstId, controllerIndex);
+        }
+        else if (!result.Success)
+        {
+            // SwDeviceCreate failed: record HRESULT in a trace breadcrumb
+            // so post-mortem diagnostics know why the companion didn't
+            // materialize, then refuse the create.
+            try
+            {
+                using var k = Registry.LocalMachine.CreateSubKey(RegPathForIndex(controllerIndex));
+                k?.SetValue("LastSwdCompanionHResult", result.HResult, RegistryValueKind.DWord);
+            }
+            catch { }
+            throw CompanionNotCreated("XUSB companion", xusbId, profile.Id, controllerIndex, result);
         }
 
         // Set companion name to match the controller profile: the device
@@ -2014,6 +2011,28 @@ internal static partial class DeviceOrchestrator
         }
 
         return xusbInstId;
+    }
+
+    /// <summary>A teardown's last look at the software devices of its
+    /// controller. A software device leaves by its close, which hmswd.exe
+    /// makes, and a helper that fails leaves the device in the tree with no
+    /// program's refusal to count. Such a device is closed once more. One
+    /// that stays counts as a removal left behind, as a ROOT device a program
+    /// keeps does, so the dispose keeps its lease and the record names the
+    /// device for this process's exit and for the next program's sweep.
+    /// Through 2.4.2 the lease went back, and only the full cleanup removed
+    /// the device.</summary>
+    internal static void SettleSoftwareDevices(IEnumerable<string> software)
+    {
+        foreach (string id in software.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!DeviceManager.InTree(id)) continue;
+            try { DeviceManager.RemoveDevice(id, timeoutMs: 30_000, forceFallbacks: true); }
+            catch (Exception ex) { LogDiag($"    second RemoveDevice EXCEPTION ({id}): {ex.Message}"); }
+            if (!DeviceManager.InTree(id)) continue;
+            DeviceManager.CountRemovalLeft();
+            LogDiag($"    {id} is still in the device tree after two removals, so its lease stays");
+        }
     }
 
     /// <summary>Remove the XUSB companion of <paramref name="token"/> when
@@ -2032,51 +2051,6 @@ internal static partial class DeviceOrchestrator
         // A helper that cannot be staged throws here, before any wait, and
         // the create fails with its reason.
         DeviceManager.RemoveDevice(id, timeoutMs: 30_000, forceFallbacks: true);
-    }
-
-    /// <summary>Scan both <c>SWD\{enumerator}</c> (new) and <c>ROOT\{enumerator}</c>
-    /// (legacy) for a live device whose Device Parameters\ControllerIndex
-    /// matches the requested index. Returns the instance ID or null.</summary>
-    private static string? FindExistingCompanion(string enumerator, int controllerIndex)
-    {
-        string[] roots = { "SWD", "ROOT" };
-        foreach (var root in roots)
-        {
-            try
-            {
-                using var ek = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{root}\{enumerator}");
-                if (ek == null) continue;
-                foreach (var inst in ek.GetSubKeyNames())
-                {
-                    string candidate = $@"{root}\{enumerator}\{inst}";
-                    if (CM_Locate_DevNodeW(out uint devInst, candidate, 0) != 0) continue;
-                    // Issue #38: adopt only a HEALTHY devnode. A candidate
-                    // that is remove-pending, problem-flagged, or not
-                    // started (a predecessor's teardown still in flight,
-                    // or a half-revived reuse ghost) must not be handed
-                    // back as a live companion: the caller would wire a
-                    // controller to a device that is about to vanish or
-                    // never re-ran device start. Skip it; the caller
-                    // creates fresh (per-call-unique SwD suffix, no
-                    // collision) and the ghost stays the sweep's job.
-                    const uint DN_STARTED = 0x00000008;
-                    const uint DN_WILL_BE_REMOVED = 0x00040000;
-                    if (CM_Get_DevNode_Status(out uint status, out uint problem, devInst, 0) != 0
-                        || (status & DN_STARTED) == 0
-                        || (status & DN_WILL_BE_REMOVED) != 0
-                        || problem != 0)
-                    {
-                        LogDiag($"    FindExistingCompanion: skipping unhealthy {candidate} (status=0x{status:X8} problem={problem})");
-                        continue;
-                    }
-                    using var dp = ek.OpenSubKey($@"{inst}\Device Parameters");
-                    if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
-                        return candidate;
-                }
-            }
-            catch { }
-        }
-        return null;
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -2121,7 +2095,10 @@ internal static partial class DeviceOrchestrator
                 if (rootEnum == null) continue;
                 foreach (var sub in rootEnum.GetSubKeyNames())
                 {
-                    bool isVidForm = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase);
+                    // Under SWD a VID_ name without &IG_00 is a mouse's
+                    // parent (issue #81), which takes no xinputhid filter.
+                    bool isVidForm = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
+                        && (enumRoot == "ROOT" || sub.EndsWith("&IG_00", StringComparison.OrdinalIgnoreCase));
                     bool isSwdForm = sub.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
                     if (!isVidForm && !isSwdForm) continue;
                     using var subKey = rootEnum.OpenSubKey(sub);
@@ -2200,8 +2177,9 @@ internal static partial class DeviceOrchestrator
     /// as soon as the parent exists, before any later step can throw, so
     /// the caller's cleanup of a failed create removes that device by its
     /// ID: TeardownController's sweeps by index cover the HIDMAESTRO and
-    /// IG_00 enumerators and not ROOT\HIDClass, the shared enumerator a
-    /// plain HID parent is created under.</summary>
+    /// IG_00 enumerators and no other parent's, ROOT\HIDClass for a plain HID
+    /// device, SWD\VID_vvvv&amp;PID_pppp for a mouse and a Bluetooth segment
+    /// without IG_00 among them.</summary>
     public static string? SetupController(
         int controllerIndex, ControllerProfile profile, DeviceIdentity? identity = null, Action<string>? created = null)
     {
@@ -2351,9 +2329,19 @@ internal static partial class DeviceOrchestrator
             // xinputhid path: companion-only (no main HID device)
             var createSw = Stopwatch.StartNew();
             using var _ts = new TimingScope(controllerIndex, profile.Id, "3.create_gamepad_companion");
-            companionId = CreateGamepadCompanion(controllerIndex, profile, plan, identity);
-            if (companionId != null) created?.Invoke(companionId);
+            companionId = CreateGamepadCompanion(controllerIndex, profile, plan, identity, created);
             LogDiag($"    CreateGamepadCompanion -> {(companionId ?? "(null)")} in {createSw.ElapsedMilliseconds}ms");
+        }
+        else if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
+        {
+            // Issue #81: a mouse, a software device in the controller's own
+            // container. No device of another create is ever adopted: the
+            // registration gate removes a prior life first.
+            var createSw = Stopwatch.StartNew();
+            using var _ts = new TimingScope(controllerIndex, profile.Id, "3.create_main_devnode");
+            mainInstanceId = CreateSoftwareParent(controllerIndex, profile, plan, identity, "HID device",
+                                                  profile.DeviceDescription ?? profile.ProductString ?? "HIDMaestro Device", created);
+            LogDiag($"    CreateSoftwareParent -> {(mainInstanceId ?? "(null)")} in {createSw.ElapsedMilliseconds}ms");
         }
         else if (plan.Path == PresentationPlan.CreatePath.Root)
         {
@@ -2534,20 +2522,7 @@ internal static partial class DeviceOrchestrator
                 using var _ts3 = new TimingScope(controllerIndex, profile.Id, "5.restart_main_for_wgi");
                 var rsSw = Stopwatch.StartNew();
                 bool restarted = DeviceManager.RestartDevice(mainInstanceId);
-                bool childBack = false;
-                if (restarted)
-                {
-                    var back = WaitForHidChild(mainInstanceId, controllerIndex, timeoutMs: 10000);
-                    if (back == StartWait.Failed) throw StartError(mainInstanceId, controllerIndex);
-                    childBack = back == StartWait.Done;
-                    if (childBack)
-                    {
-                        string? hidChildId2 = DeviceManager.GetHidChildId(mainInstanceId);
-                        if (hidChildId2 != null
-                            && WaitForDeviceStarted(hidChildId2, mainInstanceId, controllerIndex, timeoutMs: 5000) == StartWait.Failed)
-                            throw StartError(mainInstanceId, controllerIndex, hidChildId2);
-                    }
-                }
+                bool childBack = AwaitRestarted(mainInstanceId, controllerIndex, restarted);
                 LogDiag($"    restart_main_for_wgi restarted={restarted} childBack={childBack} in {rsSw.ElapsedMilliseconds}ms");
             }
         }
@@ -2787,6 +2762,28 @@ internal static partial class DeviceOrchestrator
                 throw StartError(xusbInstId, controllerIndex);
             CompanionRestart(xusbInstId);
         }
+    }
+
+    /// <summary>The waits after the restart of a new controller's main
+    /// device: for its HID child, then for that child's start. A failed start
+    /// fails the create, as it does before the restart. A device Windows
+    /// refused to restart is looked at in the same way before it is handed
+    /// over, and only one that has left the tree has nothing to wait for.
+    /// Windows refuses while a program that watches for no removal has the
+    /// child open. The child's interface goes while Windows asks and comes
+    /// back with the refusal, so the pad answers and WGI lists it once, as
+    /// after a restart (2026-12-24, xusb_wgi_single_check's held create).
+    /// True when the child is there.</summary>
+    internal static bool AwaitRestarted(string mainInstanceId, int controllerIndex, bool restarted)
+    {
+        if (!restarted && !DeviceManager.InTree(mainInstanceId)) return false;
+        var back = WaitForHidChild(mainInstanceId, controllerIndex, timeoutMs: 10000);
+        if (back == StartWait.Failed) throw StartError(mainInstanceId, controllerIndex);
+        if (back != StartWait.Done) return false;
+        if (HidChildOf(mainInstanceId) is string child
+            && WaitForDeviceStarted(child, mainInstanceId, controllerIndex, timeoutMs: 5000) == StartWait.Failed)
+            throw StartError(mainInstanceId, controllerIndex, child);
+        return true;
     }
 
     /// <summary>The value a driver's error word names (driver.h
@@ -3049,14 +3046,19 @@ internal static partial class DeviceOrchestrator
 
         try { SharedMemoryIO.DestroyController(controllerIndex); } catch { }
 
+        // The controller's software devices, for the look at the end.
+        var software = new List<string>();
+
         // Close all SwDeviceCreate-owned handles for this controller FIRST.
-        // SwDeviceCreate-managed devices (xinputhid-path gamepad companion
-        // at SWD\HIDMAESTRO_VID_*_PID_*&IG_00, and the XUSB companion at
-        // SWD\HIDMAESTRO\<sid>_<idx>) clean up properly only when their
-        // HSWDEVICE handle is released. Calling DIF_REMOVE on a Sw-created
-        // devnode FIRST leaves the SWDEVICE kernel refcount dangling: the
-        // devnode goes from PnP but the kernel-side state (interface-class
-        // registrations, slot-allocator entries) lingers. SwDeviceClose
+        // SwDeviceCreate-managed devices (an xinputhid pad's parent at
+        // SWD\HIDMAESTRO_VID_*_PID_*&IG_00 or a Bluetooth segment with
+        // &IG_00, a mouse's at SWD\VID_*&PID_* or a Bluetooth segment, and
+        // the XUSB companion at SWD\HIDMAESTRO\<token>) clean up properly
+        // only when their HSWDEVICE handle is released. Calling DIF_REMOVE on
+        // a Sw-created devnode FIRST leaves the SWDEVICE kernel refcount
+        // dangling: the devnode goes from PnP but the kernel-side state
+        // (interface-class registrations, slot-allocator entries) lingers.
+        // SwDeviceClose
         // first triggers Windows' clean cascade: devnode removal +
         // interface-class cleanup + HID children cascade-remove + Sw kernel
         // state released, in the correct order.
@@ -3081,10 +3083,11 @@ internal static partial class DeviceOrchestrator
             // failed to tear down in default-mode and the Xbox UI's Guide
             // haptic kept poking its XUSB interface).
             //
-            // SwD-enumerated parents go through SwdDeviceFactory.Remove
-            // (lifetime-downgrade + SwDeviceClose) inside RemoveDevice's
-            // SWD\ branch; legacy ROOT-enumerator parents (Xbox 360 wired
-            // main HID, plain HID profiles) take the DIF_REMOVE path.
+            // SwD-enumerated parents (an xinputhid pad's and a mouse's) go
+            // through SwdDeviceFactory.Remove (lifetime-downgrade +
+            // SwDeviceClose) inside RemoveDevice's SWD\ branch. ROOT parents
+            // (Xbox 360 wired main HID, plain HID profiles) take the
+            // DIF_REMOVE path.
             //
             // timeoutMs=120000: per the SDK README, xinputhid filter unload
             // for BT typically takes 5-11 seconds, but on heavily loaded or
@@ -3098,6 +3101,7 @@ internal static partial class DeviceOrchestrator
             // historical pre-regression value: generous enough that real
             // cascades always finish inside it, capped so a truly hung
             // kernel doesn't block forever.
+            if (instanceId.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)) software.Add(instanceId);
             var parentSw = Stopwatch.StartNew();
             bool parentRemoved = false;
             // This catch and the teardown's others below log every failure and
@@ -3150,6 +3154,7 @@ internal static partial class DeviceOrchestrator
                         // managed XUSB companions on slow machines have
                         // time to fully cascade before the gate signals
                         // SetupController to proceed.
+                        if (enumRoot == "SWD") software.Add(candidate);
                         var sweepSw = Stopwatch.StartNew();
                         bool sweepRemoved = false;
                         try { sweepRemoved = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
@@ -3190,6 +3195,7 @@ internal static partial class DeviceOrchestrator
                             // 120s timeout: same rationale as the HIDMAESTRO
                             // sweep above: full cascade-complete on slow
                             // machines must not race the gate.
+                            if (enumRoot == "SWD") software.Add(candidate);
                             var igSw = Stopwatch.StartNew();
                             bool igRemoved = false;
                             try { igRemoved = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
@@ -3201,6 +3207,8 @@ internal static partial class DeviceOrchestrator
             }
             catch { }
         }
+
+        SettleSoftwareDevices(software);
 
         // Clear the per-instance registry config and the identity entry
         DeleteInstanceConfig(controllerIndex);

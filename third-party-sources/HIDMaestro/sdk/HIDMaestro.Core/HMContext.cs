@@ -844,8 +844,17 @@ public sealed class HMContext : IDisposable
     /// has a controller present, though that program gives the identity to
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
-    /// its own key: the create takes that device back. A controller of a context this process dropped
-    /// without disposing holds its key until the process exits.</exception>
+    /// its own key: the create removes it and makes its own. It does the
+    /// same with a device of a program built on HIDMaestro 1.12.0 or older
+    /// that gives no sign of whether it still runs. One that stays, as it can
+    /// while a program has it open, refuses the create, and the message names
+    /// it. A prior life of the controller's own device that stays can refuse
+    /// the create with a plain <see cref="InvalidOperationException"/>
+    /// instead. A controller of a context this process dropped without
+    /// disposing holds its key until the process exits. One whose device
+    /// stayed when it was disposed holds it until a later create in this
+    /// process finds that device gone, and a create of the key asks the
+    /// device to go once more.</exception>
     /// <exception cref="InvalidOperationException">This build lacks the
     /// profile's payload (<see cref="HMPayloadMissingException"/>), the
     /// driver install failed, or the device node creation failed.</exception>
@@ -1032,6 +1041,13 @@ public sealed class HMContext : IDisposable
         bool keepLease = false;
         try
         {
+            // What a closed program left of this identity, all but a prior
+            // life of this create's own parent under ROOT, before either
+            // backend makes a device and before the XInput slots are counted.
+            if (lease.Leftover is { } leftover)
+                Internal.OwnerSweep.RemoveLeftover(leftover, lease.TransportIndex,
+                    usbip ? null : Internal.PresentationPlan.Of(profile.Inner).ParentId(lease.Identity.Token));
+
             // The USB/IP backend: a composite persona, whose audio
             // interfaces UMDF2 cannot present, any profile on a machine
             // whose Windows does not install the UMDF2 driver, and any
@@ -1112,6 +1128,7 @@ public sealed class HMContext : IDisposable
         catch
         {
             if (!keepLease) lease.Dispose();
+            else lease.DevicesStayed = true;
             throw;
         }
     }
@@ -1246,8 +1263,17 @@ public sealed class HMContext : IDisposable
     /// has a controller present, though that program gives the identity to
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
-    /// its own key: the create takes that device back. A controller of a context this process dropped
-    /// without disposing holds its key until the process exits.</exception>
+    /// its own key: the create removes it and makes its own. It does the
+    /// same with a device of a program built on HIDMaestro 1.12.0 or older
+    /// that gives no sign of whether it still runs. One that stays, as it can
+    /// while a program has it open, refuses the create, and the message names
+    /// it. A prior life of the controller's own device that stays can refuse
+    /// the create with a plain <see cref="InvalidOperationException"/>
+    /// instead. A controller of a context this process dropped without
+    /// disposing holds its key until the process exits. One whose device
+    /// stayed when it was disposed holds it until a later create in this
+    /// process finds that device gone, and a create of the key asks the
+    /// device to go once more.</exception>
     public HMController CreateControllerAt(int index, HMProfile profile, string? identityKey) =>
         CreateControllerAt(index, profile, identityKey, HMBackend.Auto);
 
@@ -1394,7 +1420,8 @@ public sealed class HMContext : IDisposable
                 // lease, and so the record's entry for them, stays until the
                 // process ends, and the next sweep removes them through it.
                 // So does a teardown whose device another program kept by
-                // refusing its removal when the driver did not take it down.
+                // refusing its removal when the driver did not take it down,
+                // or whose software device hmswd.exe could not close.
                 if (Internal.DeviceManager.LockTakesRefusedHere != refused
                     || Internal.DeviceManager.RemovalsLeftHere != left)
                     keepLease = true;
@@ -1403,8 +1430,11 @@ public sealed class HMContext : IDisposable
         finally
         {
             // The index and identity go back to the machine only once the
-            // devices they name are gone.
+            // devices they name are gone. The next create here gives them
+            // back when they are, and one of the same key asks a device that
+            // stayed to go once more.
             if (!keepLease) controller.Lease?.Dispose();
+            else if (controller.Lease is { } kept) kept.DevicesStayed = true;
         }
     }
 

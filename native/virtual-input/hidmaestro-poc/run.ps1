@@ -21,8 +21,8 @@ param(
     [string]$Mode,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Rest = @(),
-    [string]$OutDir = 'C:\Users\Admin\AppData\Local\Temp\opencode\hidmaestro-poc-out',
-    [string]$DotnetRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\dotnet10'
+    [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\hidmaestro-poc-out'),
+    [string]$DotnetRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\dotnet10')
 )
 
 $ErrorActionPreference = 'Stop'

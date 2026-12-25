@@ -1298,3 +1298,78 @@ test('V2Runtime: guest role never creates a DeviceHost supervisor; host role doe
   assert.ok(host.shadow, 'host owns the shadow device backend');
   await host.close();
 });
+
+test('guest registers the global Ctrl+Shift+F9 safety stop as soon as a grant row exists, and unregisters after revoke', async t => {
+  const {backend, options} = makeSyncHostOptions();
+  const registered = [], unregistered = [];
+  const guestShortcut = {
+    register: accelerator => { registered.push(accelerator); return true; },
+    unregister: accelerator => { unregistered.push(accelerator); },
+  };
+  const pair = createPair(t, {hostOptions: options, guestOptions: {shortcut: guestShortcut}});
+  const {state} = pair;
+  assert.equal(pair.bindHost(), true);
+  assert.equal(pair.share(), true);
+  assert.equal(pair.bindGuest(), true);
+  await waitFor(() => state.hostPackets.some(event => String(event.data).includes('"op":"welcome"')));
+  await waitFor(() => state.hostSnap?.runtime === 'v2' && state.guestSnap?.runtime === 'v2');
+  assert.equal(registered.length, 0, 'no global stop before any grant exists');
+  const offered = await pair.offer(2, 'pad');
+  assert.equal(offered.ok, true, JSON.stringify(offered));
+  await waitFor(() => registered.includes('Control+Shift+F9'), {timeout: 2000});
+  await waitFor(() => state.guestSnap?.peers?.some(peer => peer.peer === 'host' && peer.phase === 'offered'));
+  assert.equal(pair.accept(), true);
+  await waitFor(() => state.hostSnap.peers.find(peer => peer.peer === 'guest-1')?.phase === 'active');
+  assert.ok(registered.includes('Control+Shift+F9'), 'guest safety stop is registered while the grant is active (pad mode has no local key capture)');
+  assert.equal(await pair.stopHost('USER_REVOKE'), true);
+  await waitFor(() => !state.guestSnap.peers.find(peer => peer.peer === 'host')?.grant);
+  await waitFor(() => unregistered.includes('Control+Shift+F9'), {timeout: 2000});
+  await pair.host.close(); await pair.guest.close();
+});
+
+test('TD-A02 heartbeat keeps flowing to the guest while a slow real apply blocks the host chain', { skip: skipNoBinary }, async t => {
+  const launch = launchSpec({ dotnetPath: tempHost.dotnet, dllPath: tempHost.dll, mode: 'mock', leaseMs: 400, allowRealBackend: false });
+  const supervisor = new DeviceHostSupervisor({ launch, allowMock: true });
+  let hold = null;
+  const originalApply = supervisor.applyInput.bind(supervisor);
+  supervisor.applyInput = async options => {
+    if (hold) { const gate = hold; hold = null; await gate; }
+    return originalApply(options);
+  };
+  const pair = createPair(t, { hostOptions: { v2Supervisor: supervisor, v2AllowMock: true } });
+  const { state } = pair;
+  assert.equal(pair.bindHost(), true);
+  assert.equal(pair.share(), true);
+  assert.equal(pair.bindGuest(), true);
+  await waitFor(() => state.hostPackets.some(event => String(event.data).includes('"op":"welcome"')));
+  await waitFor(() => state.hostSnap?.runtime === 'v2' && state.guestSnap?.runtime === 'v2');
+  assert.equal(await pair.callHost({ op: 'seats', token: 'tok' }), 'turn');
+  const offered = await pair.offer(2, 'pad');
+  assert.equal(offered.ok, true, JSON.stringify(offered));
+  await waitFor(() => state.guestSnap?.peers?.some(peer => peer.peer === 'host' && peer.phase === 'offered'));
+  assert.equal(pair.accept(), true);
+  await waitFor(() => state.hostSnap.peers.find(peer => peer.peer === 'guest-1')?.phase === 'active', { timeout: 3000 });
+  const beats = () => state.hostPackets.filter(event => String(event.data).includes('"op":"beat"')).length;
+  const idleBefore = beats();
+  await wait(250);
+  assert.ok(beats() > idleBefore, 'heartbeat flows while idle');
+  // Block the host chain with a slow apply longer than the 350 ms guest beat lease.
+  let release;
+  hold = new Promise(resolve => { release = resolve; });
+  const press = neutralSnapshot('pad'); press.buttons[0] = 1;
+  assert.equal(pair.sample(press).ok, true);
+  const before = beats();
+  // Wait for a heartbeat to arrive while the apply is still blocked (bounded
+  // wait shorter than the 320 ms host lease so the grant survives release).
+  // With the old hostChain-queued heartbeat the guest got zero beats here.
+  const deadline = Date.now() + 300;
+  while (beats() === before && Date.now() < deadline) await wait(10);
+  const during = beats();
+  assert.ok(during > before, 'heartbeat must keep flowing while apply is blocked (' + before + ' -> ' + during + ')');
+  release();
+  await wait(160);
+  const phase = state.hostSnap.peers.find(peer => peer.peer === 'guest-1')?.phase;
+  assert.ok(phase === 'active' || phase === 'paused', 'grant survives the short blocked apply (phase=' + phase + ')');
+  if (phase === 'active') assert.equal(pair.sample(neutralSnapshot('pad')).ok, true);
+  await pair.host.close(); await pair.guest.close();
+});

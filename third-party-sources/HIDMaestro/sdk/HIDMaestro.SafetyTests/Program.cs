@@ -227,8 +227,20 @@ internal static class Program
         }, fake);
         True(ctx.Prewarmed.Wait(5000), "prewarm done");
         Eq(HMRuntimeMode.ExplicitInstall, ctx.Mode, "mode");
-        Counters(fake, probe: 0, staging: 1, catalog: 1, service: 1);
+        // TD-A06 (CCL fork): GameInputSvc prewarm is opt-in and off by default.
+        Counters(fake, probe: 0, staging: 1, catalog: 1, service: 0);
         ctx.Dispose();
+        var optedIn = new FakeServices { Result = NeedsInstallResult() };
+        using (var optCtx = new HMContext(new HMContextOptions
+        {
+            Backend = HMBackend.Umdf2,
+            Mode = HMRuntimeMode.ExplicitInstall,
+            PrewarmGameInputService = true,
+        }, optedIn))
+        {
+            True(optCtx.Prewarmed.Wait(5000), "opt-in prewarm done");
+            Counters(optedIn, probe: 0, staging: 1, catalog: 1, service: 1);
+        }
     }
 
     private static void WithLeaseSeams(Action body, Action<int> onLease, Action onSetup, Action onTeardown)
@@ -389,8 +401,9 @@ internal static class Program
         var ex = Throws<HMInstallNotAllowedException>(() => ctx.InstallDriverExplicit(new HMInstallRequest()));
         True(ex.Message.Contains("ExplicitUserConsent"), "consent required");
         Eq(null, ctx.LastDriverInstall, "no install happened");
-        // No real service/elevation/install call was reached: only the injected fake prewarm ran.
-        Counters(fake, probe: 0, staging: 1, catalog: 1, service: 1);
+        // No real service/elevation/install call was reached: only the injected
+        // fake staging/catalog prewarm ran; GameInputSvc prewarm is opt-in (TD-A06).
+        Counters(fake, probe: 0, staging: 1, catalog: 1, service: 0);
     }
 
     private static void LoadProfilesFromDirectoryDisabled()

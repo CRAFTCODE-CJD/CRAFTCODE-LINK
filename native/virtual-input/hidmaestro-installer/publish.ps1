@@ -16,17 +16,24 @@
 [CmdletBinding()]
 param(
     [string]$OutDir = '',
-    [string]$StageRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\hidmaestro-installer-stage',
-    [string]$ForkStageRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\hidmaestro-fork-stage',
-    [string]$DotnetRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\dotnet10',
-    [string]$WdkRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\wdk-nuget\microsoft.windows.wdk.x64.10.0.26100.6584\c',
-    [string]$NugetPackages = 'C:\Users\Admin\AppData\Local\Temp\opencode\nuget-packages',
-    [string]$DotnetHome = 'C:\Users\Admin\AppData\Local\Temp\opencode\dotnet-home',
-    [string]$StampTime = '2026-12-23T20:05',
+    [string]$StageRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\hidmaestro-installer-stage'),
+    [string]$ForkStageRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\hidmaestro-fork-stage'),
+    [string]$DotnetRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\dotnet10'),
+    [string]$WdkRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\wdk-nuget\microsoft.windows.wdk.x64.10.0.26100.6584\c'),
+    [string]$NugetPackages = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\nuget-packages'),
+    [string]$DotnetHome = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\dotnet-home'),
+    [string]$StampTime = '',
     [switch]$SkipNative
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Optional overrides so the scripts work for any user/machine; the defaults
+# above resolve under the current user's temp folder (opencode\*).
+if ($env:CRAFTCODE_DOTNET_ROOT) { $DotnetRoot = $env:CRAFTCODE_DOTNET_ROOT }
+if ($env:CRAFTCODE_WDK_ROOT) { $WdkRoot = $env:CRAFTCODE_WDK_ROOT }
+if ($env:CRAFTCODE_NUGET_PACKAGES) { $NugetPackages = $env:CRAFTCODE_NUGET_PACKAGES }
+if ($env:CRAFTCODE_FORK_STAGE) { $ForkStageRoot = $env:CRAFTCODE_FORK_STAGE }
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 if (-not $OutDir) { $OutDir = Join-Path $repoRoot 'bin\hidmaestro' }
@@ -53,7 +60,7 @@ $env:HMSkipUsbip = 'true'
 $env:HMSkipOpenVr = 'true'
 $env:HMRuntimeProfileAllowlist = 'true'
 $env:HM_WDK_ROOT = $WdkRoot
-$env:HM_STAMP_TIME = $StampTime
+if ($StampTime) { $env:HM_STAMP_TIME = $StampTime } else { Remove-Item Env:HM_STAMP_TIME -ErrorAction SilentlyContinue }
 $env:DOTNET_ROOT = $DotnetRoot
 $env:PATH = $DotnetRoot + ';' + $env:PATH
 $env:DOTNET_CLI_HOME = $DotnetHome
@@ -74,6 +81,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $buildFork 'sdk\HIDMaestro.Core\HIDM
     New-Item -ItemType Directory -Force -Path (Split-Path $buildFork -Parent) | Out-Null
     Copy-Item -LiteralPath $forkRepo -Destination $buildFork -Recurse -Force
 } else {
+    # Mirror the fork sources: remove stale files first (keeping the built
+    # native payload in build\) so a file deleted in the repository can never
+    # linger in temp and be compiled silently.
+    Get-ChildItem -LiteralPath $buildFork -Force | Where-Object { $_.Name -ne 'build' } | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force
+    }
     Get-ChildItem -LiteralPath $forkRepo -Force | ForEach-Object {
         if ($_.Name -eq 'build') { return }
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $buildFork $_.Name) -Recurse -Force

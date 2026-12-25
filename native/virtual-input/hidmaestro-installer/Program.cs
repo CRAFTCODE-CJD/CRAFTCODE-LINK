@@ -278,6 +278,14 @@ internal static class Program
         bool gameInputClean = string.Equals(gameInputBefore as string, gameInputAfter as string, StringComparison.Ordinal) &&
                               string.Equals(startRecordBefore, startRecordAfter, StringComparison.Ordinal);
         bool pass = run.Failed == 0 && probeReady && gameInputClean;
+        // Partial-install safety: when the machine was clean before this
+        // attempt and the install did not PASS, run the bundled uninstaller so
+        // certificates, driver packages, staging, registry keys and the driver
+        // do not stay half-installed. A pre-existing READY install is never
+        // rolled back.
+        Dictionary<string, object?>? rollback = null;
+        if (!pass && before.Status != HMDriverStatus.Ready)
+            rollback = TryRollback();
         var payload = new Dictionary<string, object?>
         {
             ["mode"] = "install",
@@ -291,6 +299,7 @@ internal static class Program
             ["probeBefore"] = ProbeSummary(before),
             ["probeAfter"] = after != null ? ProbeSummary(after) : null,
             ["steps"] = run.Steps,
+            ["rollback"] = rollback,
             ["summary"] = new Dictionary<string, object?>
             {
                 ["passed"] = run.Steps.FindAll(s => (string?)s["status"] == "PASS").Count,
@@ -326,6 +335,75 @@ internal static class Program
             dict.TryGetValue(name, out object? value))
             return value as string;
         return null;
+    }
+
+    // Rollback after a failed install into a previously clean machine. Runs
+    // the bundled uninstall-hidmaestro.ps1 next to the installer (elevated,
+    // bounded 180 s). Never throws: the outcome is recorded in the payload.
+    private static Dictionary<string, object?> TryRollback()
+    {
+        var info = new Dictionary<string, object?> { ["attempted"] = false };
+        string? resultPath = null;
+        try
+        {
+            string script = Path.Combine(AppContext.BaseDirectory, "uninstall-hidmaestro.ps1");
+            if (!File.Exists(script)) { info["reason"] = "uninstaller_missing"; return info; }
+            resultPath = Path.Combine(Path.GetTempPath(), "hidmaestro-rollback-" + Guid.NewGuid().ToString("N") + ".json");
+            string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = powershell,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(script);
+            psi.ArgumentList.Add("-ResultPath");
+            psi.ArgumentList.Add(resultPath);
+            info["attempted"] = true;
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p == null) { info["error"] = "spawn_failed"; return info; }
+            string stdout = p.StandardOutput.ReadToEnd();
+            string stderr = p.StandardError.ReadToEnd();
+            if (!p.WaitForExit(180000))
+            {
+                try { p.Kill(); } catch { }
+                info["timeout"] = true;
+                info["exitCode"] = -1;
+                return info;
+            }
+            p.WaitForExit();
+            info["exitCode"] = p.ExitCode;
+            if (File.Exists(resultPath))
+            {
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(resultPath));
+                    JsonElement root = doc.RootElement;
+                    info["verified"] = root.TryGetProperty("verified", out JsonElement v) && v.ValueKind == JsonValueKind.True;
+                    if (root.TryGetProperty("errors", out JsonElement errs) && errs.ValueKind == JsonValueKind.Array)
+                        info["errors"] = errs.GetArrayLength();
+                }
+                catch { info["resultParse"] = false; }
+            }
+            info["stdout"] = stdout.Length > 160 ? stdout.Substring(0, 160) : stdout;
+            info["stderr"] = stderr.Length > 160 ? stderr.Substring(stderr.Length - 160) : stderr;
+        }
+        catch (Exception ex)
+        {
+            info["error"] = ex.GetType().Name;
+        }
+        finally
+        {
+            try { if (resultPath != null && File.Exists(resultPath)) File.Delete(resultPath); } catch { }
+        }
+        return info;
     }
 
     private static int RunSelftest()

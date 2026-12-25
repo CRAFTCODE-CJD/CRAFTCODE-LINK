@@ -209,6 +209,30 @@ internal static class HeldRemoval
             return true;
         }
 
+        /// <summary>How many closes fail before one works, as when hmswd.exe
+        /// is stopped at its bound before its close. The device stays
+        /// then.</summary>
+        public int CloseFails;
+        internal const int CloseHr = unchecked((int)0x80070102);
+        /// <summary>Each close's time on <see cref="Clock"/>, its thread and
+        /// whether that thread held the gate.</summary>
+        public readonly List<(long At, int Thread, bool Locked)> Closes = new();
+
+        /// <summary>SwDeviceClose on a software device: Windows removes it by
+        /// surprise removal, held or not, and keeps its record.</summary>
+        public int Close(string id)
+        {
+            Calls.Add($"close {id}");
+            Closes.Add((Clock?.Invoke() ?? 0, Environment.CurrentManagedThreadId, DeviceManager.PnpGateHeldHere));
+            if (CloseFails > 0)
+            {
+                CloseFails--;
+                return CloseHr;
+            }
+            if (Nodes.ContainsKey(id)) Leave(id);
+            return 0;
+        }
+
         public void Fallbacks(string id)
         {
             Calls.Add($"fallbacks {id}");
@@ -250,7 +274,7 @@ internal static class HeldRemoval
             Children = m.ChildrenOf,
             Remove = x => m.Delete("remove", x),
             Uninstall = x => m.Delete("uninstall", x),
-            Close = _ => 0,
+            Close = m.Close,
             Fallbacks = m.Fallbacks,
             Query = m.Query,
             Down = m.IsDown,
@@ -445,6 +469,10 @@ internal static class HeldRemoval
         check("no CM_LOCATE_DEVNODE_CANCELREMOVE locate in the held removals", cancels == 0, $"{cancels}");
 
         LeaseChecks(check);
+        LeftoverChecks(check);
+        SoftwareDeviceChecks(check);
+        KeptLeaseChecks(check);
+        RestartWaitChecks(check);
         LeftInPlaceChecks(check);
         FullRemovalEndChecks(check);
         RequestChecks(check);
@@ -610,17 +638,19 @@ internal static class HeldRemoval
         new(Token, -1, new List<string> { Parent }, OwnerCensus.Owner.Dead, record);
 
     /// <summary>OwnerSweep.RemoveGroup, the sweeps' removal of one controller
-    /// of a program that has exited, on the machine's parent, handing a
-    /// refusal to <paramref name="retry"/>. Adds what it left to
+    /// of a program that has exited, on the machine's parent or
+    /// <paramref name="group"/>, handing a refusal to
+    /// <paramref name="retry"/>. Adds what it left to
     /// <see cref="Machine.Left"/>.</summary>
-    static bool SweepGroup(Machine m, OwnerSweep.RefusalRetry retry)
+    static bool SweepGroup(Machine m, OwnerSweep.RefusalRetry retry, OwnerCensus.DeviceGroup? group = null)
     {
         var remove = typeof(OwnerSweep).GetMethod("RemoveGroup", AnyStatic)
             ?? throw new MissingMethodException("OwnerSweep.RemoveGroup");
         return Hooked(m, () =>
         {
             long left = DeviceManager.RemovalsLeftHere;
-            bool gone = (bool)remove.Invoke(null, new object?[] { Group(), retry })!;
+            // A sweep holds the claim of every index the group is on.
+            bool gone = (bool)remove.Invoke(null, new object?[] { group ?? Group(), retry, (Func<int, bool>)(_ => true) })!;
             m.Left += DeviceManager.RemovalsLeftHere - left;
             return gone;
         });
@@ -683,6 +713,10 @@ internal static class HeldRemoval
         public Action<long>? At;
         public readonly List<string> Deleted = new();
         public readonly List<OwnerCensus.DeviceGroup> Others = new();
+        /// <summary>The dead owner's software device, a group of its own on
+        /// no index, while the machine has it in the tree.</summary>
+        public string? Software;
+        public OwnerCensus.DeviceGroup SoftwareGroup => new(Token, -1, new List<string> { Software! }, OwnerCensus.Owner.Dead, Record);
         public readonly MachineClaims.OwnerRecord Record = OwnerRecord("pnc-retry-dead", live: false, Token);
         /// <summary>Stand-ins for the claims' one-instance pipes, which only
         /// an elevated process can create.</summary>
@@ -717,7 +751,11 @@ internal static class HeldRemoval
         {
             var census = new OwnerCensus();
             census.Records.Add(Record);
-            if (_m.Nodes[Parent].InTree) census.Devices.Add(Group(Record));
+            if (Software != null)
+            {
+                if (_m.Nodes[Software].InTree) census.Devices.Add(SoftwareGroup);
+            }
+            else if (_m.Nodes[Parent].InTree) census.Devices.Add(Group(Record));
             census.Devices.AddRange(Others);
             return census;
         }
@@ -958,6 +996,27 @@ internal static class HeldRemoval
               $"record deletions under the lock [{string.Join(", ", retryDeletes.Select(x => x.Locked))}]");
         cancels += l.CancelLocates;
 
+        // A dead owner's mouse whose close fails twice, as when hmswd.exe is
+        // stopped before it. No program refuses a close, so no query is made,
+        // and the retry closes the device under the lock.
+        string mouse = $@"SWD\VID_046D&PID_C08B\{Token}";
+        var w = new Machine(holder: false) { CloseFails = 2 };
+        w.Nodes[mouse] = new Node();
+        var runW = new RetryRun(w) { Software = mouse };
+        bool sweptW = SweepGroup(w, runW.Retry, runW.SoftwareGroup);
+        bool looksW = runW.Retry.LooksAfter(runW.SoftwareGroup);
+        runW.Now += 1_000;
+        bool againW = SweepGroup(w, runW.Retry, runW.SoftwareGroup);
+        bool endedW = RunLoop(w, runW);
+        check("a sweep's close of a dead owner's mouse fails, and so does the first retry's -> a later sweep on the caller's thread leaves the device to the retry, which closes it 5 s after the failure and 30 s after that, and the device and the dead owner's record go",
+              !sweptW && looksW && !againW && endedW && runW.Starts == 1 && w.Queries.Count == 0
+              && w.Closes.Select(x => x.At - runW.T0).SequenceEqual(new long[] { 0, 5_000, 35_000 })
+              && w.Closes[0].Thread == caller && w.Closes.Skip(1).All(x => x.Thread != caller) && w.Closes.All(x => x.Locked)
+              && !w.Nodes[mouse].InTree && runW.Deleted.SequenceEqual(new[] { runW.Record.OwnerId }) && runW.Retry.Held == 0,
+              $"closes at [{string.Join(", ", w.Closes.Select(x => x.At - runW.T0))}] ms, under the lock [{string.Join(", ", w.Closes.Select(x => x.Locked))}], " +
+              $"the mouse {w.Nodes[mouse]}, dead records deleted [{string.Join(", ", runW.Deleted)}], {runW.Retry.Held} held, {runW.Starts} loop start(s)");
+        cancels += w.CancelLocates;
+
         // A sweep on a caller's thread meets a group whose refused removal
         // the retry holds, and another dead owner's group.
         var swept = new Machine(holder: true);
@@ -1044,14 +1103,527 @@ internal static class HeldRemoval
               $"lease {(c.Released ? "given back" : "kept")}, the teardown left {free.Left}");
     }
 
+    /// <summary>The devices a closed program left under a create's identity
+    /// (ControllerLease.Leftover). The census finds them by their token, and
+    /// CreateUnderLease removes them before it makes a device, all but a
+    /// prior life of its own parent, which the registration gate removes. An
+    /// XUSB companion has one ID for every profile, so the one left goes too:
+    /// it has the closed program's hardware IDs and answers. At 2.4.2 a
+    /// create of another kind came up beside the old devices, or refused and
+    /// named a running program (2026-12-24).</summary>
+    static void LeftoverChecks(Action<string, bool, string> check)
+    {
+        // The offline lease is index 15's, and the create's profile is
+        // dualshock-4-v2, whose one device is ROOT\HIDClass\<token>.
+        string token = DeviceIdentity.ForIndex(15).Token;
+        string pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}", companion = $@"SWD\HIDMAESTRO\{token}";
+        string wireless = $@"ROOT\VID_045E&PID_02A1&IG_00\{token}";
+        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", own = $@"ROOT\HIDCLASS\{token}";
+
+        // Which owners' devices the lease takes for a closed program's.
+        var census = new OwnerCensus();
+        foreach (OwnerCensus.Owner o in Enum.GetValues<OwnerCensus.Owner>())
+            census.Devices.Add(new($"HM_{o}", 3, new List<string> { $@"ROOT\HIDCLASS\HM_{o}" }, o, null));
+        var taken = Enum.GetValues<OwnerCensus.Owner>().Where(o => ControllerLease.LeftoverOf(census, $"hm_{o}") != null).ToHashSet();
+        check("the lease's census: a device of its identity whose owner has exited or cannot be known is a leftover, and a running program's is not",
+              taken.SetEquals(new[] { OwnerCensus.Owner.Dead, OwnerCensus.Owner.DeadLegacy, OwnerCensus.Owner.Unknown })
+              && ControllerLease.LeftoverOf(census, token) == null,
+              $"leftovers of {string.Join(", ", taken)}, and of another identity {(ControllerLease.LeftoverOf(census, token) == null ? "none" : "one")}");
+
+        // The parent ID each kind of plan gives. Under ROOT it is the one
+        // device a create leaves to its registration gate. No plan names the
+        // companion.
+        string ParentOf(string id) => PresentationPlan.Of(Profile(id).Inner).ParentId(token) ?? "";
+        var plans = new[]
+        {
+            ("dualshock-4-v2", $@"ROOT\HIDClass\{token}"),
+            ("logitech-g502-hero", mouse),
+            ("microsoft-sculpt-touch-mouse", $@"SWD\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0002045e_PID&077c\{token}"),
+            ("xbox-360-wired", pad),
+            ("xbox-360-wireless", wireless),
+            ("dualsense-composite", ""),
+        };
+        var wrong = plans.Where(p => !string.Equals(ParentOf(p.Item1), p.Item2, StringComparison.OrdinalIgnoreCase)).ToList();
+        check("the parent ID a plan gives, by kind: a pad's under ROOT, a USB and a Bluetooth mouse's under SWD, a wired and a wireless Xbox 360 pad's each its own and neither the companion's, none for a composite",
+              wrong.Count == 0, wrong.Count == 0 ? $"{plans.Length} plans" : string.Join("; ", wrong.Select(p => $"{p.Item1}: {ParentOf(p.Item1)}")));
+
+        (Machine M, string AtSetup, bool Released, Exception? Thrown) Create(string kind, OwnerCensus.DeviceGroup? left, bool holder, params string[] present)
+        {
+            var m = new Machine(holder);
+            foreach (string id in present) m.Nodes[id] = new Node();
+            string atSetup = "never reached";
+            // No program holds a pipe, whatever runs on this machine.
+            MachineClaims.IsHeldHook = _ => false;
+            try
+            {
+                var r = Hooked(m, () => CreateLease(
+                    _ =>
+                    {
+                        atSetup = string.Join(", ", present.Where(id => m.Nodes[id].InTree).Select(id => id.Replace(token, "<token>")));
+                        if (atSetup.Length == 0) atSetup = "none";
+                        // The create ends here: what matters is before it.
+                        throw new InvalidOperationException("the check's setup makes no device");
+                    },
+                    _ => { }, left, kind));
+                return (m, atSetup, r.Released, r.Thrown);
+            }
+            finally { MachineClaims.IsHeldHook = null; }
+        }
+        OwnerCensus.DeviceGroup Left(params string[] ids) => new(token, 15, ids.ToList(), OwnerCensus.Owner.Dead, null);
+        string Calls(Machine m) => $"calls [{string.Join(", ", m.Calls.Select(c => c.Replace(token, "<token>")))}]";
+
+        var a = Create("dualshock-4-v2", Left(companion, pad), holder: false, companion, pad);
+        check("a closed program's Xbox 360 pad under the identity of a DualShock 4's create -> its parent and then its companion go before the create makes a device",
+              a.AtSetup == "none" && a.M.Violations.Count == 0
+              && a.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
+              $"in the tree when the create began its device: {a.AtSetup}; {Calls(a.M)}");
+
+        // The companion's ID is the create's own in the next two, and the
+        // companion left goes in both.
+        var other = Create("xbox-360-wireless", Left(companion, pad), holder: false, companion, pad);
+        check("a closed program's wired Xbox 360 pad under the identity of a wireless one's create -> its parent and then its companion go before the create makes a device",
+              other.AtSetup == "none" && other.M.Violations.Count == 0
+              && other.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
+              $"in the tree when the create began its device: {other.AtSetup}; {Calls(other.M)}");
+
+        var same = Create("xbox-360-wired", Left(companion, pad), holder: false, companion, pad);
+        check("a closed program's wired Xbox 360 pad under the identity of a wired one's create -> its companion goes, and its parent, the create's own prior life, is left to the registration gate",
+              same.AtSetup == pad.Replace(token, "<token>") && same.M.Calls.SequenceEqual(new[] { $"close {companion}" }),
+              $"in the tree when the create began its device: {same.AtSetup}; {Calls(same.M)}");
+
+        var b = Create("dualshock-4-v2", Left(own, mouse), holder: false, own, mouse);
+        check("a closed program's mouse beside a prior life of the create's own device -> the mouse goes, and the prior life is left to the registration gate",
+              b.AtSetup == own.Replace(token, "<token>") && b.M.Calls.SequenceEqual(new[] { $"close {mouse}" }),
+              $"in the tree when the create began its device: {b.AtSetup}; {Calls(b.M)}");
+
+        // A software device under the create's own parent ID: a mouse's, and
+        // an xinputhid pad's, which through 2.4.2 was restarted and kept.
+        string btPad = ParentOf("xbox-series-xs-bt");
+        foreach (var (kind, id) in new[] { ("logitech-g502-hero", mouse), ("xbox-series-xs-bt", btPad) })
+        {
+            var again2 = Create(kind, Left(id), holder: false, id);
+            check($"a closed program's {kind} under the identity of the same profile's create -> it is closed before the create makes a device, and none is restarted",
+                  id.StartsWith(@"SWD\", StringComparison.Ordinal) && again2.AtSetup == "none" && again2.M.Violations.Count == 0
+                  && again2.M.Calls.SequenceEqual(new[] { $"close {id}" }),
+                  $"in the tree when the create began its device: {again2.AtSetup}; {Calls(again2.M)}");
+        }
+
+        var none = Create("dualshock-4-v2", null, holder: false, mouse);
+        check("control: with no leftover in the lease, the create removes nothing before its device",
+              none.AtSetup == mouse.Replace(token, "<token>") && none.M.Calls.Count == 0,
+              $"in the tree when the create began its device: {none.AtSetup}; {Calls(none.M)}");
+
+        // The machine's held parent, on no index this lease holds, so no
+        // driver is asked to fail it.
+        var held = Create("dualshock-4-v2", new(token, -1, new List<string> { Parent }, OwnerCensus.Owner.Dead, null), holder: true, Parent);
+        check("a leftover another program keeps open -> the create is refused before it makes a device, names it, deletes no record of it and gives its lease back",
+              held.AtSetup == "never reached" && held.Thrown is HMResourceInUseException e && e.Message.Contains(Parent, StringComparison.OrdinalIgnoreCase)
+              && held.Released && Kept(held.M.Nodes[Parent]) && held.M.Violations.Count == 0,
+              $"setup {held.AtSetup}, {held.Thrown?.GetType().Name}, lease {(held.Released ? "given back" : "kept")}, the device {held.M.Nodes[Parent]}");
+
+        // A v1.12.0 program that started on the devices' index after the
+        // lease's census, whose own controller can have these IDs.
+        var was = OwnerCensus.LegacyOwnerRuns;
+        var asked = new List<string>();
+        (Machine M, string AtSetup, bool Released, Exception? Thrown) legacy;
+        OwnerCensus.LegacyOwnerRuns = (index, ids) => { asked.Add($"index {index} for {ids.Count} devices"); return true; };
+        try { legacy = Create("dualshock-4-v2", Left(companion, pad), holder: false, companion, pad); }
+        finally { OwnerCensus.LegacyOwnerRuns = was; }
+        check("a v1.12.0 program on the leftover's index when the create comes to remove it -> no removal is asked for, and the create is refused, names that release and gives its lease back",
+              legacy.AtSetup == "never reached" && legacy.M.Calls.Count == 0 && legacy.Released && asked.Count == 1
+              && legacy.Thrown is HMResourceInUseException l && l.Message.Contains("1.12.0", StringComparison.Ordinal),
+              $"asked about {string.Join(", ", asked)}; setup {legacy.AtSetup}, {legacy.Thrown?.GetType().Name}, lease {(legacy.Released ? "given back" : "kept")}; {Calls(legacy.M)}");
+
+        // The same with the pad's parent and the mouse on two indices, as a
+        // release through 2.4.2 left them when it made one beside the other.
+        // The v1.12.0 program runs on the second index alone.
+        OwnerCensus.DeviceGroup OnTwo(OwnerCensus.Owner owner) => new(token, 15, new List<string> { mouse, pad }, owner, null)
+        {
+            ByIndex = new (int, IReadOnlyList<string>)[] { (15, new[] { mouse }), (16, new[] { pad }) },
+        };
+        asked.Clear();
+        OwnerCensus.LegacyOwnerRuns = (index, ids) => { asked.Add($"index {index} for {string.Join("+", ids).Replace(token, "<token>")}"); return index == 16; };
+        try { legacy = Create("dualshock-4-v2", OnTwo(OwnerCensus.Owner.Dead), holder: false, mouse, pad); }
+        finally { OwnerCensus.LegacyOwnerRuns = was; }
+        check("leftovers on two indices and a v1.12.0 program on the second -> each index is asked about with the devices on it, nothing is removed, and the create is refused and names the second",
+              legacy.AtSetup == "never reached" && legacy.M.Calls.Count == 0 && legacy.Released
+              && asked.SequenceEqual(new[] { $"index 15 for {mouse}", $"index 16 for {pad}" }.Select(x => x.Replace(token, "<token>")))
+              && legacy.Thrown is HMResourceInUseException t && t.Message.Contains("index 16", StringComparison.Ordinal) && t.Message.Contains(pad, StringComparison.OrdinalIgnoreCase),
+              $"asked about {string.Join(", ", asked)}; {legacy.Thrown?.GetType().Name}: {legacy.Thrown?.Message}; {Calls(legacy.M)}");
+
+        // A create that waited for another program's sweep takes the census
+        // again, and holds the identity's claim by then, a keyless one the
+        // index's too (OwnerCensus.TakeHolding). The sweep could not remove
+        // the closed program's device.
+        string identityClaim = MachineClaims.IdentityPipeName(token), indexClaim = MachineClaims.IndexPipeName(15);
+        string Read(params string[] ownClaims)
+        {
+            var dead = new[]
+            {
+                new MachineClaims.OwnerRecord("pnp-notify-check-closed", 0, null, 0, null, 0, Live: false, Self: false,
+                    new[] { new MachineClaims.ControllerEntry(token, 15, "umdf", "dualshock-4-v2", null) }),
+            };
+            MachineClaims.IsHeldHook = name => name == identityClaim || name == indexClaim;
+            try
+            {
+                var c = OwnerCensus.Build(new[] { own }, _ => null, dead, _ => false, () => Array.Empty<(int, int)>(), () => dead, ownClaims);
+                return $"{c.Devices.Single().Owner}, {(ControllerLease.LeftoverOf(c, token) == null ? "no leftover" : "a leftover")}";
+            }
+            finally { MachineClaims.IsHeldHook = null; }
+        }
+        string waited = Read(identityClaim, indexClaim);
+        check("the census a create takes again after its wait, with both claims its own -> the closed program's device the sweep could not remove is a leftover",
+              waited == "Dead, a leftover", waited);
+        string anothers = Read(), anothersIndex = Read(identityClaim);
+        check("control: the same claims held by another program, both or the index's alone -> the device is a running program's and no leftover",
+              anothers == "Live, no leftover" && anothersIndex == "Live, no leftover", $"both: {anothers}; the index's alone: {anothersIndex}");
+
+        // A closed program's device on an index where a running program of
+        // this release has another identity's controller. That program holds
+        // the index's claim and its v1.12.0 owner pipe for its own.
+        string Shared(bool deadRecord, bool identityHeld)
+        {
+            var running = new MachineClaims.OwnerRecord("pnp-notify-check-running", 1, null, 0, null, 0, Live: true, Self: false,
+                new[] { new MachineClaims.ControllerEntry("HM_FE0000000000B001", 15, "umdf", "dualshock-4-v2", null) });
+            var closed = new MachineClaims.OwnerRecord("pnp-notify-check-closed", 0, null, 0, null, 0, Live: false, Self: false,
+                new[] { new MachineClaims.ControllerEntry(token, 15, "umdf", "dualshock-4-v2", null) });
+            var records = deadRecord ? new[] { closed, running } : new[] { running };
+            string pipe = MachineClaims.LegacyOwnerPipeName(15);
+            MachineClaims.IsHeldHook = name => name == indexClaim || name == pipe || (identityHeld && name == identityClaim);
+            OwnerCensus.LegacyOwnerRuns = (_, _) => true;
+            try
+            {
+                var c = OwnerCensus.Build(new[] { own }, _ => null, records, _ => false, () => Array.Empty<(int, int)>(), () => records);
+                var g = c.Devices.Single();
+                return $"{g.Owner}, {(ControllerLease.LeftoverOf(c, token) == null ? "no leftover" : "a leftover")}, v1.12.0 on {g.LegacyHeldIndex()?.ToString() ?? "none"}";
+            }
+            finally
+            {
+                MachineClaims.IsHeldHook = null;
+                OwnerCensus.LegacyOwnerRuns = was;
+            }
+        }
+        string beside = Shared(deadRecord: true, identityHeld: false);
+        check("a closed program's device on an index where a running program has another controller -> its dead record decides: a leftover, and that program's pipe names no v1.12.0 program",
+              beside == "Dead, a leftover, v1.12.0 on none", beside);
+        string noRecord = Shared(deadRecord: false, identityHeld: false), inUse = Shared(deadRecord: true, identityHeld: true);
+        check("control: with no record of the device, which a running v1.12.0 program can have made, or with its identity's claim held -> a running program's and no leftover",
+              noRecord == "Live, no leftover, v1.12.0 on 15" && inUse.StartsWith("Live, no leftover", StringComparison.Ordinal), $"no record: {noRecord}; identity held: {inUse}");
+
+        // What the lease asks a census it took before it held the claims.
+        OwnerCensus Of(OwnerCensus.DeviceGroup group, bool unplaced = false)
+        {
+            var c = new OwnerCensus();
+            c.Devices.Add(group);
+            if (unplaced) typeof(OwnerCensus).GetProperty(nameof(OwnerCensus.UnplacedLegacyProgram))!.SetValue(c, true);
+            return c;
+        }
+        var owners = Enum.GetValues<OwnerCensus.Owner>();
+        string Names(IEnumerable<OwnerCensus.Owner> o) => string.Join(", ", o);
+        var again = owners.Where(o => ControllerLease.ReadsAsRunning(Of(new(token.ToLowerInvariant(), 15, new List<string> { own }, o, null)), token)).ToList();
+        check("the identity's claim is free and the census read its device as a running program's or this process's -> the census is taken again, and for no other owner",
+              again.SequenceEqual(new[] { OwnerCensus.Owner.Self, OwnerCensus.Owner.Live })
+              && !ControllerLease.ReadsAsRunning(Of(new("HM_0099", 15, new List<string> { @"ROOT\HIDCLASS\HM_0099" }, OwnerCensus.Owner.Live, null)), token),
+              $"taken again for {Names(again)}");
+
+        var free = owners.Where(o => !ControllerLease.TakenByAnother(Of(OnTwo(o)), 16, "HM_0010")).ToList();
+        var freeToken = owners.Where(o => !ControllerLease.TakenByAnother(Of(new(token, 3, new List<string> { own }, o, null)), 15, token)).ToList();
+        check("a device on a keyless create's index, the second of its two, or of the create's identity on another index -> the create takes the index only when a closed program left the device",
+              free.SequenceEqual(new[] { OwnerCensus.Owner.Dead, OwnerCensus.Owner.DeadLegacy }) && freeToken.SequenceEqual(free)
+              && !ControllerLease.TakenByAnother(Of(OnTwo(OwnerCensus.Owner.Live)), 17, "HM_0011"),
+              $"on the index: {Names(free)}; of the identity: {Names(freeToken)}");
+
+        var unread = new OwnerCensus.DeviceGroup(token, -1, new List<string> { own }, OwnerCensus.Owner.Unknown, null) { IndexRead = OwnerCensus.IndexRead.Unreadable };
+        var read = new OwnerCensus.DeviceGroup(token, 15, new List<string> { own }, OwnerCensus.Owner.Unknown, null);
+        var deadUnread = unread with { Owner = OwnerCensus.Owner.Dead };
+        check("a device whose maker and index cannot be read, while a v1.12.0 program runs that no present device accounts for -> it can be that program's, and with no such program, a read index or a dead record it cannot",
+              ControllerLease.MayBeRunningLegacy(Of(unread, unplaced: true), unread) && !ControllerLease.MayBeRunningLegacy(Of(unread), unread)
+              && !ControllerLease.MayBeRunningLegacy(Of(read, unplaced: true), read) && !ControllerLease.MayBeRunningLegacy(Of(deadUnread, unplaced: true), deadUnread),
+              "four cases");
+    }
+
+    /// <summary>A sweep's memory of refusals that answers as told and lists
+    /// what it was handed.</summary>
+    sealed class Memory : DeviceManager.IRefusalMemory
+    {
+        public bool Held;
+        public readonly List<string> Told = new();
+        public bool Leaves(string instanceId, string state) => Held;
+        public void Refused(string instanceId, string? state) => Told.Add($"refused {instanceId} {(state == null ? "with no state" : "with its state")}");
+        public void Removed(string instanceId) => Told.Add($"removed {instanceId}");
+        public bool AsksOutsideLock => false;
+    }
+
+    /// <summary>A software device whose close fails, as when hmswd.exe is
+    /// stopped before its close or cannot run. The device stays with no
+    /// program refusing it. Its removal does not wait for one that never
+    /// started, a create names the reason, a sweep hands it to the retry, and
+    /// a dispose closes it once more and then keeps its lease, which the next
+    /// create of the key takes back once the device has gone.</summary>
+    static void SoftwareDeviceChecks(Action<string, bool, string> check)
+    {
+        string token = DeviceIdentity.ForIndex(15).Token;
+        string mouse = $@"SWD\VID_046D&PID_C08B\{token}";
+        const int Always = int.MaxValue;
+        Machine With(int closeFails)
+        {
+            var m = new Machine(holder: false) { CloseFails = closeFails };
+            m.Nodes[mouse] = new Node();
+            return m;
+        }
+        string Calls(Machine m) => $"calls [{string.Join(", ", m.Calls)}], the device {m.Nodes[mouse]}";
+
+        // The caller's budget is 120 s, the dispose's and the create's. The
+        // test is that it is not spent, at half of it, which no load reaches.
+        var fails = With(Always);
+        var (failMs, failWhy) = Hooked(fails, () =>
+        {
+            var sw = Stopwatch.StartNew();
+            DeviceManager.RemoveDevice(mouse, timeoutMs: 120_000, forceFallbacks: true);
+            return (sw.ElapsedMilliseconds, DeviceManager.CloseFailureOf(mouse));
+        });
+        check("a software device whose close fails -> it stays with its record, its 120 s are not waited out, and the reason is kept for the caller",
+              fails.Nodes[mouse].InTree && fails.Nodes[mouse].Record && fails.Calls.SequenceEqual(new[] { $"close {mouse}" })
+              && failMs < 60_000 && failWhy?.Contains($"0x{Machine.CloseHr:X8}", StringComparison.Ordinal) == true,
+              $"{Calls(fails)}, {failMs} ms, \"{failWhy}\"");
+        var works = With(0);
+        string? workWhy = Hooked(works, () =>
+        {
+            DeviceManager.RemoveDevice(mouse, timeoutMs: 2000, forceFallbacks: true);
+            return DeviceManager.CloseFailureOf(mouse);
+        });
+        check("control: a close that works -> the device leaves the tree and no reason is kept", !works.Nodes[mouse].InTree && workWhy == null, $"{Calls(works)}, \"{workWhy}\"");
+
+        // A sweep's memory of refusals.
+        var memory = new Memory();
+        var swept = With(1);
+        Hooked(swept, () =>
+        {
+            void Remove() => DeviceManager.RemoveDevice(mouse, 120_000, fast: false, forceFallbacks: true, failDevice: null, refusals: memory);
+            Remove();
+            memory.Held = true;
+            Remove();
+            memory.Held = false;
+            Remove();
+            return 0;
+        });
+        check("a sweep's software device whose close fails -> handed to the retry, left alone while the retry holds it, and dropped from it once a close has worked",
+              memory.Told.SequenceEqual(new[] { $"refused {mouse} with its state", $"removed {mouse}" })
+              && swept.Calls.SequenceEqual(new[] { $"close {mouse}", $"close {mouse}" }) && !swept.Nodes[mouse].InTree,
+              $"told [{string.Join(", ", memory.Told)}], {Calls(swept)}");
+
+        // The teardown's last look.
+        (Machine M, long Left) Settle(int closeFails, bool present = true)
+        {
+            var m = With(closeFails);
+            if (!present) m.Nodes[mouse].InTree = false;
+            long left = Hooked(m, () =>
+            {
+                long before = DeviceManager.RemovalsLeftHere;
+                DeviceOrchestrator.SettleSoftwareDevices(new[] { mouse, mouse.ToLowerInvariant() });
+                return DeviceManager.RemovalsLeftHere - before;
+            });
+            return (m, left);
+        }
+        var second = Settle(0);
+        var stays = Settle(Always);
+        var gone = Settle(0, present: false);
+        check("a teardown that finds its software device still there closes it once more, and counts it as left behind only when it stays",
+              !second.M.Nodes[mouse].InTree && second.Left == 0 && second.M.Calls.Count == 1
+              && stays.M.Nodes[mouse].InTree && stays.Left == 1 && stays.M.Calls.Count == 1 && gone.M.Calls.Count == 0 && gone.Left == 0,
+              $"the second close works: {second.Left} left; it fails: {stays.Left} left; already gone: {gone.Left} left, {gone.M.Calls.Count} calls");
+
+        // A failed create's teardown keeps its lease on that count, as a
+        // dispose does.
+        var made = With(Always);
+        var kept = Hooked(made, () => CreateLease(
+            created => { created?.Invoke(mouse); throw new InvalidOperationException("the check's create fails after its device"); },
+            _ => DeviceOrchestrator.SettleSoftwareDevices(new[] { mouse }), kind: "logitech-g502-hero"));
+        check("a create that fails after it made a mouse whose close then fails -> the lease is kept, so the record names the device", !kept.Released, kept.Released ? "given back" : "kept");
+
+        // The next create of the key in this process.
+        (bool Back, bool Released, Machine M) Next(int closeFails, bool stayed = true, bool present = true)
+        {
+            var m = With(closeFails);
+            var lease = OfflineLease(15);
+            lease.DevicesStayed = stayed;
+            var census = new OwnerCensus();
+            if (present) census.Devices.Add(new(token, 15, new List<string> { mouse }, OwnerCensus.Owner.Self, null));
+            try
+            {
+                bool back = Hooked(m, () => ControllerLease.ReleaseStayed(token, census));
+                return (back, (int)typeof(ControllerLease).GetField("_released", AnyInstance)!.GetValue(lease)! != 0, m);
+            }
+            finally { lease.Dispose(); }
+        }
+        var goes = Next(0);
+        var still = Next(Always);
+        var left2 = Next(0, present: false);
+        var running = Next(0, stayed: false);
+        check("the next create of a key whose disposed controller's device stayed -> the device is closed again, and the key comes back once it is gone and not before",
+              goes is { Back: true, Released: true } && !goes.M.Nodes[mouse].InTree && still is { Back: false, Released: false } && still.M.Calls.Count == 1
+              && left2 is { Back: true, Released: true } && left2.M.Calls.Count == 0,
+              $"it goes: {goes.Back}; it stays: {still.Back}; already gone: {left2.Back}");
+        check("control: the key of a controller that was not disposed is not taken back and its device is not touched",
+              running is { Back: false, Released: false } && running.M.Calls.Count == 0, $"{running.Back}, {Calls(running.M)}");
+
+        // A create over a closed program's software device that stays.
+        var over = With(Always);
+        MachineClaims.IsHeldHook = _ => false;
+        string setup = "never reached";
+        long overMs;
+        (bool Released, Exception? Thrown) refused;
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            refused = Hooked(over, () => CreateLease(_ => { setup = "reached"; throw new InvalidOperationException("the check's setup makes no device"); }, _ => { },
+                new(token, 15, new List<string> { mouse }, OwnerCensus.Owner.Dead, null)));
+        }
+        finally { MachineClaims.IsHeldHook = null; }
+        overMs = clock.ElapsedMilliseconds;
+        check("a create over a closed program's mouse whose close fails -> refused at once with the close's reason, naming the device and blaming no program that has it open",
+              setup == "never reached" && refused.Released && overMs < 60_000 && refused.Thrown is HMResourceInUseException e
+              && e.Message.Contains(mouse, StringComparison.OrdinalIgnoreCase) && e.Message.Contains($"0x{Machine.CloseHr:X8}", StringComparison.Ordinal)
+              && !e.Message.Contains("has it open", StringComparison.Ordinal),
+              $"setup {setup}, {overMs} ms, {refused.Thrown?.GetType().Name}: {refused.Thrown?.Message}");
+    }
+
+    /// <summary>A lease a dispose kept because its device stayed, once more
+    /// devices or none stand under its identity. A device on an index a
+    /// running v1.12.0 program holds is that program's, to the next create of
+    /// the key and to the exit handler. And a lease whose device has gone
+    /// goes back at the next create of any key, or of none, so a keyless
+    /// controller gets its index and identity again.</summary>
+    static void KeptLeaseChecks(Action<string, bool, string> check)
+    {
+        string token = DeviceIdentity.ForIndex(15).Token;
+        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}";
+        bool Released(ControllerLease lease) => (int)typeof(ControllerLease).GetField("_released", AnyInstance)!.GetValue(lease)! != 0;
+        OwnerCensus.DeviceGroup OnBoth() => new(token, 15, new List<string> { mouse, pad }, OwnerCensus.Owner.Self, null)
+        {
+            ByIndex = new (int, IReadOnlyList<string>)[] { (15, new[] { mouse }), (3, new[] { pad }) },
+        };
+
+        (bool Back, bool Released, Machine M) Beside(bool legacyRuns)
+        {
+            var m = new Machine(holder: false);
+            m.Nodes[mouse] = new Node();
+            m.Nodes[pad] = new Node();
+            var lease = OfflineLease(15);
+            lease.DevicesStayed = true;
+            var census = new OwnerCensus();
+            census.Devices.Add(OnBoth());
+            var was = OwnerCensus.LegacyOwnerRuns;
+            OwnerCensus.LegacyOwnerRuns = (n, ids) => legacyRuns && n == 3 && ids.SequenceEqual(new[] { pad });
+            try
+            {
+                bool back = Hooked(m, () => ControllerLease.ReleaseStayed(token, census));
+                return (back, Released(lease), m);
+            }
+            finally
+            {
+                OwnerCensus.LegacyOwnerRuns = was;
+                lease.Dispose();
+            }
+        }
+        var held = Beside(legacyRuns: true);
+        var free = Beside(legacyRuns: false);
+        check("the next create of a kept key, and a v1.12.0 program runs on another index a device of the key records -> no device is touched, and the key stays",
+              held is { Back: false, Released: false } && held.M.Calls.Count == 0 && held.M.Nodes[mouse].InTree && held.M.Nodes[pad].InTree,
+              $"given back {held.Back}, calls [{string.Join(", ", held.M.Calls)}]");
+        check("control: no such program -> both devices go, and the key comes back",
+              free is { Back: true, Released: true } && !free.M.Nodes[mouse].InTree && !free.M.Nodes[pad].InTree,
+              $"given back {free.Back}, calls [{string.Join(", ", free.M.Calls)}]");
+
+        // What the exit handler removes.
+        string unread = @"ROOT\HIDCLASS\HM_FE0000000000C001", elsewhere = @"ROOT\HIDCLASS\HM_FE0000000000C002";
+        var self = new MachineClaims.OwnerRecord("pnp-notify-check-self", 0, null, 0, null, 0, Live: true, Self: true, new[]
+        {
+            new MachineClaims.ControllerEntry(token, 15, "umdf", "logitech-g502-hero", null),
+            new MachineClaims.ControllerEntry("HM_FE0000000000C001", 16, "umdf", "dualshock-4-v2", null),
+        });
+        var exiting = new OwnerCensus();
+        exiting.Devices.Add(OnBoth());
+        exiting.Devices.Add(new("HM_FE0000000000C001", -1, new List<string> { unread }, OwnerCensus.Owner.Self, self));
+        exiting.Devices.Add(new("HM_FE0000000000C002", 7, new List<string> { elsewhere }, OwnerCensus.Owner.Self, self));
+        exiting.Devices.Add(new("HM_FE0000000000C003", 15, new List<string> { @"ROOT\HIDCLASS\HM_FE0000000000C003" }, OwnerCensus.Owner.Dead, null));
+        var going = OwnerSweep.OwnGroups(exiting, self);
+        check("the exit with a device of its key on another index -> it removes the devices on its own controllers' indices and one whose index cannot be read, and names only those indices for the configuration it deletes",
+              going.SelectMany(g => g.InstanceIds).SequenceEqual(new[] { mouse, unread }) && going.SelectMany(g => g.Indices).SequenceEqual(new[] { 15 })
+              && going[0].IndexOf(mouse) == 15,
+              string.Join("; ", going.Select(g => $"{string.Join(" + ", g.InstanceIds)} on [{string.Join(", ", g.Indices)}]")));
+
+        // The next create of another key or of none.
+        (bool Back, bool Released) Later(bool stayed, bool present)
+        {
+            var lease = OfflineLease(15);
+            lease.DevicesStayed = stayed;
+            var census = new OwnerCensus();
+            if (present) census.Devices.Add(new(token, 15, new List<string> { mouse }, OwnerCensus.Owner.Self, null));
+            census.Devices.Add(new("HM_FE0000000000C003", 3, new List<string> { @"ROOT\HIDCLASS\HM_FE0000000000C003" }, OwnerCensus.Owner.Live, null));
+            try { return (ControllerLease.ReleaseGone(census), Released(lease)); }
+            finally { lease.Dispose(); }
+        }
+        var gone = Later(stayed: true, present: false);
+        var there = Later(stayed: true, present: true);
+        var alive = Later(stayed: false, present: false);
+        check("a keyless controller's device stayed at its dispose and has gone since -> the next create gives its lease back, so the index and its identity are free again",
+              gone is { Back: true, Released: true }, $"{gone}");
+        check("control: a device that is still there, or a controller that was not disposed -> its lease stays",
+              there is { Back: false, Released: false } && alive is { Back: false, Released: false }, $"still there: {there}; not disposed: {alive}");
+    }
+
+    /// <summary>The waits after the restart of an Xbox 360 type pad's main
+    /// device. Windows can refuse the restart, and through 2.4.2 the create
+    /// went through its waits then too, since the restart answered that it
+    /// had been made.</summary>
+    static void RestartWaitChecks(Action<string, bool, string> check)
+    {
+        const uint Started = 0x8, HasProblem = 0x400, FailedStart = 10;
+        (string Answer, int Looks) After(bool restarted, bool inTree, uint childProblem)
+        {
+            var m = new Machine(holder: false);
+            m.Nodes[Parent].InTree = inTree;
+            int looks = 0;
+            var saved = (DeviceOrchestrator.HidChildOf, DeviceOrchestrator.DevnodeStatus, DeviceOrchestrator.DriverHalf, DeviceOrchestrator.RemovalPending);
+            DeviceOrchestrator.HidChildOf = _ => { looks++; return Child; };
+            DeviceOrchestrator.DevnodeStatus = id => id == Child && childProblem != 0 ? (true, HasProblem, childProblem) : (true, Started, 0);
+            DeviceOrchestrator.DriverHalf = _ => default;
+            DeviceOrchestrator.RemovalPending = _ => false;
+            try
+            {
+                return (Hooked(m, () =>
+                {
+                    try { return DeviceOrchestrator.AwaitRestarted(Parent, 15, restarted) ? "there" : "not there"; }
+                    catch (InvalidOperationException e) { return e.Message; }
+                }), looks);
+            }
+            finally
+            {
+                (DeviceOrchestrator.HidChildOf, DeviceOrchestrator.DevnodeStatus, DeviceOrchestrator.DriverHalf, DeviceOrchestrator.RemovalPending) = saved;
+            }
+        }
+        string failure = $"The device {Child} failed its start, problem code {FailedStart}.";
+        var broken = After(restarted: false, inTree: true, FailedStart);
+        var well = After(restarted: false, inTree: true, 0);
+        var left = After(restarted: false, inTree: false, FailedStart);
+        var control = After(restarted: true, inTree: true, FailedStart);
+        check("Windows refuses the restart of a new pad's main device and its HID child has failed its start -> the create fails and names the child, as after a restart",
+              broken.Answer == failure && control.Answer == failure, $"refused: {broken.Answer}; restarted: {control.Answer}");
+        check("control: refused with the child started -> the child is there; the device out of the tree -> nothing is waited for",
+              well.Answer == "there" && left is { Answer: "not there", Looks: 0 }, $"refused: {well.Answer}; out of the tree: {left.Answer} after {left.Looks} look(s)");
+    }
+
     /// <summary>HMContext.CreateUnderLease with its machine steps replaced,
     /// as usbip_e2e_check's offline create case replaces them: a lease on a
     /// probe index that holds no machine claim and wrote no record,
     /// <paramref name="setup"/> for SetupController (given the callback that
     /// reports the registered parent) and <paramref name="teardown"/> for
-    /// TeardownController. Says whether the create gave its lease back. A
-    /// lease the create kept is disposed after.</summary>
-    static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown)
+    /// TeardownController. Its profile is the catalog's
+    /// <paramref name="kind"/>. Says whether the create gave its lease back.
+    /// A lease the create kept is disposed after.</summary>
+    static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown,
+                                                          OwnerCensus.DeviceGroup? leftover = null, string kind = "dualshock-4-v2")
     {
         var t = typeof(HMContext);
         var acquire = t.GetField("AcquireLease", AnyStatic)!;
@@ -1063,11 +1635,11 @@ internal static class HeldRemoval
         Exception? thrown = null;
         try
         {
-            acquire.SetValue(null, (Func<int, string?, string, string, ControllerLease>)((slot, key, backend, id) => lease = OfflineLease(15)));
+            acquire.SetValue(null, (Func<int, string?, string, string, ControllerLease>)((slot, key, backend, id) => lease = OfflineLease(15, leftover)));
             setupField.SetValue(null, (Func<int, ControllerProfile, DeviceIdentity?, Action<string>?, string?>)((i, p, identity, created) => setup(created)));
             teardownField.SetValue(null, (Action<int, string?>)((i, instanceId) => teardown(instanceId)));
             var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
-            try { var profile = Dualshock4(); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
+            try { var profile = Profile(kind); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
             catch (TargetInvocationException e) { thrown = e.InnerException; }
         }
         finally
@@ -1082,22 +1654,24 @@ internal static class HeldRemoval
     }
 
     /// <summary>A lease on <paramref name="index"/> that holds no machine
-    /// claim and wrote no record, so its Dispose gives nothing back.</summary>
-    static ControllerLease OfflineLease(int index)
+    /// claim and wrote no record, so its Dispose gives nothing back.
+    /// <paramref name="leftover"/> stands for what its census found.</summary>
+    static ControllerLease OfflineLease(int index, OwnerCensus.DeviceGroup? leftover = null)
     {
         var ctor = typeof(ControllerLease).GetConstructor(AnyInstance, new[]
         {
             typeof(int), typeof(DeviceIdentity), typeof(SafeFileHandle), typeof(SafeFileHandle),
         }) ?? throw new MissingMethodException("ControllerLease's private constructor changed.");
-        return (ControllerLease)ctor.Invoke(new object[]
+        var lease = (ControllerLease)ctor.Invoke(new object[]
         {
             index, DeviceIdentity.ForIndex(index), new SafeFileHandle(IntPtr.Zero, false), new SafeFileHandle(IntPtr.Zero, false),
         });
+        if (leftover != null) typeof(ControllerLease).GetProperty("Leftover", AnyInstance)!.SetValue(lease, leftover);
+        return lease;
     }
 
-    /// <summary>The catalog's dualshock-4-v2, a profile on the UMDF2
-    /// driver's path.</summary>
-    static HMProfile Dualshock4()
+    /// <summary>The catalog's profile of <paramref name="id"/>.</summary>
+    static HMProfile Profile(string id)
     {
         var asm = typeof(HMContext).Assembly;
         foreach (string res in asm.GetManifestResourceNames().Where(n => n.StartsWith("HIDMaestro.Profiles.", StringComparison.Ordinal)))
@@ -1105,12 +1679,12 @@ internal static class HeldRemoval
             using var st = asm.GetManifestResourceStream(res)!;
             using var sr = new StreamReader(st, Encoding.UTF8);
             string text = sr.ReadToEnd();
-            if (JsonNode.Parse(text) is not JsonObject o || (string?)o["id"] != "dualshock-4-v2") continue;
-            var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(text)) ?? throw new InvalidOperationException("dualshock-4-v2 did not parse");
+            if (JsonNode.Parse(text) is not JsonObject o || (string?)o["id"] != id) continue;
+            var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(text)) ?? throw new InvalidOperationException($"{id} did not parse");
             p.ValidateDeviceModel();
             return new HMProfile(p);
         }
-        throw new InvalidOperationException("no catalog profile dualshock-4-v2");
+        throw new InvalidOperationException($"no catalog profile {id}");
     }
 
     // A timed wait can end a timer tick before its time on the Stopwatch.

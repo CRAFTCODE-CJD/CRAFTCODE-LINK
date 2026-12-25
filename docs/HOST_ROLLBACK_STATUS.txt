@@ -1,4 +1,4 @@
-DRIVER_STATUS_ON_HOST: ROLLED_BACK
+DRIVER_STATUS_ON_HOST: INSTALLED_2.4.2 (stale below: the ROLLED_BACK sections describe the 25.12 night and follow-up cycles; see "CURRENT HOST STATE" at the end, verified 2026-12-26 00:04 local / 2026-12-25T21:04Z)
 
 CRAFTCODE-LINK Remote Play 2.0 - night 2026-12-25, step 3 (physical Host PC)
 Completed (UTC): 2026-12-25T01:15:00Z / local 2026-12-25 04:15 (+03:00)
@@ -87,3 +87,37 @@ Artifacts: docs/evidence/night-2026-12-25/HOST_FOLLOWUP_TD_A06/
 - DRIVER_STATUS_ON_HOST remains ROLLED_BACK. Restore point 38 available.
 - TD-C01/TD-C04 remain deferred; TD-A03 remains interim-direct-elevated-csharp.
 - No git commit/push; no L2 or vault access; no secrets printed.
+
+==============================================================================
+CURRENT HOST STATE (read-only verification during post-review pass, 2nd pass)
+Verified (local): 2026-12-26 00:04 (+03:00) / UTC 2026-12-25T21:04Z
+Host: DESKTOP-R1MIBGQ, Windows 10 Pro 22H2 build 19045.6456 (X64), user Admin, NOT elevated.
+Repo: CRAFTCODE-LINK, branch feature/remote-play-clean (PR #1), post-review fixes + HIDMaestro 2.4.3.
+
+IMPORTANT: the two "ROLLED_BACK" sections above (04:15 and 08:16) are HISTORICAL and do NOT describe
+the current machine. The host currently has HIDMaestro 2.4.2.2005 installed. Nothing was installed,
+updated or removed on the host during this post-review pass (only read-only probe / selftest / tests).
+
+What is on the host now (verified read-only):
+- Installed driver: HIDMaestro 2.4.2.2005 (probe from the 2.4.2 build was READY / Trusted).
+  The NEW 2.4.3 build's read-only "plan" reports:
+    status=NEEDS_INSTALL, driverInstalled=true, installedDriverVersion=2.4.2.2005,
+    embeddedDriverVersion=2.4.3.0, signatureStatus=Trusted, elevated=false, canInstallDriver=true,
+    reason="The installed HIDMaestro UMDF2 driver (2.4.2.2005) is older than this build (2.4.3.0) or incomplete."
+  So updating to the 2.4.3 driver requires an explicit elevated install (UAC button in the app);
+  the 2.4.3 DeviceHost will not run against the 2.4.2 driver until then.
+- DriverStore: 2 packages: hidmaestro.inf_amd64_77fff1ca1437d1c0, hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930.
+- Certificates CN=HIDMaestroTestCert (thumbprint B9BB7F8C40C4EEDE0EDA5F248E59234C10192BD8):
+  LocalMachine My = 1, Root = 1, TrustedPublisher = 1.
+- C:\Program Files\HIDMaestro exists (0 entries); C:\ProgramData\HIDMaestro absent; %TEMP%\HIDMaestro absent.
+- HKLM\SOFTWARE\HIDMaestro and HKLM\SOFTWARE\HIDMaestroOwners exist;
+  HKLM\SOFTWARE\HIDMaestroGameInputSvc ABSENT (TD-A06 prewarm disabled).
+- Services: GameInputSvc = Stopped/Manual (registry Start=3), WUDFRd = Running/Manual.
+- PnP HIDMAESTRO: present = 0; 1 non-present (phantom) record SWD\HIDMAESTRO\HM_2B11AE4331A5AAD1
+  (Xbox 360 Controller for Windows, Class System, Status Unknown/Present False).
+- DeviceHost --selftest (2.4.3 build): 17/17 PASS; Installer selftest: 10/10 PASS (machineChanges=none).
+- Restore point 38 from the 25.12 night remains the last known restore point recorded here.
+
+Next step for the host (deferred, requires interactive UAC by the owner): update the driver to 2.4.3
+through the app's explicit install button (with confirmation), or leave 2.4.2 until the 2-PC live test
+on 27.12. Do not treat the ROLLED_BACK lines above as current host status.

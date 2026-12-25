@@ -41,7 +41,14 @@
 //     0, its parameter at the offset the entry names
 //   - a GET no entry answers goes on to the PID block
 //   - an extended frame goes out only at its report's declared length
-//   - with a cached-ID list, the polled GET_INPUT_REPORT keeps listed frames
+//   - with a cached-ID list, GET_INPUT_REPORT answers the listed IDs alone
+//   - GET_INPUT_REPORT as Windows hands it over, the ID in the input buffer
+//     and the output buffer zeroed (PolledReports): each input report's ID
+//     gets the latest report that went out under it, at its declared length,
+//     and one that has not gone out fails with STATUS_NOT_SUPPORTED. The same
+//     without report IDs, for a device's own input report 0x14, for the PID
+//     State report, for a buffer shorter than the report, after a program's
+//     end and at the next program's first report
 //   - the key a dualsense-bt then an xbox-360-wired create leave on one
 //     index answers no Sony byte
 using System;
@@ -93,6 +100,7 @@ internal static class FeatureContract
             Cases(c, catalog, tree, oracle, work);
             Unconfigured(c, catalog, tree, oracle, work);
             InputLengths(c, catalog, tree, oracle, work);
+            PolledReports(c, catalog, tree, oracle, work);
         }
         catch (Exception e)
         {
@@ -164,6 +172,313 @@ internal static class FeatureContract
         int oracleLeaks = asked.Count(a => !a.Declared && o.TryGetValue(a.Stream, out var outs) && Of(outs, "read").Any(x => Status(x) == 0));
         c.Check("9bd6279's driver, which has no bound, sends the longer frames, so the check fails without one", oracleLeaks > 0,
                 $"{oracleLeaks} of {asked.Count - declaredCount} went out");
+    }
+
+    // ── GET_INPUT_REPORT ─────────────────────────────────────────────────
+
+    /// <summary>One line of a case's script, and for a request the answer it
+    /// must get: the report in hex, "" for a success with no bytes, or the
+    /// status it fails with.</summary>
+    sealed record Step(string Line, string? Want = null);
+
+    /// <summary>A case of <see cref="PolledReports"/>: its stream, the
+    /// plan's profile, its steps in order, and with <paramref name="Reads"/>
+    /// what the stream's READ_REPORTs must carry.</summary>
+    sealed record PolledCase(string Stream, string Device, string Name, Step[] Steps, string[]? Reads = null);
+
+    /// <summary>A joystick whose input report 0x14 is the PID State report:
+    /// report 1 with X and Y, then a Logical Collection of usage 0x92 on the
+    /// PID page whose report 0x14 holds the effect block index and five of
+    /// the six flags, without the Actuator Override Switch. The SideWinder
+    /// Force Feedback 2 is the one catalog profile that declares the report,
+    /// as report 2 with the flags first.</summary>
+    const string PidStateDescriptor =
+        "05010904A101" + "8501" + "09300931" + "150026FF00" + "75089502" + "8102"
+        + "050F0992A102" + "8514" + "0922" + "15012528" + "75089501" + "8102"
+        + "099F09A009A409A60994" + "15002501" + "75019505" + "8102" + "95038103" + "C0" + "C0";
+
+    /// <summary>A joystick with rumble as the Xbox pads over Bluetooth
+    /// declare it, a Set Effect collection on the PID page, and an input
+    /// report 0x14 of its own: X and Y in report 1, Z and Rz in 0x14, and
+    /// one magnitude in output report 3.</summary>
+    const string RumbleDescriptor =
+        "05010904A101" + "8501" + "09300931" + "150026FF00" + "75089502" + "8102" + "8514" + "09320935" + "8102"
+        + "050F0921A102" + "8503" + "0970" + "2564" + "9501" + "9102" + "C0" + "C0";
+
+    /// <summary>IOCTL_UMDF_HID_GET_INPUT_REPORT, what HidD_GetInputReport
+    /// reaches, as Windows hands it to the driver: the report ID in byte 0
+    /// of the input buffer and the output buffer zeroed (vhidmini2,
+    /// umdf2/util.c, RequestGetHidXferPacket_ToReadFromDevice). 9bd6279's
+    /// driver read the ID from the output buffer, found 0, and answered with
+    /// the last report of any ID, so it must fail every case here. So must
+    /// it fail the GET_FEATURE of a report on a canonical PID ID that is the
+    /// device's own: it served the PID block on any descriptor.</summary>
+    static void PolledReports(Checks c, IReadOnlyList<ControllerProfile> catalog, string tree, string oracle, string work)
+    {
+        const string Refused = "C00000BB", TooShort = "C0000206", NoDevice = "C000000E";
+        static string Fill(byte b, int n) => string.Concat(Enumerable.Repeat(b.ToString("X2"), n));
+        static string Report(byte id, int length, byte fill) => id.ToString("X2") + Fill(fill, length - 1);
+        static Step Do(string line) => new(line);
+        static Step Data(string data) => new($"frame {data} -");
+        static Step Extended(string report) => new($"frame - {report}");
+        static Step Ask(byte id, int length, string want) => new($"getinput {id:X2} {length} -", want);
+        static Step Feature(byte id, string want) => new($"getfeature {id:X2} 64 -", want);
+
+        // Five input reports: 01 (21 bytes) on the data lane, 02 (5), 03
+        // (64), 0E (64) and 05 (10).
+        var keys = catalog.First(p => p.Id == "corsair-k70-rgb-mk2-low-profile");
+        // No report IDs, one input report of 18 bytes.
+        var xbox = catalog.First(p => p.Id == "xbox-360-wired");
+        // 07 (15) on the data lane, 02 (64) and 14 (64), and no PID page.
+        var wheel = catalog.First(p => p.Id == "thrustmaster-t300rs-ps3");
+        // 01 (10), which the data lane sends at 78 bytes, and 31 (78).
+        var ds = catalog.First(p => p.Id == "dualsense-bt");
+        // Input reports 01 and 02, the PID State report: Device Paused,
+        // Actuators Enabled, Safety Switch, Actuator Override Switch and
+        // Actuator Power from bit 0, three bits of padding, Effect Playing,
+        // and seven bits of effect block index. Create New Effect is
+        // feature report 11.
+        var sidewinder = catalog.First(p => p.Id == "sidewinder-force-feedback-2");
+        // Feature reports 11, 12, 13 and 14 of its own, and no PID page.
+        var ds4 = catalog.First(p => p.Id == "dualshock-4-v1");
+        var pid = Load(work, new JsonObject
+        {
+            ["id"] = "test-pid-state", ["name"] = "PID State test", ["vendor"] = "Test", ["vid"] = "0x1209", ["pid"] = "0x0001",
+            ["type"] = "joystick", ["descriptor"] = PidStateDescriptor,
+        });
+        var rumble = Load(work, new JsonObject
+        {
+            ["id"] = "test-pid-rumble", ["name"] = "PID rumble test", ["vendor"] = "Test", ["vid"] = "0x1209", ["pid"] = "0x0002",
+            ["type"] = "joystick", ["descriptor"] = RumbleDescriptor,
+        });
+        var config = InstanceConfig(new List<ControllerProfile> { keys, xbox, wheel, ds, sidewinder, ds4, pid, rumble }, work);
+        // A descriptor with one more item whose data is cut off: the
+        // driver's walk stops there, and a PID page could follow. Without
+        // InputReportId, which holds the descriptor it was read from, the
+        // driver finds the first input report in the descriptor.
+        List<RegValue> Cut(ControllerProfile p) => With(With(config[p.Id], "ReportDescriptor", RegBinary,
+            p.GetDescriptorBytes()!.Append((byte)0x26).ToArray()), "InputReportId", RegBinary, null);
+        // The PID State descriptor with 0x1FFFFFFF bytes of padding ahead of
+        // the State report's items: 0xFFFFFFF8 bits, to which the first
+        // item's eight add up to 0 in 32 bits.
+        byte[] huge = Convert.FromHexString(PidStateDescriptor.Replace("8514", "8514" + "750897FFFFFF1F8103"));
+        var hugeValues = With(With(config[pid.Id], "ReportDescriptor", RegBinary, huge), "InputReportId", RegBinary, null);
+
+        var cases = new List<PolledCase>
+        {
+            new("polled-ids", "keys", "five input reports: each ID gets its own latest report, one that has not gone out or that the descriptor does not declare is refused", new[]
+            {
+                Ask(0x01, 21, Refused), Ask(0x02, 5, Refused),
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)), Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x01, 64, Report(0x01, 21, 0xA1)), Ask(0x02, 64, Report(0x02, 5, 0xB1)), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+                Ask(0x03, 64, Refused), Ask(0x0E, 64, Refused), Ask(0x14, 64, Refused), Ask(0x20, 64, Refused), Ask(0x00, 64, Refused),
+                Extended(Report(0x02, 5, 0xB2)),
+                Ask(0x01, 64, Report(0x01, 21, 0xA1)), Ask(0x02, 64, Report(0x02, 5, 0xB2)), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+                Data(Fill(0xA2, 20)),
+                Ask(0x02, 64, Report(0x02, 5, 0xB2)), Ask(0x01, 64, Report(0x01, 21, 0xA2)), Ask(0x03, 64, Refused),
+            }),
+            new("polled-short-buffer", "keys", "a buffer one byte shorter than the report fails with STATUS_INVALID_BUFFER_SIZE, and one of its length gets it", new[]
+            {
+                Extended(Report(0x02, 5, 0xB1)), Data(Fill(0xA1, 20)),
+                Ask(0x02, 4, TooShort), Ask(0x02, 5, Report(0x02, 5, 0xB1)),
+                Ask(0x01, 20, TooShort), Ask(0x01, 21, Report(0x01, 21, 0xA1)),
+            }),
+            // The last request brings 0x14 in the output buffer, which is a
+            // byte of the caller's there and no ID.
+            new("polled-no-ids", "xbox", "a descriptor without report IDs: refused before a report, then the latest", new[]
+            {
+                Ask(0x00, 18, Refused),
+                Data(Fill(0xA1, 18)), Ask(0x00, 18, Fill(0xA1, 18)),
+                Data(Fill(0xA2, 18)), Ask(0x00, 18, Fill(0xA2, 18)), Ask(0x00, 17, TooShort),
+                new Step("getinput 00 18 14", Fill(0xA2, 18)),
+            }),
+            new("polled-own-14", "wheel", "an input report 0x14 on a descriptor without the PID page: refused until it goes out, then its own bytes", new[]
+            {
+                Ask(0x14, 64, Refused),
+                Data(Fill(0xD1, 14)), Ask(0x14, 64, Refused), Ask(0x07, 64, Report(0x07, 15, 0xD1)),
+                Extended(Report(0x14, 64, 0xE1)), Data(Fill(0xD2, 14)),
+                Ask(0x14, 64, Report(0x14, 64, 0xE1)), Ask(0x07, 64, Report(0x07, 15, 0xD2)), Ask(0x02, 64, Refused),
+            }),
+            new("polled-own-rumble", "rumble", "an input report 0x14 on a descriptor with the PID page for rumble alone: the same, and no published state in it", new[]
+            {
+                Ask(0x14, 64, Refused),
+                Data("1122"), Ask(0x14, 64, Refused), Ask(0x01, 64, "011122"),
+                Extended("143344"), Ask(0x14, 64, "143344"), Ask(0x01, 64, "011122"),
+                Do("pidstate 5 0x13"), Ask(0x14, 64, "143344"),
+            }),
+            // Flags 13 are Device Paused, Actuators Enabled and Actuator
+            // Power, the first, second and fourth of the descriptor's five.
+            new("polled-pid-state", "pid", "a PID State input report: zeros with no state published, then the published state in the descriptor's layout, beside report 1", new[]
+            {
+                Ask(0x14, 3, "140000"),
+                Data("1122"), Ask(0x14, 64, "140000"), Ask(0x14, 2, TooShort),
+                Do("pidstate 5 0x13"),
+                Ask(0x14, 64, "14050B"), Ask(0x01, 64, "011122"),
+            }),
+            new("polled-pid-sent", "pid", "a PID State report the program sends itself answers until the next program's first report, and then the published state again", new[]
+            {
+                Do("pidstate 6 0x02"), Ask(0x14, 64, "140602"),
+                Extended("140715"), Data("1122"), Ask(0x14, 64, "140715"), Ask(0x01, 64, "011122"),
+                Do("pidstate 7 0x20"), Ask(0x14, 64, "140715"),
+                Do("sdkexit"), Ask(0x14, 64, "140715"),
+                Data("3344"), Ask(0x14, 64, "140710"), Ask(0x01, 64, "013344"),
+            }),
+            new("polled-pid-sidewinder", "sidewinder", "the SideWinder Force Feedback 2's PID State report 2, flags first, its index above Effect Playing, and no report 0x14", new[]
+            {
+                Ask(0x02, 3, "020000"),
+                Do("pidstate 5 0x13"), Ask(0x02, 64, "02130A"),
+                Do("pidstate 5 0x33"), Ask(0x02, 64, "02130B"),
+                Do("pidstate 127 0x0C"), Ask(0x02, 64, "020CFE"),
+                Ask(0x01, 64, Refused), Ask(0x14, 64, Refused),
+                Feature(0x11, ""), Feature(0x13, NoDevice),
+            }),
+            new("polled-pid-huge", "pid-huge", "a PID State report whose items the descriptor puts past any report's length: no published state in it, nothing written past it", new[]
+            {
+                Do("pidstate 127 0x3F"), Ask(0x14, 64, Refused), Data("1122"), Ask(0x14, 64, Refused), Ask(0x01, 64, "011122"),
+            }),
+            // A program that publishes PID state on such a profile changes
+            // nothing: the reports are the DualShock 4's.
+            new("feature-own-11", "ds4", "feature reports 0x11, 0x13 and 0x14 on a descriptor without the PID page fail when no answer covers them", new[]
+            {
+                Feature(0x11, Refused), Feature(0x13, Refused), Feature(0x14, Refused),
+                Do("pidstate 5 0x13"),
+                Feature(0x11, Refused), Feature(0x13, Refused), Feature(0x14, Refused),
+            }),
+            new("polled-pid-unread", "keys-cut", "a descriptor whose walk stops early and that declares no input report 0x14: 0x14 stays the PID State report", new[]
+            {
+                Ask(0x14, 3, "140000"),
+                Do("pidstate 5 0x13"), Data(Fill(0xA1, 20)),
+                Ask(0x14, 64, "140513"), Ask(0x01, 64, Report(0x01, 21, 0xA1)),
+            }),
+            new("polled-own-unread", "wheel-cut", "one that declares an input report 0x14 before that point: the device's own", new[]
+            {
+                Ask(0x14, 64, Refused),
+                Extended(Report(0x14, 64, 0xE1)), Data(Fill(0xD1, 14)),
+                Ask(0x14, 64, Report(0x14, 64, 0xE1)), Ask(0x07, 64, Report(0x07, 15, 0xD1)),
+            }),
+            new("polled-padded", "ds", "a report the data lane sends longer than the descriptor declares: its declared length", new[]
+            {
+                Data(Fill(0xA1, 9)),
+                Ask(0x01, 10, Report(0x01, 10, 0xA1)), Ask(0x01, 78, Report(0x01, 10, 0xA1)), Ask(0x31, 78, Refused),
+                Extended(Report(0x31, 78, 0xF1)),
+                Ask(0x31, 78, Report(0x31, 78, 0xF1)), Ask(0x01, 78, Report(0x01, 10, 0xA1)),
+            }),
+            // Report 05 is still unread when the program ends, so it goes
+            // out ahead of the release frames. Nothing releases it, and its
+            // last report stands.
+            new("polled-release", "keys", "after a program's end each released report answers its release frame, and one with none its last", new[]
+            {
+                Do("read 64"), Data(Fill(0xA1, 20)), Do("read 64"), Extended(Report(0x02, 5, 0xB1)), Extended(Report(0x05, 10, 0xC1)),
+                Do("release " + Report(0x01, 21, 0)), Do("release " + Report(0x02, 5, 0)),
+                Ask(0x01, 64, Report(0x01, 21, 0xA1)), Ask(0x02, 64, Report(0x02, 5, 0xB1)),
+                Do("sdkexit"),
+                Ask(0x01, 64, Report(0x01, 21, 0)), Ask(0x02, 64, Report(0x02, 5, 0)), Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x03, 64, Refused),
+                Do("read 64"), Do("read 64"), Do("read 64"),
+                Ask(0x01, 64, Report(0x01, 21, 0)), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+            }, new[] { Report(0x01, 21, 0xA1), Report(0x02, 5, 0xB1), Report(0x05, 10, 0xC1), Report(0x01, 21, 0), Report(0x02, 5, 0) }),
+            // Between a zeroed section and the next program's first report
+            // the data lane's report is all zero, as at v2.0.3.
+            new("polled-zeroed", "keys", "a zeroed section: the data lane's report is all zero and the others are refused, until the next program's first report", new[]
+            {
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)),
+                Do("sdkmap"),
+                Ask(0x01, 64, Report(0x01, 21, 0)), Ask(0x02, 64, Refused),
+                Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x01, 64, Refused), Ask(0x02, 64, Refused), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+            }),
+            // The input event comes before the owner pipe in the worker's
+            // wait, so a next program's frame can be read before the end of
+            // the last one is handled. The release frame is the next
+            // program's: its SDK zeroed the last one's away.
+            new("polled-next-early", "keys", "a next program's frame read before the last one's end is handled answers after it, beside that program's next frame", new[]
+            {
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)), Do("release " + Report(0x01, 21, 0)),
+                Do("sdkexitqueued"), Do("sdkmapqueued"), Do("release " + Report(0x05, 10, 0)),
+                Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x01, 64, Refused), Ask(0x02, 64, Refused),
+                Do("turn"),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x01, 64, Refused), Ask(0x02, 64, Refused),
+                Extended(Report(0x02, 5, 0xB2)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x02, 64, Report(0x02, 5, 0xB2)), Ask(0x01, 64, Refused),
+            }),
+            new("polled-next-early-zeroed", "keys", "the same after the worker has read the zeroed section", new[]
+            {
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)),
+                Do("sdkexitqueued"), Do("sdkmap"),
+                Ask(0x01, 64, Report(0x01, 21, 0)), Ask(0x02, 64, Refused),
+                Extended(Report(0x05, 10, 0xC1)), Extended(Report(0x02, 5, 0xB2)),
+                Do("turn"), Data(Fill(0xA2, 20)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x02, 64, Report(0x02, 5, 0xB2)), Ask(0x01, 64, Report(0x01, 21, 0xA2)),
+            }),
+            // The last program's own frame, read once its pipe has closed:
+            // its SDK's zeroing has not happened, so the frame is its own.
+            new("polled-last-late", "keys", "the last program's frame read before its end is handled is released with it", new[]
+            {
+                Data(Fill(0xA1, 20)), Do("release " + Report(0x02, 5, 0)),
+                Do("sdkexitqueued"), Extended(Report(0x02, 5, 0xB1)),
+                Ask(0x02, 64, Report(0x02, 5, 0xB1)), Ask(0x01, 64, Report(0x01, 21, 0xA1)),
+                Do("turn"),
+                Ask(0x02, 64, Report(0x02, 5, 0)), Ask(0x01, 64, Report(0x01, 21, 0xA1)),
+                Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x02, 64, Refused), Ask(0x01, 64, Refused), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+            }),
+        };
+        // A program from 2.1.0 on counts from above the SeqNo the last one
+        // left, and one before it from 0.
+        foreach (var (stream, count, start) in new[] { ("polled-next-above", "counts on", ""), ("polled-next-from-zero", "counts from 0", "sdkrestart") })
+            cases.Add(new(stream, "keys", $"a next program that {count}: the last one's reports answer until its first report, which ends them all", new[]
+            {
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)),
+                Do("sdkexit"),
+                Ask(0x01, 64, Report(0x01, 21, 0xA1)), Ask(0x02, 64, Report(0x02, 5, 0xB1)),
+                Do(start), Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x01, 64, Refused), Ask(0x02, 64, Refused), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+                Extended(Report(0x02, 5, 0xB2)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x02, 64, Report(0x02, 5, 0xB2)),
+            }));
+
+        string plan = Block("polled", keys, config[keys.Id], "keys") + Block("polled", xbox, config[xbox.Id], "xbox")
+            + Block("polled", wheel, config[wheel.Id], "wheel") + Block("polled", wheel, Cut(wheel), "wheel-cut")
+            + Block("polled", keys, Cut(keys), "keys-cut") + Block("polled", rumble, config[rumble.Id], "rumble")
+            + Block("polled", ds, config[ds.Id], "ds") + Block("polled", sidewinder, config[sidewinder.Id], "sidewinder")
+            + Block("polled", ds4, config[ds4.Id], "ds4") + Block("polled", pid, config[pid.Id], "pid")
+            + Block("polled", pid, hugeValues, "pid-huge");
+        string script = string.Concat(cases.Select(k => $"stream {k.Stream}\nversion tag-own\ndevice {k.Device} 0 driver\n"
+            + string.Concat(k.Steps.Where(s => s.Line.Length > 0).Select(s => s.Line + "\n")) + "remove\n"));
+
+        var t = RunScript(tree, plan, script, work, "polled-tree");
+        foreach (var k in cases)
+        {
+            var (ok, detail) = Polled(k, t);
+            c.Check(k.Name, ok, detail);
+        }
+        var o = RunScript(oracle, plan, script, work, "polled-oracle");
+        var passed = cases.Where(k => Polled(k, o).Ok).Select(k => k.Name).ToList();
+        c.Check($"9bd6279's driver fails each of these {cases.Count} cases", passed.Count == 0,
+                passed.Count == 0 ? "" : $"it passes: {string.Join("; ", passed)}");
+    }
+
+    /// <summary>A case's answers against its steps, request by request, and
+    /// its reads.</summary>
+    static (bool Ok, string Detail) Polled(PolledCase k, Dictionary<string, List<(string Tag, byte[] Data)>> run)
+    {
+        static string Answer(byte[] x) => Status(x) == 0
+            ? Convert.ToHexString(Body(x)[..Math.Min((int)Info(x), Body(x).Length)]) : Status(x).ToString("X8");
+        static string Cut(string s) => s.Length <= 12 ? s : $"{s[..8]}... ({s.Length / 2} bytes)";
+        if (!run.TryGetValue(k.Stream, out var outs)) return (false, "the run has no such stream");
+        var asked = k.Steps.Where(s => s.Want != null).ToList();
+        var got = outs.Where(o => o.Tag is "getinput" or "getfeature").Select(o => Answer(o.Data)).ToList();
+        if (got.Count != asked.Count) return (false, $"{got.Count} answers to {asked.Count} requests");
+        for (int i = 0; i < got.Count; i++)
+            if (got[i] != asked[i].Want)
+                return (false, $"request {i + 1}, {asked[i].Line}: {Cut(got[i])}, not {Cut(asked[i].Want!)}");
+        if (k.Reads != null)
+        {
+            var reads = Of(outs, "read").Select(Answer).ToList();
+            if (!reads.SequenceEqual(k.Reads))
+                return (false, $"reads {string.Join(" ", reads.Select(Cut))}, not {string.Join(" ", k.Reads.Select(Cut))}");
+        }
+        return (true, $"{got.Count} answers");
     }
 
     // ── plans and scripts ────────────────────────────────────────────────
@@ -275,6 +590,31 @@ internal static class FeatureContract
 
     // ── the Sony matrix ──────────────────────────────────────────────────
 
+    /// <summary>9bd6279's outputs as the tree has them on a descriptor
+    /// without the PID page. That driver served the PID block on any
+    /// descriptor: a GET_FEATURE of 0x11 that no answer covers succeeded
+    /// with nothing written, and one of 0x13 failed with
+    /// STATUS_NO_SUCH_DEVICE. Both fail with STATUS_NOT_SUPPORTED now, and
+    /// nothing else may differ.</summary>
+    static List<(string Tag, byte[] Data)> WithoutPid(List<(string Tag, byte[] Data)> outs, List<byte> ids, ref int moved)
+    {
+        const uint NoSuchDevice = 0xC000000E;
+        var list = new List<(string Tag, byte[] Data)>(outs);
+        int request = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i].Tag != "getfeature") continue;
+            byte id = ids[request++ / 66];
+            byte[] x = list[i].Data;
+            if (!(id == 0x11 && Status(x) == 0 && Info(x) == 0) && !(id == 0x13 && Status(x) == NoSuchDevice)) continue;
+            x = (byte[])x.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(x.AsSpan(4), NotSupported);
+            list[i] = (list[i].Tag, x);
+            moved++;
+        }
+        return list;
+    }
+
     static void Matrix(Checks c, IReadOnlyList<ControllerProfile> catalog, string keptPlan, string tree, string oracle, string work)
     {
         var kept = PlanValues(keptPlan);
@@ -290,6 +630,8 @@ internal static class FeatureContract
         var script = new StringBuilder();
         var tScript = new StringBuilder();
         var subjects = sony.Select(p => (p, Group: "sony")).Append((control, Group: "control")).ToList();
+        foreach (var (p, _) in subjects)
+            if (UsbipEmulatedDevice.PidCandidatesFor(p.GetDescriptorBytes()) != null) throw new InvalidOperationException($"{p.Id} has PID reports");
         string? mutated = null;
         foreach (var (p, group) in subjects)
         {
@@ -324,7 +666,7 @@ internal static class FeatureContract
         }
         var o = RunScript(oracle, oPlan.ToString(), script.ToString(), work, "matrix-oracle");
         var t = RunScript(tree, tPlan.ToString(), tScript.ToString(), work, "matrix-tree");
-        int same = 0, outputs = 0;
+        int same = 0, outputs = 0, moved = 0;
         var differ = new List<string>();
         // A descriptor that declares no feature report has every GET_FEATURE
         // refused by HidClass before a driver sees it (commit 1c126ed), so
@@ -345,7 +687,7 @@ internal static class FeatureContract
                 else differ.Add($"{name}: the tree answers a GET on a descriptor with no feature report");
                 continue;
             }
-            var a = Compared(os);
+            var a = Compared(WithoutPid(os, MatrixIds(subjects.First(x => x.Item1.Id == name.Split('/')[1]).Item1), ref moved));
             var b = Compared(ts);
             int at = Enumerable.Range(0, Math.Min(a.Count, b.Count)).FirstOrDefault(i => a[i].Tag != b[i].Tag || !a[i].Data.AsSpan().SequenceEqual(b[i].Data), -1);
             int opensA = os.Count(x => x.Tag == "registry.open"), opensB = ts.Count(x => x.Tag == "registry.open");
@@ -357,6 +699,8 @@ internal static class FeatureContract
         c.Check($"9bd6279's Sony table and the tree's FeatureAnswers under the contract agree on every stream of the matrix whose descriptor declares a feature report",
                 differ.Count == 0 && o.Count == t.Count && o.Count == subjects.Sum(s => s.Group == "control" ? 1 : 6) && same > 0,
                 $"{same} identical, {outputs} outputs compared, {differ.Count} differ");
+        c.Check("among them are the feature reports 0x11 and 0x13 of a device without the PID page, which that driver took for the PID block's", moved > 0,
+                $"{moved} answers");
         c.Check($"on {string.Join(" and ", unreachable.OrderBy(x => x, StringComparer.Ordinal))}, whose descriptors declare no feature report, the tree answers no GET and publishes nothing",
                 refusedAll.Count == unreachable.Count * 6, $"{refusedAll.Count} streams");
 
@@ -500,7 +844,8 @@ internal static class FeatureContract
         s.Append("stream extended\nversion tag-own\ndevice ds0 0 driver\n")
          .Append($"read 78\nframe - {Ext(0x31, 78)}\nread 78\nframe - {Ext(0x31, 77)}\nframe - {Ext(0x32, 78)}\nremove\n");
         s.Append("stream cached\nversion tag-own\ndevice ds-cached31 0 driver\n")
-         .Append($"frame 0102030405060708 -\ngetinput 01 78 01\nframe - {Ext(0x31, 78)}\ngetinput 01 78 01\nframe 0102030405060708 -\ngetinput 01 78 01\nremove\n");
+         .Append($"frame 0102030405060708 -\ngetinput 31 78 -\ngetinput 01 78 -\nframe - {Ext(0x31, 78)}\ngetinput 31 78 -\n")
+         .Append("frame 0102030405060708 -\ngetinput 31 78 -\ngetinput 01 78 -\nremove\n");
         s.Append("stream xbox-after-ds\nversion tag-own\ndevice xbox-after-ds 0 driver\n").Append(Asks(0x05, 0x09, 0x20)).Append("remove\n");
         // A program that starts again on the index while the device stays:
         // the worker idles into a recycle, and the new program writes two
@@ -790,12 +1135,13 @@ internal static class FeatureContract
             bool ok = reads.Count == 1 && Info(reads[0]) == 78 && Body(reads[0])[0] == 0x31;
             return (ok, string.Join(" ", reads.Select(x => $"{Info(x)}:{(Info(x) > 0 ? Body(x)[0].ToString("X2") : "-")}")));
         });
-        Add("with CachedInputReportIds 31 the polled GET_INPUT_REPORT answers the last 0x31 frame, never a 0x01 frame", () =>
+        Add("with CachedInputReportIds 31 GET_INPUT_REPORT of 0x31 is refused before a 0x31 frame, then answers it, a later 0x01 frame aside, and 0x01 is refused", () =>
         {
             var g = Of(r["cached"], "getinput");
-            bool ok = g.Count == 3 && Status(g[0]) == NotSupported && Status(g[1]) == 0 && Body(g[1])[0] == 0x31
-                   && Status(g[2]) == 0 && Body(g[2])[0] == 0x31;
-            return (ok, string.Join(" ", g.Select(x => Status(x) == 0 ? Body(x)[0].ToString("X2") : Status(x).ToString("X8"))));
+            bool Is31(byte[] x) => Status(x) == 0 && Info(x) == 78 && Body(x)[0] == 0x31;
+            bool ok = g.Count == 5 && Status(g[0]) == NotSupported && Status(g[1]) == NotSupported && Is31(g[2]) && Is31(g[3])
+                   && Status(g[4]) == NotSupported;
+            return (ok, string.Join(" ", g.Select(x => Status(x) == 0 ? $"{Body(x)[0]:X2}:{Info(x)}" : Status(x).ToString("X8"))));
         });
         Add("the key dualsense-bt then xbox-360-wired leave on one index answers 0x05, 0x09 and 0x20 with no Sony byte", () =>
         {

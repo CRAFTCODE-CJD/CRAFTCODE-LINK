@@ -388,11 +388,17 @@ function createHidmaestroDriverBridge() {
         finish({ok: false, code: 'SPAWN_ERROR', exitCode: null, stdout, stderr, error: String(error?.message || error)});
         return;
       }
-      timer = setTimeout(() => {
-        try { child.kill(); } catch {}
-        finish({ok: false, code: 'TIMEOUT', exitCode: null, stdout, stderr});
-      }, timeoutMs);
-      timer.unref?.();
+      // timeoutMs <= 0 disables the timer (used by the UAC action: the outer
+      // PowerShell waits for the elevated child, and killing it at 5 minutes
+      // used to leave the elevated installer running while busy/temp were
+      // cleared, allowing a second concurrent install/uninstall).
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          finish({ok: false, code: 'TIMEOUT', exitCode: null, stdout, stderr});
+        }, timeoutMs);
+        timer.unref?.();
+      }
       child.stdout?.on('data', chunk => { if (stdout.length < 1024 * 1024) stdout += chunk.toString('utf8'); });
       child.stderr?.on('data', chunk => { if (stderr.length < 64 * 1024) stderr += chunk.toString('utf8'); });
       child.on('error', error => finish({ok: false, code: 'SPAWN_ERROR', exitCode: null, stdout, stderr, error: String(error?.message || error)}));
@@ -452,7 +458,9 @@ function createHidmaestroDriverBridge() {
           consentRef: consentReference, resultPath, powerShellPath,
         });
         const encoded = Buffer.from(launcherScript, 'utf16le').toString('base64');
-        const run = await runProcess(powerShellPath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {timeoutMs: 300000});
+        // 30 min hard cap: the UAC prompt and driver PnP can legitimately take
+        // minutes; busy stays set until the elevated child really finishes.
+        const run = await runProcess(powerShellPath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {timeoutMs: 1800000});
         if (run.code === 'TIMEOUT' || run.code === 'SPAWN_ERROR') {
           await probe();
           return {ok: false, code: run.code, backend: {...cached}};

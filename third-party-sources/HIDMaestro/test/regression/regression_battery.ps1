@@ -2469,9 +2469,11 @@ function Scenario-Valve-Raw-Path {
 # stamps it into the pre-registration property state AND restarts the
 # main devnode once in step 5. Three fresh cycles assert one Gamepad,
 # one RawGameController, one XUSB interface, XInput intact, and the
-# 10-button descriptor unchanged (the xinputhid synthesis trap). Thirty
-# quick create-and-dispose cycles under one identity key then assert that
-# no XInput slot reads connected again after Dispose returns.
+# 10-button descriptor unchanged (the xinputhid synthesis trap). A fourth
+# asserts the same while another program has the new pad open, so that
+# Windows refuses the restart. Thirty quick create-and-dispose cycles under
+# one identity key then assert that no XInput slot reads connected again
+# after Dispose returns.
 function Scenario-Xusb-Wgi-Single {
     $probe = Resolve-ProbeBinary 'xusb_wgi_single_check' 'XusbWgiSingleCheck.exe'
     $p = Start-Process -FilePath $probe -PassThru -NoNewWindow
@@ -2814,13 +2816,15 @@ function Scenario-Json-Parity {
 # remove wait for the helper by the steps it prints, up to the SDK's bound to
 # reach its close and 8 s for the close, run it once, and name why they
 # failed, with the HRESULT, and that the deploy's pnputil adds get Windows'
-# device installation time-out and fail when stopped. Its slow helper runs
-# at scale 0.25, 5 s.
+# device installation time-out and fail when stopped. It shows as well that
+# the removal of HIDMaestro's packages waits for this process's cleanup of
+# removed devices' records, and runs a delete again when a record went during
+# it. Its slow helper runs at scale 0.25, 5 s.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
     Invoke-Probe -Dir 'swd_bound_check' -Exe 'SwdBoundCheck.exe' -Arguments '0.25' `
-                 -Message 'a software device create or remove stopped hmswd.exe before the SDK''s bounds, ran it more than once, or misstated why it failed, or a stopped pnputil add passed (see probe stdout)'
+                 -Message 'a software device create or remove stopped hmswd.exe before the SDK''s bounds, ran it more than once, or misstated why it failed, a stopped pnputil add passed, or a package delete ran into the cleanup of removed devices (see probe stdout)'
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' `
                  -Message 'PnP notifications stopped reaching the SDK''s waits (see probe stdout)' -SkipCodes 2
 }
@@ -3710,6 +3714,15 @@ function Get-MissingPrerequisites {
     if ((Wants 'S73_*', 'S101_*') -and -not $Facts.NoSandbox) {
         foreach ($p in @(Get-Process WindowsSandboxServer -ErrorAction SilentlyContinue)) {
             $missing.Add(('no Windows Sandbox server running: WindowsSandboxServer ({0}) runs, and every elevated sandbox start fails beside an unelevated one: S73, S101' -f $p.Id))
+        }
+    }
+
+    # A running Steam client opens every virtual Steam controller and writes
+    # settings of its own. On the 2026 one they turn off the motion S53 reads
+    # through SDL. The scenarios that need the client start it themselves.
+    if (Wants 'S53_*') {
+        foreach ($p in @(Get-Process steam -ErrorAction SilentlyContinue)) {
+            $missing.Add(('no Steam client running: steam ({0}) runs, and a running client turns off the motion S53 reads' -f $p.Id))
         }
     }
 

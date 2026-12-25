@@ -33,7 +33,7 @@ func verifyBuildInventory(root string) error {
 	if len(inventory) == 0 {
 		return nil
 	}
-	if len(inventory) > 128 { // src/install-integrity.cjs
+	if len(inventory) > 132 { // src/install-integrity.cjs
 		return inconsistentPayload
 	}
 	names, err := paths()

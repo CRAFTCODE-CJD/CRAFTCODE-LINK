@@ -13,16 +13,16 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$StageRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\devicehost-build',
-    [string]$OutDir = 'C:\Users\Admin\AppData\Local\Temp\opencode\devicehost-out',
-    [string]$ForkStageRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\hidmaestro-poc-build\third-party-sources\HIDMaestro',
+    [string]$StageRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\devicehost-build'),
+    [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\devicehost-out'),
+    [string]$ForkStageRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\hidmaestro-poc-build\third-party-sources\HIDMaestro'),
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
-    [string]$DotnetRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\dotnet10',
-    [string]$WdkRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\wdk-nuget\microsoft.windows.wdk.x64.10.0.26100.6584\c',
-    [string]$NugetPackages = 'C:\Users\Admin\AppData\Local\Temp\opencode\nuget-packages',
-    [string]$DotnetHome = 'C:\Users\Admin\AppData\Local\Temp\opencode\dotnet-home',
-    [string]$StampTime = '2026-12-23T20:05',
+    [string]$DotnetRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\dotnet10'),
+    [string]$WdkRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\wdk-nuget\microsoft.windows.wdk.x64.10.0.26100.6584\c'),
+    [string]$NugetPackages = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\nuget-packages'),
+    [string]$DotnetHome = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\dotnet-home'),
+    [string]$StampTime = '',
     [switch]$SkipNative
 )
 
@@ -62,7 +62,7 @@ $env:HMSkipUsbip = 'true'
 $env:HMSkipOpenVr = 'true'
 $env:HMRuntimeProfileAllowlist = 'true'
 $env:HM_WDK_ROOT = $WdkRoot
-$env:HM_STAMP_TIME = $StampTime
+if ($StampTime) { $env:HM_STAMP_TIME = $StampTime } else { Remove-Item Env:HM_STAMP_TIME -ErrorAction SilentlyContinue }
 $env:DOTNET_ROOT = $DotnetRoot
 $env:PATH = $DotnetRoot + ';' + $env:PATH
 $env:DOTNET_CLI_HOME = $DotnetHome

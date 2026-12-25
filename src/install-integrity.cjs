@@ -129,7 +129,9 @@ const files=Object.freeze({
   'resources/app/src/direct/media-keys.cjs':['application-source',miB],
   'resources/app/bin/link-peer-turn.exe':['media-helper',64*miB],
   'resources/app/src/game-capture.cjs':['application-source',miB],
+  'resources/app/src/capture-events.cjs':['application-source',miB],
   'resources/app/src/renderer/game-capture.mjs':['application-source',miB],
+  'resources/app/src/renderer/capture-media.mjs':['application-source',miB],
   'resources/app/bin/link-wgc.node':['play-helper',64*miB],
   'resources/app/bin/link-overlay.exe':['play-helper',64*miB],
   'resources/app/bin/link-audio.exe':['audio-helper',64*miB],
@@ -195,7 +197,7 @@ async function digestFile(root,relative,max,expected){
 async function buildIntegrityManifest(root){
   root=await fs.realpath(root);
   // The maintenance helper embeds one additional record for BUILD-INFO.json.
-  if(Object.keys(files).length+1>128)throw invalid(); // installer/care/integrity.go
+  if(Object.keys(files).length+1>132)throw invalid(); // installer/care/integrity.go
   const inventory={};
   for(const [name,[,max]] of Object.entries(files))inventory[name]=await digestFile(root,name,max);
   return {schema:1,files:inventory};

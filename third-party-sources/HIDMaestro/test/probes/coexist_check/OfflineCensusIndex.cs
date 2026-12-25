@@ -113,9 +113,9 @@ internal static partial class Program
         }
 
         Check("OF13: OwnerCensus.Build, reading ledger holders, DeviceParametersOpener and IndicesInUse exist",
-              record != null && build != null && build.GetParameters().Length == 6 && opener != null && inUse != null,
+              record != null && build != null && build.GetParameters().Length == 7 && opener != null && inUse != null,
               build == null ? "no Build" : $"Build takes {build.GetParameters().Length} parameters");
-        if (record == null || build == null || build.GetParameters().Length != 6 || opener == null || inUse == null) return;
+        if (record == null || build == null || build.GetParameters().Length != 7 || opener == null || inUse == null) return;
 
         const string root = @"Software\HIDMaestroCoexistOF13";
         const string enumPath = root + @"\Enum";
@@ -163,7 +163,7 @@ internal static partial class Program
             }
             object BuildWith(Array records, Func<int, bool> legacyOn, (int Pid, int Index)[] holders, Array? recordsAfter, params string[] ids) =>
                 build.Invoke(null, new[] { (object)ids, open, records, legacyOn,
-                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders), RecordsRead(recordsAfter ?? records) })!;
+                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders), RecordsRead(recordsAfter ?? records), null })!;
             // The same with the two reads as calls whose answers depend on
             // what was called before, as on a machine where another program
             // writes or deletes its record and holders between them.
@@ -176,7 +176,7 @@ internal static partial class Program
             }
             object BuildCalls(Func<(int Pid, int Index)[]> holders, Func<Array> recordsAfter, params string[] ids) =>
                 build.Invoke(null, new[] { (object)ids, open, noRecords, (Func<int, bool>)(_ => false),
-                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders()), RecordsCall(recordsAfter) })!;
+                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders()), RecordsCall(recordsAfter), null })!;
             object Build(Func<int, bool> legacyOn, params string[] ids) => BuildWith(noRecords, legacyOn, Array.Empty<(int, int)>(), null, ids);
             // One record of this release's, its owner live or not, listing a
             // controller on transport index 3, owned by process pid.
@@ -306,6 +306,27 @@ internal static partial class Program
             object noDevice = BuildWith(noRecords, _ => false, new[] { (foreignPid, 3) }, null, withValue);
             Check("OF13: control: with every index read, holders are not read and no floor is set",
                   Floor(noDevice) == 0, $"{Floor(noDevice)}, {Show(noDevice)}");
+            // One identity with devices on two indices, as a release through
+            // 2.4.2 left them when it made one beside the other. No pipe of
+            // these indices is held, so the group's owner is the dead
+            // record's or unknown, and each device keeps its own index. A
+            // third device whose index cannot be read stands with the first.
+            {
+                const string padOfTwo = @"ROOT\VID_045E&PID_028E&IG_00\HM_2222222222222222";
+                const string mouseOfTwo = @"SWD\VID_046D&PID_C08B\HM_2222222222222222";
+                const string unreadOfTwo = @"SWD\HIDMAESTRO\HM_2222222222222222";
+                using (var k = Registry.CurrentUser.CreateSubKey(Params(padOfTwo))) k.SetValue("ControllerIndex", 4001, RegistryValueKind.DWord);
+                using (var k = Registry.CurrentUser.CreateSubKey(Params(mouseOfTwo))) k.SetValue("ControllerIndex", 4002, RegistryValueKind.DWord);
+                using (Registry.CurrentUser.CreateSubKey(Params(unreadOfTwo))) { }
+                object two = Build(_ => false, unreadOfTwo, padOfTwo, mouseOfTwo);
+                var usedOfTwo = InUse(two);
+                object? g = Group(two, padOfTwo);
+                int At(string id) => g == null ? -9 : (int)group.GetMethod("IndexOf")!.Invoke(g, new object[] { id })!;
+                Check("OF13: one identity's devices on two indices keep both from use, each device on its own index, one with no index on the first",
+                      usedOfTwo.SetEquals(new[] { 4001, 4002 }) && At(padOfTwo) == 4001 && At(mouseOfTwo) == 4002 && At(unreadOfTwo) == 4001
+                      && Prop(g!, "Owner") == "Unknown" && Prop(g!, "ControllerIndex") == "4001",
+                      $"in use {string.Join(",", usedOfTwo)}, at {At(padOfTwo)}, {At(mouseOfTwo)}, {At(unreadOfTwo)}, {Show(two)}");
+            }
             object readable = Build(_ => true, withValue);
             Check("OF13: control: with every index read, no program is looked for and no floor is set",
                   Floor(readable) == 0 && Prop(readable, "UnplacedLegacyProgram") == "False", $"{Floor(readable)}, {Show(readable)}");

@@ -274,6 +274,7 @@ class V2Runtime {
     }
     this.supervisorStart=null;
     this.hostChain=Promise.resolve();
+    this.pollQueued=false;
     this.lastBeat=new Map();
     this.fence=0;
     this.lastLegacy=null;
@@ -1130,10 +1131,35 @@ class V2Runtime {
       }catch{}
       return Promise.resolve();
     }
+    // Heartbeats are sent synchronously on every poll tick, outside hostChain:
+    // they never depend on backend effects, and queueing them behind a slow
+    // create/apply (supervisor.flush() waits the whole #tail) starved active
+    // grants into HEARTBEAT_TIMEOUT. Transport state is plain JS, so this
+    // cannot race the serialized host tasks.
+    const now=this.now();
+    let beatChanged=false;
+    for(const entry of [...this.transports.values()]){
+      if(!entry.transport||entry.transport.closed){this.lastBeat.delete(entry.peer);continue;}
+      let grant=null;try{grant=entry.transport.endpoint.grant;}catch{grant=null;}
+      if(grant&&grant.state==='active'){
+        const last=this.lastBeat.get(entry.peer)??-Infinity;
+        if(now-last>=80){
+          this.lastBeat.set(entry.peer,now);
+          let beat=null;try{beat=entry.transport.heartbeat();}catch{beat=null;}
+          if(beat&&beat.ok&&beat.outbox&&beat.outbox.length){
+            this.#sendPackets(entry.peer,entry.channelId,beat.outbox);
+            beatChanged=true;
+          }
+        }
+      }else this.lastBeat.delete(entry.peer);
+    }
+    if(beatChanged)this.emitStatus();
+    if(this.pollQueued)return Promise.resolve();
+    this.pollQueued=true;
     return this.#enqueueHost(async()=>{
+      this.pollQueued=false;
       if(this.closed)return;
       let changed=false;
-      const now=this.now();
       for(const entry of [...this.transports.values()]){
         if(entry.transport.closed)continue;
         let p=null;
@@ -1144,22 +1170,6 @@ class V2Runtime {
           changed=true;
         }
         if(p&&(p.watchdog||p.metrics))changed=true;
-        const grant=entry.transport.endpoint.grant;
-        if(grant&&grant.state==='active'){
-          const last=this.lastBeat.get(entry.peer)??-Infinity;
-          if(now-last>=80){
-            this.lastBeat.set(entry.peer,now);
-            let beat=null;
-            try{beat=entry.transport.heartbeat();}catch{beat=null;}
-            if(beat&&beat.ok&&beat.outbox&&beat.outbox.length){
-              const flushed=await this.#flushBackend();
-              if(!flushed.ok)await this.#failClosed(entry,flushed);else {
-                this.#sendPackets(entry.peer,entry.channelId,beat.outbox);
-                changed=true;
-              }
-            }
-          }
-        }else this.lastBeat.delete(entry.peer);
       }
       if(changed)this.emitStatus();
     });
@@ -1209,7 +1219,10 @@ class V2Runtime {
     this.transports.clear();this.guest=null;
     const finish=(async()=>{
       try{
-        if(this.supervisor&&typeof this.supervisor.close==='function')closeResult=await this.supervisor.close({emergency:true,timeoutMs:350});
+        // Lifecycle teardown (PnP destroy) can take seconds; 350 ms killed
+        // DeviceHost mid-destroy and left emergencyStop unconfirmed. The
+        // supervisor still bounds the wait and the client caps emergencyStop.
+        if(this.supervisor&&typeof this.supervisor.close==='function')closeResult=await this.supervisor.close({emergency:true,timeoutMs:2500});
         else if(this.backend&&typeof this.backend.close==='function'){try{closeResult=this.backend.close();}catch{}}
       }catch{closeResult={ok:false};}
       return closeResult;
@@ -1356,8 +1369,11 @@ function playIPC({handle,route,emit,focused,shortcut,now=()=>performance.now(),o
       next={...legacy,overlay:overlayState,hotkey:hotkeyInfo(),role:roleOf()||legacy.role,backend:backendStatus()};
     }
     snapshot=next;
-    if(roleOf()==='host'){if(!snapshot.peers.some(row=>row.grant))unregister();}
-    else if(!snapshot.peers.some(row=>row.grant))unregister();
+    // Safety stop (Ctrl+Shift+F9) is registered on both sides while any grant
+    // row exists. Previously register() was only called from offer(), so a
+    // guest in pad/mouse mode had no global emergency stop at all.
+    if(snapshot.peers.some(row=>row.grant))register();
+    else unregister();
     emit({type:'play-status',snapshot});
   }
   function ensureTimer(){

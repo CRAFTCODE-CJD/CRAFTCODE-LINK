@@ -296,18 +296,18 @@ internal static class OwnerSweep
         // release.
         WinUsbBinding.StopKeepingAll();
         Usbip.UsbipBackend.DetachOwn();
-        var groups = census.Devices.Where(d => d.Owner == OwnerCensus.Owner.Self).ToList();
+        var groups = OwnGroups(census, own);
         if (groups.Count > 0)
         {
-            DeviceOrchestrator.SignalStopEvents(groups.Where(g => g.ControllerIndex >= 0).Select(g => g.ControllerIndex).ToHashSet());
+            DeviceOrchestrator.SignalStopEvents(groups.SelectMany(g => g.Indices).ToHashSet());
             int unsettled = 0;
             RemoveGroups(groups, g =>
             {
                 bool settled = false;
                 try
                 {
-                    settled = RemoveGroup(g, refusals: null);
-                    if (settled && g.ControllerIndex >= 0) DeviceOrchestrator.DeleteInstanceConfig(g.ControllerIndex);
+                    settled = RemoveGroup(g, refusals: null, _ => true);
+                    if (settled) foreach (int n in g.Indices) DeviceOrchestrator.DeleteInstanceConfig(n);
                 }
                 finally { if (!settled) unsettled++; }
             });
@@ -348,6 +348,20 @@ internal static class OwnerSweep
         return true;
     }
 
+    /// <summary>What the exit removes: this process's device groups, each
+    /// with the devices on the transport indices of the controllers
+    /// <paramref name="own"/> lists, and those whose index could not be read.
+    /// A device under one of its identities on another index is another
+    /// program's, a running v1.12.0 one's or a closed one's, and stays for
+    /// the next sweep, which reads that index's owner pipe.</summary>
+    internal static List<OwnerCensus.DeviceGroup> OwnGroups(OwnerCensus census, MachineClaims.OwnerRecord own)
+    {
+        var indices = own.Controllers.Select(c => c.TransportIndex).ToHashSet();
+        return census.Devices.Where(d => d.Owner == OwnerCensus.Owner.Self)
+            .Select(d => d.On(n => n < 0 || indices.Contains(n)))
+            .Where(d => d.InstanceIds.Count > 0).ToList();
+    }
+
     /// <summary>Called once <see cref="Reclaim"/> holds the claims of the
     /// device groups it is about to remove, before it signals or removes
     /// anything, with the number of groups. Coexistence probe section W sets
@@ -379,7 +393,7 @@ internal static class OwnerSweep
             .Where(d => d.Owner is OwnerCensus.Owner.Dead or OwnerCensus.Owner.DeadLegacy)
             .ToList();
         var liveIndices = new HashSet<int>(census.Devices
-            .Where(d => !candidates.Contains(d) && d.ControllerIndex >= 0).Select(d => d.ControllerIndex));
+            .Where(d => !candidates.Contains(d)).SelectMany(d => d.Indices));
         foreach (var r in census.Records)
             if (r.Live)
                 foreach (var c in r.Controllers) liveIndices.Add(c.TransportIndex);
@@ -398,7 +412,7 @@ internal static class OwnerSweep
             BeforeReclaimActs?.Invoke(targets.Count);
             if (targets.Count > 0)
             {
-                DeviceOrchestrator.SignalStopEvents(targets.Where(t => t.ControllerIndex >= 0).Select(t => t.ControllerIndex).ToHashSet());
+                DeviceOrchestrator.SignalStopEvents(targets.SelectMany(t => t.Indices).ToHashSet());
                 int unsettled = 0;
                 RemoveGroups(targets, group =>
                 {
@@ -486,16 +500,17 @@ internal static class OwnerSweep
     /// goes to <paramref name="refusals"/>.</summary>
     private static bool ReclaimGroup(OwnerCensus.DeviceGroup group, HashSet<int> liveIndices, DeviceManager.IRefusalMemory refusals)
     {
-        int index = group.ControllerIndex;
-        if (OwnerCensus.LegacyOwnerRuns(index, group.InstanceIds))
+        if (group.LegacyHeldIndex() is int held)
         {
-            DeviceOrchestrator.LogDiag($"    reclaim skipped {group.Key} index {index}: a v1.12.0 program holds the index now");
+            DeviceOrchestrator.LogDiag($"    reclaim skipped {group.Key} index {held}: a v1.12.0 program holds the index now");
             return true;
         }
-        DeviceOrchestrator.LogDiag($"    reclaim {group.Owner} {group.Key} index {index}: {string.Join(", ", group.InstanceIds)}");
-        if (!RemoveGroup(group, refusals)) return false;
-        if (index >= 0 && !liveIndices.Contains(index) && !OwnerCensus.LegacyOwnerRuns(index, group.InstanceIds))
-            DeviceOrchestrator.DeleteInstanceConfig(index);
+        DeviceOrchestrator.LogDiag($"    reclaim {group.Owner} {group.Key} index {string.Join(", ", group.ByIndex.Select(x => x.Index))}: {string.Join(", ", group.InstanceIds)}");
+        // The sweep holds the claim of every index the group is on.
+        if (!RemoveGroup(group, refusals, _ => true)) return false;
+        foreach (var (index, ids) in group.ByIndex)
+            if (index >= 0 && !liveIndices.Contains(index) && !OwnerCensus.LegacyOwnerRuns(index, ids))
+                DeviceOrchestrator.DeleteInstanceConfig(index);
         return true;
     }
 
@@ -532,7 +547,7 @@ internal static class OwnerSweep
                     _held[name] = (claim, 1);
                     taken.Add(name);
                 }
-                if (OwnerCensus.LegacyOwnerRuns(group.ControllerIndex, group.InstanceIds))
+                if (group.LegacyHeldIndex() != null)
                 {
                     foreach (string t in taken) ReleaseLocked(t);
                     return false;
@@ -563,7 +578,7 @@ internal static class OwnerSweep
         private static IEnumerable<string> Names(OwnerCensus.DeviceGroup group)
         {
             if (!group.Key.StartsWith('#')) yield return MachineClaims.IdentityPipeName(group.Key);
-            if (group.ControllerIndex >= 0) yield return MachineClaims.IndexPipeName(group.ControllerIndex);
+            foreach (int index in group.Indices) yield return MachineClaims.IndexPipeName(index);
         }
     }
 
@@ -590,16 +605,17 @@ internal static class OwnerSweep
     ///
     /// <para>A program that refuses the main node's removal query, as one
     /// that keeps its HID child open without watching it does, has the
-    /// device failed by its driver through the index's remove event
-    /// (DeviceManager.RemoveDevice). The index is this removal's to fail:
-    /// a sweep holds its claim, and the exit handler removes its own
-    /// controllers. A refusal that leaves the device goes to
+    /// device failed by its driver through the remove event of the index
+    /// that node is on (DeviceManager.RemoveDevice). An index is this
+    /// removal's to fail when <paramref name="holds"/> says so: a sweep and
+    /// the exit handler hold the claim of each, and the removal of a device a
+    /// dispose left that of its lease's index.
+    /// A refusal that leaves the device goes to
     /// <paramref name="refusals"/>: a sweep's, which the retry asks again
     /// (<see cref="RefusalRetry"/>), or the exit's, null.</para></summary>
-    private static bool RemoveGroup(OwnerCensus.DeviceGroup group, DeviceManager.IRefusalMemory? refusals)
+    private static bool RemoveGroup(OwnerCensus.DeviceGroup group, DeviceManager.IRefusalMemory? refusals, Func<int, bool> holds)
     {
         var removed = new List<string>();
-        int index = group.ControllerIndex;
         long left = DeviceManager.RemovalsLeftHere;
         foreach (string id in group.InstanceIds.OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
         {
@@ -608,8 +624,9 @@ internal static class OwnerSweep
             {
                 removed.AddRange(DeviceManager.ChildIdsOf(id));
                 bool root = id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase);
+                int index = group.IndexOf(id);
                 DeviceManager.RemoveDevice(id, timeoutMs: 120_000, fast: false, forceFallbacks: true,
-                    failDevice: root && index >= 0 ? () => SharedMemoryIO.RequestSurpriseRemovalOfIndex(index, TimeoutScale.Apply(2000)) : null,
+                    failDevice: root && index >= 0 && holds(index) ? () => SharedMemoryIO.RequestSurpriseRemovalOfIndex(index, TimeoutScale.Apply(2000)) : null,
                     refusals: refusals);
             }
             catch (DeviceManager.PnpLockBusyException)
@@ -627,6 +644,97 @@ internal static class OwnerSweep
         // nothing.
         if (DeviceManager.RemovalsLeftHere != left) return false;
         return AllGone(removed);
+    }
+
+    /// <summary>Removes again the devices a dispose of this process left on
+    /// <paramref name="index"/>, whose claims its kept lease holds
+    /// (<see cref="ControllerLease.ReleaseStayed"/>). True once they are
+    /// gone.</summary>
+    internal static bool RemoveStayed(OwnerCensus.DeviceGroup group, int index) =>
+        RemoveGroup(group, refusals: null, n => n == index);
+
+    /// <summary>Removes the devices a closed program left under the identity
+    /// a create has just leased (<see cref="ControllerLease.Leftover"/>),
+    /// except a ROOT device under <paramref name="ownParent"/>, the ID the
+    /// create gives its own parent, null when it makes none on the driver.
+    /// That one goes at the registration gate, as the parent's prior life. A
+    /// software device under that ID, an xinputhid pad's or a mouse's, goes
+    /// here, before the create counts the XInput slots in use.
+    ///
+    /// <para>An XUSB companion goes here, though the create's own has the
+    /// same ID. The one left has the hardware IDs of the closed program's
+    /// profile, and its driver read that profile's answers when it started.
+    /// A restart changes no hardware ID, and Windows refuses one of a
+    /// companion that a program has open, as any program that polls XInput
+    /// does. So the create makes its own.</para>
+    ///
+    /// <para>The sweep before a program's first create removes every such
+    /// device. A program killed after that sweep leaves one to a later create
+    /// of its key, and a profile whose devices have other IDs, as a mouse's
+    /// and a pad's do, used to meet it in one of two ways (2.4.2, 2026-12-24).
+    /// A ROOT create refused to run beside another ROOT device of its
+    /// identity and named a running program. Any other create came up beside
+    /// the old device, on the same transport index, which the lease takes
+    /// back too.</para>
+    ///
+    /// <para>The lease holds the identity's claim, so no program on this
+    /// release has a controller under it, and no sweep removes these devices
+    /// meanwhile. A v1.12.0 program takes no claim. One that started on an
+    /// index the devices record since the lease's census can have made its
+    /// own under the same IDs, so each index's owner pipe is read again
+    /// first, as a sweep reads it (<see cref="ReclaimGroup"/>). When a
+    /// program refuses the removal of a ROOT device, its driver is asked to
+    /// fail it, on the index the lease holds alone.</para></summary>
+    /// <exception cref="HMResourceInUseException">Such a device is still
+    /// there after its removal, as when a program has it open, or a v1.12.0
+    /// program runs on its index now. The message says why when hmswd.exe
+    /// could not remove a software device. The create has made
+    /// nothing.</exception>
+    /// <exception cref="InvalidOperationException">A software device's
+    /// removal needs hmswd.exe, and it could not be staged or
+    /// held.</exception>
+    internal static void RemoveLeftover(OwnerCensus.DeviceGroup leftover, int leasedIndex, string? ownParent)
+    {
+        var ids = leftover.InstanceIds
+            .Where(id => !(id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase)
+                           && string.Equals(id, ownParent, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ToList();
+        if (ids.Count == 0) return;
+        if (leftover.LegacyHeldIndex() is int held)
+        {
+            string on = leftover.ByIndex.First(x => x.Index == held).InstanceIds[0];
+            DeviceOrchestrator.LogDiag($"    {string.Join(", ", ids)} stays, and this create is refused: a v1.12.0 program holds index {held} now");
+            throw new HMResourceInUseException(
+                $"Transport index {held}, which the device {on} of this controller's identity is on, was taken during this create " +
+                "by a running program built on HIDMaestro 1.12.0. Close that program first, or create this controller with another key.",
+                $"transport index {held}", null);
+        }
+        foreach (string id in ids)
+        {
+            int index = leftover.IndexOf(id);
+            bool failable = id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) && index == leasedIndex;
+            DeviceOrchestrator.LogDiag($"    {id}, which a closed program left under this identity, goes before this create ({leftover.Owner}, index {index})");
+            DeviceManager.RemoveDevice(id, timeoutMs: 120_000, fast: false, forceFallbacks: true,
+                failDevice: failable ? () => SharedMemoryIO.RequestSurpriseRemovalOfIndex(leasedIndex, TimeoutScale.Apply(2000)) : null);
+            // A software device's close keeps its record, so the test is
+            // whether the device is still there.
+            if (!DeviceManager.InTree(id)) continue;
+            DeviceOrchestrator.LogDiag($"      {id} survived removal; refusing to create beside it");
+            // No program refuses a software device's close, so one that
+            // stays was not closed, or Windows has not finished with it, as
+            // it can while a program has its HID child open.
+            string why = !id.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)
+                ? "The usual cause is a program that has it open: close that program, or create this controller with another key."
+                : DeviceManager.CloseFailureOf(id) is { } failure
+                    ? failure + " Create the controller again, or create it with another key."
+                    : "It was closed, and Windows had not finished removing it when the wait for that ended. " +
+                      "Close any program that has it open and create the controller again, or create it with another key.";
+            string whose = leftover.Owner == OwnerCensus.Owner.Unknown
+                ? "which a program built on HIDMaestro 1.12.0 or older made under this controller's identity"
+                : "which a closed program left under this controller's identity";
+            throw new HMResourceInUseException($"The device {id}, {whose}, could not be removed. {why}", $"device {id}", null);
+        }
     }
 
     /// <summary>How long a sweep or the exit handler waits for each orphaned
@@ -687,6 +795,13 @@ internal static class OwnerSweep
     /// uninstalls and at most this much more. Half the exit's budget, so an
     /// exit that joins the cleanup outlasts it (<see cref="ExitWaitMs"/>).</summary>
     internal const int UninstallWaitBudgetMs = ExitWaitMs / 2;
+
+    /// <summary>How long a driver package removal waits for the phantom
+    /// cleanup (<see cref="WaitPhantomCleanup"/>). The cleanup's uninstalls,
+    /// one for each record, take time of their own beside the
+    /// <see cref="UninstallWaitBudgetMs"/> it spends waiting for
+    /// them.</summary>
+    internal const int PackageRemovalWaitMs = 60_000;
 
     /// <summary>What the last cleanup run of this process did, for the
     /// probe that times the first create behind it. Null before one ends.</summary>
@@ -825,6 +940,33 @@ internal static class OwnerSweep
         return false;
     }
 
+    /// <summary>Wait at most <paramref name="timeoutMs"/> for the phantom
+    /// cleanup of this process to end, before a step that Windows fails when
+    /// a device's record goes during it. A cleanup that is itself waiting for
+    /// a create of this process is not waited for, since that create can be
+    /// waiting for a lock the caller holds. True when the caller has nothing
+    /// to fear from one: none of this process runs or waits to run, or the
+    /// caller itself keeps it from running.</summary>
+    internal static bool WaitPhantomCleanup(int timeoutMs)
+    {
+        // The full removal holds the gate for writing, and a cleanup that has
+        // not ended waits behind it and deletes no record meanwhile.
+        if (CreateGate.IsWriteLockHeld) return true;
+        Thread? t = Volatile.Read(ref s_phantomCleanup);
+        if (t == null || t == Thread.CurrentThread) return true;
+        var sw = Stopwatch.StartNew();
+        while (!t.Join(20))
+        {
+            bool behindCreate = !s_cleanupHasGate && CreateGate.CurrentReadCount > 0;
+            if (!behindCreate && sw.ElapsedMilliseconds < timeoutMs) continue;
+            DeviceOrchestrator.LogDiag(behindCreate
+                ? "    the phantom cleanup waits for a create of this process, so the package removal does not wait for it"
+                : $"    the phantom cleanup had not ended after {timeoutMs} ms, so the package removal goes on beside it");
+            return false;
+        }
+        return true;
+    }
+
     /// <summary>The waits of one cleanup run, within one budget of
     /// <see cref="UninstallWaitBudgetMs"/>, each through the SDK's one test
     /// of a finished removal (<see cref="DeviceManager.WaitRemovalComplete"/>).</summary>
@@ -902,7 +1044,8 @@ internal static class OwnerSweep
         public Action<string> DeleteRecord = MachineClaims.DeleteRecord;
     }
 
-    /// <summary>A sweep's refused removals, asked again from a background
+    /// <summary>A sweep's refused removals, and its closes of software
+    /// devices that failed, asked again from a background
     /// thread: 5 s after the refusal, 30 s after that retry, 2 min after the
     /// next, then every 10 min (<see cref="ScheduleMs"/>), until the device
     /// is gone, its owner runs again or the process exits. A holder letting
@@ -929,7 +1072,9 @@ internal static class OwnerSweep
     /// query, and the request that the driver fail the device, run outside
     /// the PnP lock under the group's claims (DeviceManager.AskOutsideLock),
     /// so no program's registration or removal waits for a holder that
-    /// refuses, and the records go under the lock once the device is down.
+    /// refuses, and the records go under the lock once the device is down. A
+    /// software device's close has no query and runs under the lock, as every
+    /// close does.
     /// The exit handler stops it before its own removals
     /// (<see cref="Stop"/>, <see cref="Join"/>).</para></summary>
     internal sealed class RefusalRetry : DeviceManager.IRefusalMemory
@@ -1150,7 +1295,7 @@ internal static class OwnerSweep
             // As in Reclaim: an index another present device or a live
             // record uses keeps its configuration.
             var liveIndices = new HashSet<int>(census.Devices
-                .Where(d => !groups.Contains(d) && d.ControllerIndex >= 0).Select(d => d.ControllerIndex));
+                .Where(d => !groups.Contains(d)).SelectMany(d => d.Indices));
             foreach (var r in census.Records)
                 if (r.Live)
                     foreach (var c in r.Controllers) liveIndices.Add(c.TransportIndex);
@@ -1167,7 +1312,7 @@ internal static class OwnerSweep
                     else DeviceOrchestrator.LogDiag($"    retry skipped {g.Key} index {g.ControllerIndex}: a running program holds it now");
                 }
                 if (targets.Count == 0) return;
-                DeviceOrchestrator.SignalStopEvents(targets.Where(t => t.ControllerIndex >= 0).Select(t => t.ControllerIndex).ToHashSet());
+                DeviceOrchestrator.SignalStopEvents(targets.SelectMany(t => t.Indices).ToHashSet());
                 RemoveGroups(targets, g =>
                 {
                     if (ReclaimGroup(g, liveIndices, this)) settled.Add(g);

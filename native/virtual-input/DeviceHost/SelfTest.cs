@@ -211,6 +211,7 @@ internal static class SelfTest
         Run("real_identity_token_format", RealIdentityTokenFormat);
         Run("keyboard_code_map_and_unsupported_reject", KeyboardCodeMapAndUnsupportedReject);
         Run("lease_replay_across_rotations_and_emergency_fault_retry", LeaseReplayAcrossRotationsAndEmergencyFaultRetry);
+        Run("watchdog_not_blocked_by_slow_create", WatchdogNotBlockedBySlowCreate);
 
         int passed = 0, failed = 0;
         foreach ((string _, bool ok, string _) in results)
@@ -990,6 +991,84 @@ internal static class SelfTest
         }
         finally
         {
+            engine.DisposeBackend();
+        }
+    }
+
+    // Delegating test backend whose Create blocks until Gate is released, to
+    // prove the watchdog neutralizes an expired device while a slow lifecycle
+    // call for another device is still running.
+    private sealed class SlowCreateBackend : IDeviceBackend
+    {
+        private readonly MockDeviceBackend _inner = new();
+        public readonly ManualResetEventSlim Entered = new(false);
+        public readonly ManualResetEventSlim Gate = new(false);
+        public string Name => _inner.Name;
+        public string Version => _inner.Version;
+        public string Mode => _inner.Mode;
+        public string StatusCode => _inner.StatusCode;
+        public bool HmContextCreated => _inner.HmContextCreated;
+        public bool DriverInstalled => _inner.DriverInstalled;
+        public string SignatureStatus => _inner.SignatureStatus;
+        public bool Elevated => _inner.Elevated;
+        public int XInputLimit => _inner.XInputLimit;
+        public IReadOnlyList<int> PhysicalXInput => _inner.PhysicalXInput;
+        public IReadOnlyList<string> AllowedProfiles => _inner.AllowedProfiles;
+        public BackendOutcome Create(string type, string profile, string identityKey, string handle)
+        {
+            if (identityKey == "slow-pad")
+            {
+                Entered.Set();
+                Gate.Wait(5000);
+            }
+            return _inner.Create(type, profile, identityKey, handle);
+        }
+        public BackendOutcome Apply(string handle, NormalizedReport report) => _inner.Apply(handle, report);
+        public BackendOutcome Neutralize(string handle) => _inner.Neutralize(handle);
+        public BackendOutcome Destroy(string handle) => _inner.Destroy(handle);
+        public BackendOutcome Health(string handle) => _inner.Health(handle);
+        public Dictionary<string, object?> ProbeFields() => _inner.ProbeFields();
+        public void Dispose() { Gate.Set(); _inner.Dispose(); }
+    }
+
+    private static void WatchdogNotBlockedBySlowCreate()
+    {
+        var backend = new SlowCreateBackend();
+        var engine = new HostEngine(backend, 200);
+        try
+        {
+            JsonElement kb = CreateDevice(engine, "1", "keyboard", "keychron-q6", "wd-slow-kb");
+            string kh = S(kb, "handle"), kt = S(kb, "token");
+            Check(Ok(Apply(engine, kh, kt, "keyboard", 1, KeyboardReport(new[] { "KeyA" }), leaseId: "slow-1")), "kb apply before slow create");
+
+            // Another request (create of a slow gamepad on slot 2) blocks inside
+            // backend.Create; the watchdog must still neutralize the keyboard
+            // once its lease expires.
+            JsonElement createReply = default;
+            var creator = new Thread(() =>
+            {
+                createReply = CreateDevice(engine, "2", "gamepad", "xbox-360-wired", "slow-pad");
+            }) { IsBackground = true };
+            creator.Start();
+            Check(backend.Entered.Wait(2000), "slow create entered backend");
+            Thread.Sleep(320); // > 200 ms lease, creator is still blocked
+            Check(creator.IsAlive, "create still blocked while watchdog runs");
+            var sw = Stopwatch.StartNew();
+            List<string> events = engine.CheckWatchdog();
+            sw.Stop();
+            Check(sw.ElapsedMilliseconds < 400, "watchdog returned while slow create is blocked (" + sw.ElapsedMilliseconds + " ms)");
+            Check(events.Count == 1 && events[0].Contains("\"reason\":\"DEVICE_LEASE_EXPIRED\""), "watchdog event emitted during slow create");
+            Check(events.Count == 1 && events[0].Contains("\"neutralObserved\":true"), "neutral observed during slow create");
+            Check(creator.IsAlive, "create was still blocked after watchdog neutralization");
+            backend.Gate.Set();
+            Check(creator.Join(3000), "slow create finished after gate release");
+            Check(Ok(createReply), "slow create reply ok after gate release");
+            Check(StateOf(State(engine, kh, kt)) == "neutral", "expired keyboard neutralized while create blocked");
+            Check(engine.StatsSnapshot()["devices"] == 2, "both devices registered");
+        }
+        finally
+        {
+            backend.Gate.Set();
             engine.DisposeBackend();
         }
     }

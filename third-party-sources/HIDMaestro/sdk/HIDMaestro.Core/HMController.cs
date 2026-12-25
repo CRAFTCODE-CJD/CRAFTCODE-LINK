@@ -609,8 +609,8 @@ public sealed partial class HMController : IDisposable
     /// populated synchronously inside its SetFeature(0x11 Create New Effect)
     /// IOCTL handler. The driver picks the EBI from a free-list bitmap and
     /// updates BL fields atomically before completing the IOCTL, so by the
-    /// time this consumer's <c>OutputReceived</c> handler fires for the
-    /// SetFeature notification (8 ms-ish later via the SDK's poll loop),
+    /// time this consumer's <c>OutputReceived</c> handler runs for the
+    /// SetFeature notification, on a thread the driver's signal wakes,
     /// the BL state is already canonical. Read it here and wire the EBI
     /// to your effect-tracking dictionary.
     ///
@@ -645,8 +645,9 @@ public sealed partial class HMController : IDisposable
     /// slot: most recent publish overwrites.
     ///
     /// <para><b>Note on threading:</b> <c>OutputReceived</c> is delivered on
-    /// the SDK's poll thread (~8 ms latency). It is <i>not</i> synchronous
-    /// with the kernel SetFeature IOCTL. The pre-1.1.37 doc here was wrong
+    /// a reader thread of the SDK that the driver signals after each
+    /// packet. It is <i>not</i> synchronous with the kernel SetFeature
+    /// IOCTL. The pre-1.1.37 doc here was wrong
     /// to suggest otherwise: calling Publish from the handler runs after
     /// dinput8 has already issued its follow-up GetFeature(BlockLoad), so
     /// the publish lands too late to influence that read. The driver-side
@@ -669,7 +670,11 @@ public sealed partial class HMController : IDisposable
     /// <summary>Publish the current PID State Report (HID PID 1.0 §5.8).
     /// Reflects current device state for the most-recently-referenced
     /// effect. Update whenever Effect Operation Start/Stop, Device Reset,
-    /// Device Pause, or Actuators Enable/Disable changes the state.</summary>
+    /// Device Pause, or Actuators Enable/Disable changes the state. A game
+    /// reads it with <c>HidD_GetFeature</c>, or with
+    /// <c>HidD_GetInputReport</c> in the descriptor's own layout where the
+    /// descriptor declares it as an input report, as the SideWinder Force
+    /// Feedback 2's does.</summary>
     /// <param name="effectBlockIndex">Currently active EBI (0 if none).</param>
     /// <param name="flags">Bitfield of <see cref="PidStateFlags"/> reflecting current state.</param>
     public void PublishPidState(byte effectBlockIndex, PidStateFlags flags)

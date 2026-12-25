@@ -335,3 +335,33 @@ test('uninstaller never removes physical Xbox HID children, stops packaged Devic
   assert.match(script, /\(\$enumErrors\.Count -eq 0\)/);
   assert.match(script, /\$result\.errors \+= \$enumErrors/);
 });
+
+test('elevated installer scripts verify installer/uninstaller SHA-256 before running (INTEGRITY_MISMATCH)', async () => {
+  const {buildHidmaestroActionScript, summarizeHidmaestroOperation, sha256File} = require('../src/play/device-host.cjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'link-hm-hash-'));
+  try {
+    const installer = path.join(dir, 'installer.exe');
+    const uninstaller = path.join(dir, 'uninstall.ps1');
+    await fs.writeFile(installer, 'MZ synthetic installer bytes');
+    await fs.writeFile(uninstaller, '# uninstaller bytes\n');
+    const ih = sha256File(installer), uh = sha256File(uninstaller);
+    assert.match(ih, /^[a-f0-9]{64}$/);
+    assert.match(uh, /^[a-f0-9]{64}$/);
+    const inst = buildHidmaestroActionScript({action: 'install', installerPath: installer, uninstallerPath: uninstaller,
+      consentRef: 'ref-1', resultPath: path.join(dir, 'r.json')});
+    assert.match(inst.innerScript, new RegExp(`\\$expectedSha = '${ih}'`), 'hash computed from installer file');
+    assert.match(inst.innerScript, /Get-FileHash -LiteralPath '.*installer\.exe' -Algorithm SHA256/);
+    assert.match(inst.innerScript, /INTEGRITY_MISMATCH/);
+    assert.match(inst.innerScript, /exit 21/);
+    const un = buildHidmaestroActionScript({action: 'uninstall', installerPath: installer, uninstallerPath: uninstaller,
+      consentRef: 'ref-1', resultPath: path.join(dir, 'r2.json')});
+    assert.match(un.innerScript, new RegExp(`\\$expectedSha = '${uh}'`), 'hash computed from uninstaller file');
+    assert.match(un.innerScript, /uninstall\.ps1' -Algorithm SHA256/);
+    assert.ok(un.innerScript.indexOf('INTEGRITY_MISMATCH') < un.innerScript.indexOf('-File '), 'hash check runs before the uninstaller');
+    const mismatch = summarizeHidmaestroOperation({action: 'install', exitCode: 21, result: null, probe: MISSING_PLAN});
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.code, 'INTEGRITY_MISMATCH');
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});

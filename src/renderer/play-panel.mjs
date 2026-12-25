@@ -496,6 +496,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
       ?t('Установка отменена: запрос прав администратора (UAC) отклонён.','Installation cancelled: the administrator (UAC) prompt was declined.')
       :t('Удаление отменено: запрос прав администратора (UAC) отклонён.','Removal cancelled: the administrator (UAC) prompt was declined.');
     if(result.code==='BUSY')return t('Операция уже выполняется. Подождите.','An operation is already in progress. Please wait.');
+    if(result.code==='INTEGRITY_MISMATCH')return t('Файлы установщика изменены после сборки LINK. Операция отменена; переустановите LINK из официального источника.','Installer files changed after the LINK build. The operation was cancelled; reinstall LINK from the official source.');
     if(result.code==='INSTALLER_MISSING')return t('Установщик HIDMaestro не найден в сборке. Переустановите LINK.','The HIDMaestro installer is missing from this build. Reinstall LINK.');
     if(result.code==='UNSUPPORTED')return t('Установка драйвера доступна только в Windows.','Driver installation is available on Windows only.');
     if(result.code==='TIMEOUT')return t('Операция не завершилась вовремя. Проверьте драйвер и повторите попытку.','The operation did not finish in time. Check the driver and try again.');
@@ -511,10 +512,13 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   }
   async function runDriverAction(action){
     if(driverBusy||!api.play)return;
-    if(action==='uninstall'){
-      const confirmText=t('Удалить драйвер HIDMaestro? Потребуется подтверждение прав администратора (UAC). Системный ввод станет недоступен.','Remove the HIDMaestro driver? Administrator (UAC) confirmation is required. System input will become unavailable.');
-      if(typeof window.confirm==='function'&&!window.confirm(confirmText))return;
-    }
+    // Explicit local confirmation for both actions, not only uninstall: the
+    // installer is a self-signed HIDMaestro driver with a machine-wide test
+    // certificate, so a click must be a conscious decision before UAC.
+    const confirmText=action==='uninstall'
+      ?t('Удалить драйвер HIDMaestro? Потребуется подтверждение прав администратора (UAC). Системный ввод станет недоступен.','Remove the HIDMaestro driver? Administrator (UAC) confirmation is required. System input will become unavailable.')
+      :t('Установить системный драйвер HIDMaestro? Он создаёт виртуальные клавиатуру, мышь и геймпад; LINK добавит тестовый сертификат HIDMaestro в системное хранилище доверия. Потребуется подтверждение прав администратора (UAC).','Install the HIDMaestro system driver? It creates virtual keyboard, mouse and gamepad devices; LINK will add the HIDMaestro test certificate to the system trust store. Administrator (UAC) confirmation is required.');
+    if(typeof window.confirm==='function'&&!window.confirm(confirmText))return;
     driverBusy=true;
     driverNotice=action==='install'
       ?t('Запуск установки… Подтвердите запрос прав администратора (UAC).','Starting installation… Confirm the administrator (UAC) prompt.')

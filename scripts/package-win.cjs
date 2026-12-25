@@ -94,7 +94,8 @@ async function copyProductionDependencies(appDirectory,arch) {
 // Refuse to package a new library or play module until the source inventory covers it.
 async function verifyLibraryInventory(applicationDirectory){
   const known=new Set(require('../src/install-integrity.cjs').integrityComponentNames);
-  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src/renderer',/^(?:library|play(?=[.-])).*\.(?:mjs|css)$/]]){
+  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src',/^capture-[a-z-]+\.cjs$/],
+    ['src/renderer',/^(?:library|play(?=[.-])|capture-[a-z-]+).*\.(?:mjs|css)$/]]){
     const files=await fsp.readdir(path.join(applicationDirectory,folder),{recursive:true});
     for(const file of files){
       const name=file.split(path.sep).join('/');

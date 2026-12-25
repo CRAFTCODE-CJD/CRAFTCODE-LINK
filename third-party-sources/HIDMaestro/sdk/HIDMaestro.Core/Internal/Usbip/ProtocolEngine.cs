@@ -50,6 +50,17 @@ internal sealed unsafe class ProtocolEngine
     // A device that builds its reports: its state block, pinned, with the
     // slack every read's 32-bit load needs, and its layouts.
     private readonly byte[] _state;
+    // The orientation of a device that keeps one, x, y, z, w, as the last
+    // report that carried it left it, and how many reports have. Its block
+    // follows the state block in _state.
+    private readonly OrientationForm? _orientation;
+    private readonly double[] _oriented = new double[4];
+    private long _orientedReports;
+    // The orientation before the last report, and whether the host said no
+    // read took that report.
+    private readonly double[] _orientedBefore = new double[4];
+    private bool _orientedUnread;
+    private readonly long _reportPeriodUs;
     private readonly LayoutRunner? _runner;
     private readonly byte[] _peek;
     // Per layout sent on change: the bytes it last sent, and whether it has
@@ -179,7 +190,9 @@ internal sealed unsafe class ProtocolEngine
         _logBuf = new byte[protocol.LogCapacity][];
         _logLen = new int[protocol.LogCapacity];
 
-        _state = GC.AllocateArray<byte>(Math.Max(1, _m.StateSize) + ProgramForm.Slack + 1, pinned: true);
+        _orientation = _m.Orientation;
+        _reportPeriodUs = (long)Math.Round(protocol.ClockPeriodMs * 1000);
+        _state = GC.AllocateArray<byte>(Math.Max(1, _m.StateSize + (_orientation?.Size ?? 0)) + ProgramForm.Slack + 1, pinned: true);
         _runner = runner;
         // The reports built off the clock: a command's emitted report, read
         // from the command, and a live feature report, read from the state
@@ -282,6 +295,7 @@ internal sealed unsafe class ProtocolEngine
             if (!portReset || !table.KeepOnPortReset[i]) _regs[i] = table.Initial[i];
         Array.Clear(_counters);
         _m.CounterInitial.CopyTo(_counters, 0);
+        StartOrientationLocked();
         _inputOpen = _p.InputWhile == null || _p.InputWhile.Holds(_regs);
         // Every stream selects afresh and every timer's schedule starts
         // again from its condition. The constructor runs this before the
@@ -534,6 +548,7 @@ internal sealed unsafe class ProtocolEngine
                 ri = next;
             }
             if (!before.SequenceEqual(_regs.AsSpan(0, before.Length))) effect |= Effect.StateChanged;
+            RestartOrientationLocked();
 
             if (HaltedLocked())
             {
@@ -737,6 +752,7 @@ internal sealed unsafe class ProtocolEngine
                 }
                 if (nowTicks < _timerDue[i]) continue;
                 foreach (var (reg, value) in t.Sets) _regs[reg] = value;
+                RestartOrientationLocked();
                 if (t.Reply != null && _replyCount < _p.PendingReplies && !WaitingFromLocked(i)
                     && EnqueueLocked(null, t.Reply, ReadOnlySpan<byte>.Empty, prefix: false, origin: i)) queued = true;
                 // The next point, past now: each step's count in turn, the
@@ -1128,6 +1144,7 @@ internal sealed unsafe class ProtocolEngine
         // sends.
         if (!commit && send != SendRule.Change) return form.Size;
         UpdateClockCountersLocked();
+        if (form.ReadsOrientation) OrientLocked(commit);
         fixed (byte* d = dst)
         fixed (byte* s = _state)
         fixed (uint* r = _regs, c = _counters)
@@ -1184,11 +1201,77 @@ internal sealed unsafe class ProtocolEngine
     private void BuildLayoutLocked(int layout, byte[] pinnedDst, bool count)
     {
         UpdateClockCountersLocked();
+        if (_m.Layouts[layout].ReadsOrientation) OrientLocked(count);
         fixed (byte* d = pinnedDst)
         fixed (byte* s = _state)
         fixed (uint* r = _regs, c = _counters)
             _runner!.Run(layout, s, d, r, c);
         if (count) CountLocked(layout);
+    }
+
+    /// <summary>Writes the orientation block of the report about to be built:
+    /// the orientation turned by the state block's rates over the samples
+    /// since the last report. With <paramref name="commit"/> the report is
+    /// sent, and the next one turns on from it.</summary>
+    private void OrientLocked(bool commit)
+    {
+        var form = _orientation!;
+        var block = _state.AsSpan(_m.StateSize, form.Size);
+        if (form.While != null && !form.While.Holds(_regs))
+        {
+            block.Clear();
+            return;
+        }
+        // A last report no read took is built again: this one turns on from
+        // the report before it.
+        long reports = _orientedUnread ? _orientedReports - 1 : _orientedReports;
+        var from = _orientedUnread ? _orientedBefore : _oriented;
+        long before = form.SamplesAt(reports, _reportPeriodUs), now = form.SamplesAt(reports + 1, _reportPeriodUs);
+        Span<double> q = stackalloc double[4];
+        from.CopyTo(q);
+        form.Turn(q, _state, now - before);
+        form.Write(q, now - 1, now - before, block);
+        if (!commit) return;
+        if (!_orientedUnread) _oriented.CopyTo(_orientedBefore, 0);
+        q.CopyTo(_oriented);
+        _orientedReports = reports + 1;
+        _orientedUnread = false;
+    }
+
+    /// <summary>Whether the last report built with the orientation's block
+    /// holds a turn. While the profile's condition does not hold, the block
+    /// is zeros and such a report is like any other.</summary>
+    public bool OrientationTurning
+    {
+        get { lock (_sync) return _orientedReports > 0; }
+    }
+
+    /// <summary>For a host whose last report with an orientation reached no
+    /// read, because another frame took its place or it never went out: the
+    /// next one carries its samples, turned on from the report before it, so
+    /// every report a read takes holds the turn over its own samples. Said
+    /// again before the next report, it changes nothing.</summary>
+    public void OrientationUnread()
+    {
+        lock (_sync) _orientedUnread = _orientedReports > 0;
+    }
+
+    /// <summary>The orientation before the first sample, with no report
+    /// sent.</summary>
+    private void StartOrientationLocked()
+    {
+        if (_orientation == null) return;
+        _orientation.Initial.CopyTo(_oriented, 0);
+        _orientedReports = 0;
+        _orientedUnread = false;
+    }
+
+    /// <summary>After a command or a timer wrote the registers: a device
+    /// they leave without an orientation starts it over now, whether or not
+    /// a report goes out before they bring it back.</summary>
+    private void RestartOrientationLocked()
+    {
+        if (_orientation?.While is { } kept && !kept.Holds(_regs)) StartOrientationLocked();
     }
 
     /// <summary>A layout sent: every report counter advances, and each frame

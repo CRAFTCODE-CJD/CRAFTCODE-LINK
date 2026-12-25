@@ -19,8 +19,8 @@
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ArgsList = @(),
-    [string]$OutDir = 'C:\Users\Admin\AppData\Local\Temp\opencode\devicehost-out',
-    [string]$DotnetRoot = 'C:\Users\Admin\AppData\Local\Temp\opencode\dotnet10'
+    [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\devicehost-out'),
+    [string]$DotnetRoot = (Join-Path ([IO.Path]::GetTempPath()) 'opencode\dotnet10')
 )
 
 $ErrorActionPreference = 'Stop'

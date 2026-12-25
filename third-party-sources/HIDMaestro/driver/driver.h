@@ -136,9 +136,13 @@ typedef struct _HM_FEATURE_SLOT {
 } HM_FEATURE_SLOT;
 
 /* v2.0.0: CachedInputReportIds, REG_BINARY beside it: the input report IDs
- * whose frames the polled GET_INPUT_REPORT answers from. Empty caches every
- * frame, as every earlier driver did. */
+ * the polled GET_INPUT_REPORT answers, and it refuses every other. Empty
+ * answers each input report's ID. */
 #define HM_CACHED_INPUT_IDS_MAX     16
+
+/* The items of the PID State report a program publishes: the effect block
+ * index and the six flags of State_Flags (k_pidStateUsages). */
+#define HM_PID_STATE_ITEMS          7
 
 /* v2.0.0: what the driver writes into DriverConfigError before it fails a
  * start under the version contract, naming the value it could not read. */
@@ -247,8 +251,20 @@ typedef struct _DEVICE_CONTEXT {
      * and each report of a Logical Collection whose usage an SDK's
      * PidReportIdExtractor reads as a PID report. Built at add
      * (BuildPidCandidates). A request on any other ID takes no part of the
-     * PID block, so it never needs the PID state section. */
+     * PID block, so it never needs the PID state section. A descriptor that
+     * does not name the PID usage page has none: its reports on those IDs
+     * are the device's own. */
     BOOLEAN PidCandidate[256];
+
+    /* The PID State report where the descriptor declares it as an input
+     * report (BuildPidStateLayout): its ID, 0 for none, and where each item
+     * a program publishes lies in it, from the first bit after the ID byte.
+     * Bits is 0 for an item the descriptor leaves out. */
+    UCHAR   PidStateInputId;
+    struct {
+        USHORT Bit;
+        UCHAR  Bits;
+    } PidStateItem[HM_PID_STATE_ITEMS];
 
     /* v2.0.0: the version contract held at add (decision (c)): the version
      * section of the index the identity entry names speaks protocol 4 and
@@ -274,13 +290,33 @@ typedef struct _DEVICE_CONTEXT {
     UCHAR   FeaturePage[HM_FEATURE_MAX_ENTRIES];
 
     /* v2.0.0: CachedInputReportIds, read under the contract. With a list,
-     * the polled GET_INPUT_REPORT answers from PolledReport, which keeps
-     * only frames of the listed IDs. Under InputLock. */
+     * GET_INPUT_REPORT answers the listed IDs alone, so a reply a protocol
+     * host sends is never the polled report. */
     ULONG   CachedInputIdCount;
     UCHAR   CachedInputIds[HM_CACHED_INPUT_IDS_MAX];
-    UCHAR   PolledReport[HIDMAESTRO_MAX_REPORT_SIZE];
-    ULONG   PolledReportSize;
-    BOOLEAN PolledReportReady;
+
+    /* The latest report of each input report ID, for GET_INPUT_REPORT
+     * (AllocateLatestReports, KeepLatestLocked, LatestReportLocked): where
+     * each ID's begins in LatestReports, the room it has there, which is
+     * its declared length, and the length held, 0 until one goes out. NULL
+     * on a descriptor with one input report, whose latest is InputReport.
+     * The held lengths and bytes are under InputLock. */
+    UCHAR  *LatestReports;
+    ULONG   LatestOffset[256];
+    USHORT  LatestRoom[256];
+    USHORT  LatestSize[256];
+
+    /* The held reports are an ended program's, or the all-zero one of a
+     * zeroed section: the owner pipe closed (OwnerGone), or the worker read
+     * a section zeroed since or the first frame of a program that counts
+     * from 0 (ProcessSharedInput). They stand until the next program's
+     * first report, which ends those of every ID. Worker thread only. */
+    BOOLEAN LatestEnded;
+    /* The held reports are the next program's, whose frame the worker read
+     * after the pipe closed and before OwnerGone (NextProgramWrites).
+     * OwnerGone then leaves them: its release frames let go of what the
+     * ended program held. Worker thread only. */
+    BOOLEAN LatestNext;
 
     /* The frame the worker read last, which a frame read must differ from
      * to go out: its SeqNo, and from 2.1.0 its data, the data lane's and
@@ -551,8 +587,9 @@ typedef struct _DEVICE_CONTEXT {
 
     /* PID FFB state channel. Consumer→driver state for HidD_GetFeature
      * responses on the canonical PID Report IDs (0x12 Block Load, 0x13
-     * Pool, 0x14 State). Driver reads via seqlock on IOCTL_UMDF_HID_GET_
-     * FEATURE; consumer writes via HMController.PublishPid* methods.
+     * Pool, 0x14 State), and to HidD_GetInputReport on the PID State
+     * report. Driver reads via seqlock on IOCTL_UMDF_HID_GET_FEATURE and
+     * GET_INPUT_REPORT; consumer writes via HMController.PublishPid* methods.
      * Lazy-mapped: NULL until the SDK creates Global\HIDMaestroPidState<N>. */
     HANDLE  PidStateMemHandle;
     PVOID   PidStateMemPtr;
