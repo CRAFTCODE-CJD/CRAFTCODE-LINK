@@ -1,0 +1,54 @@
+{
+  "mode": "watch",
+  "observer": "read-only (counts only; no key codes, coordinates or raw reports)",
+  "durationSeconds": 30,
+  "rawInput": {
+    "registered": true,
+    "registerError": 0,
+    "keyboardEvents": 0,
+    "keyDownEvents": 0,
+    "keyUpEvents": 0,
+    "mouseButtonEvents": 0,
+    "mouseWheelEvents": 0,
+    "mouseMoveEvents": 0,
+    "hidEvents": 0,
+    "skippedEvents": 0,
+    "perDeviceKind": {}
+  },
+  "xinput": {
+    "slots": [
+      {
+        "index": 0,
+        "connectedObserved": true,
+        "connectionChanges": 4,
+        "buttonChanges": 21,
+        "axisChanges": 10,
+        "neutralSamples": 165
+      },
+      {
+        "index": 1,
+        "connectedObserved": false,
+        "connectionChanges": 0,
+        "buttonChanges": 0,
+        "axisChanges": 0,
+        "neutralSamples": 0
+      },
+      {
+        "index": 2,
+        "connectedObserved": false,
+        "connectionChanges": 0,
+        "buttonChanges": 0,
+        "axisChanges": 0,
+        "neutralSamples": 0
+      },
+      {
+        "index": 3,
+        "connectedObserved": false,
+        "connectionChanges": 0,
+        "buttonChanges": 0,
+        "axisChanges": 0,
+        "neutralSamples": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "mode": "install",
+  "status": "REFUSED",
+  "statusCode": "CONSENT_DECLINED",
+  "detail": "the local user declined the installation (--decline); nothing is changed",
+  "exitCode": 2,
+  "gates": {
+    "vmInstallApprovedFlag": true,
+    "hmInstallVmEnv": false,
+    "consentReferencePresent": true,
+    "consentDeclined": true,
+    "approved": false,
+    "state": "declined",
+    "detail": "the local user declined the installation (--decline); nothing is changed"
+  },
+  "hmContextCreated": false,
+  "machineChanges": "none"
+}

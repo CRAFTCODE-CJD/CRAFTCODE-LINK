@@ -1,0 +1,184 @@
+{
+  "mode": "install",
+  "status": "PASS",
+  "exitCode": 0,
+  "consentReference": "vm-lab:L1:2026-12-24:owner-approved-reinstall-check",
+  "gates": {
+    "vmInstallApprovedFlag": true,
+    "hmInstallVmEnv": true,
+    "consentReferencePresent": true,
+    "consentDeclined": false,
+    "approved": true,
+    "state": "approved",
+    "detail": "explicitly approved for a disposable VM only"
+  },
+  "hmContextCreated": true,
+  "installOutcome": "AlreadyCurrent",
+  "probeBefore": {
+    "status": "READY",
+    "driverInstalled": true,
+    "installedDriverVersion": "2.4.2.2005",
+    "embeddedDriverVersion": "2.4.2.2005",
+    "signatureStatus": "Trusted",
+    "elevated": true,
+    "architecture": "X64",
+    "backend": "Umdf2",
+    "build": {
+      "hasUmdf2Driver": true,
+      "hasUsbipTransport": false,
+      "hasOpenVrDriver": false
+    },
+    "canInstallDriver": true,
+    "needsInstall": false,
+    "reason": null
+  },
+  "probeAfter": {
+    "status": "READY",
+    "driverInstalled": true,
+    "installedDriverVersion": "2.4.2.2005",
+    "embeddedDriverVersion": "2.4.2.2005",
+    "signatureStatus": "Trusted",
+    "elevated": true,
+    "architecture": "X64",
+    "backend": "Umdf2",
+    "build": {
+      "hasUmdf2Driver": true,
+      "hasUsbipTransport": false,
+      "hasOpenVrDriver": false
+    },
+    "canInstallDriver": true,
+    "needsInstall": false,
+    "reason": null
+  },
+  "steps": [
+    {
+      "name": "context.explicit_install_mode",
+      "status": "PASS",
+      "detail": "HMContextOptions { Backend = Umdf2, Mode = ExplicitInstall }; upstream prewarm active"
+    },
+    {
+      "name": "install_driver_explicit",
+      "status": "PASS",
+      "detail": "InstallDriverExplicit(HMInstallRequest { Backend = Umdf2, ExplicitUserConsent = true, ConsentReference = <opaque ref> })"
+    },
+    {
+      "name": "context.dispose",
+      "status": "PASS",
+      "detail": "HMContext.Dispose after the install call"
+    }
+  ],
+  "summary": {
+    "passed": 3,
+    "failed": 0
+  },
+  "snapshotBefore": {
+    "os": {
+      "productName": "Windows 10 Pro",
+      "displayVersion": "22H2",
+      "currentBuild": "19045",
+      "ubr": "2965",
+      "osDescription": "Microsoft Windows 10.0.19045",
+      "osArchitecture": "X64"
+    },
+    "programFilesHidMaestro": {
+      "exists": true,
+      "entries": 2
+    },
+    "programDataHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "tempHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "hklmHidMaestroKeys": [
+      "HIDMaestro",
+      "HIDMaestroOwners"
+    ],
+    "hkcuHidMaestroKeys": [],
+    "gameInputSvcStartRecorded": null,
+    "driverStoreHidMaestro": [
+      "hidmaestro.inf_amd64_77fff1ca1437d1c0",
+      "hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930"
+    ],
+    "certificates": {
+      "my": 1,
+      "root": 1,
+      "trustedPublisher": 1
+    },
+    "services": {
+      "ViGEmBus": "not-installed",
+      "FakerInput": "not-installed",
+      "GameInputSvc": "not-installed",
+      "HIDMaestro": "not-installed",
+      "hidmaestro": "not-installed",
+      "usbip2_ude": "not-installed",
+      "libvirtualhid": "not-installed",
+      "WUDFRd": "Stopped|Manual"
+    },
+    "processes": []
+  },
+  "snapshotAfter": {
+    "os": {
+      "productName": "Windows 10 Pro",
+      "displayVersion": "22H2",
+      "currentBuild": "19045",
+      "ubr": "2965",
+      "osDescription": "Microsoft Windows 10.0.19045",
+      "osArchitecture": "X64"
+    },
+    "programFilesHidMaestro": {
+      "exists": true,
+      "entries": 2
+    },
+    "programDataHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "tempHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "hklmHidMaestroKeys": [
+      "HIDMaestro",
+      "HIDMaestroOwners"
+    ],
+    "hkcuHidMaestroKeys": [],
+    "gameInputSvcStartRecorded": null,
+    "driverStoreHidMaestro": [
+      "hidmaestro.inf_amd64_77fff1ca1437d1c0",
+      "hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930"
+    ],
+    "certificates": {
+      "my": 1,
+      "root": 1,
+      "trustedPublisher": 1
+    },
+    "services": {
+      "ViGEmBus": "not-installed",
+      "FakerInput": "not-installed",
+      "GameInputSvc": "not-installed",
+      "HIDMaestro": "not-installed",
+      "hidmaestro": "not-installed",
+      "usbip2_ude": "not-installed",
+      "libvirtualhid": "not-installed",
+      "WUDFRd": "Stopped|Manual"
+    },
+    "processes": []
+  },
+  "snapshotDiff": [],
+  "deviations": {
+    "gameInputSvc": {
+      "before": "not-installed",
+      "after": "not-installed",
+      "changed": false
+    },
+    "gameInputSvcStartRecord": {
+      "before": null,
+      "after": null,
+      "changed": false
+    },
+    "note": "ExplicitInstall keeps upstream prewarm (EnsureGameInputService). Any GameInputSvc change is a recorded deviation of this POC installer, not hidden."
+  }
+}

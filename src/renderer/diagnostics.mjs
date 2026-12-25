@@ -10,9 +10,26 @@ const INSTALL_ISSUES={'build-info':'сведения о сборке','build-ver
   'package-version':'версия приложения','catalog-invalid':'список компонентов','app-executable':'исполняемый файл','application-source':'файлы приложения',
   'play-helper':'управление в игре','media-helper':'помощник медиа','audio-helper':'помощник звука','route-helper':'помощник сетевых маршрутов','lan-helper':'помощник игровой LAN','lan-driver':'драйвер игровой LAN',
   'read-failed':'чтение компонентов','package-metadata':'метаданные приложения'};
+const INSTALL_FAILURE_KINDS={missing:'файл отсутствует или удалён',blocked:'файл заблокирован или доступ запрещён',
+  invalid:'файл повреждён или имеет недопустимый тип',unreadable:'не удалось прочитать файл'};
+const INSTALL_FAILURE_FILE=/^(?:CRAFTCODE-LINK\.exe|BUILD-INFO\.json|resources\/app\/[A-Za-z0-9_.\-/]+)$/;
+function installFailureText(failure){
+  if(!failure||typeof failure!=='object')return '';
+  const file=typeof failure.file==='string'&&failure.file.length<=200&&INSTALL_FAILURE_FILE.test(failure.file)&&!failure.file.includes('..')?failure.file:'';
+  const code=typeof failure.code==='string'&&/^[A-Z0-9_]{1,48}$/.test(failure.code)?failure.code:'';
+  const kind=typeof failure.kind==='string'&&Object.hasOwn(INSTALL_FAILURE_KINDS,failure.kind)?tr(INSTALL_FAILURE_KINDS[failure.kind]):'';
+  if(!file&&!code)return '';
+  const parts=[];
+  if(code)parts.push(tr('код ')+code);
+  if(file)parts.push(tr('файл ')+file);
+  if(kind)parts.push(kind);
+  return parts.join(', ');
+}
 export function installationMessage(installation){
   if(!installation||typeof installation.status!=='string'||!Object.hasOwn(INSTALL_STATUS,installation.status))return '';
+  const failures=Array.isArray(installation.failures)?installation.failures.filter(item=>item&&typeof item==='object').map(installFailureText).filter(Boolean).slice(0,4):[];
   const issues=Array.isArray(installation.issues)?[...new Set(installation.issues.filter(issue=>typeof issue==='string'&&Object.hasOwn(INSTALL_ISSUES,issue)))].map(issue=>tr(INSTALL_ISSUES[issue])):[];
+  if(failures.length)return tr(INSTALL_STATUS[installation.status])+' · '+failures.join('; ');
   return tr(INSTALL_STATUS[installation.status])+(issues.length?' · '+issues.join(', '):'');
 }
 export function routeProblem(samples, { publicStun, proxyOnly }) {

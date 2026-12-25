@@ -76,6 +76,16 @@ function createPeer(id, name, slot) {
   return { id, name, slot, micMuted: true, sharing: false, shareTitle: '' };
 }
 
+// A room peer id is also a Remote Play transport-v2 wire id, whose first
+// character must be [A-Za-z0-9] (WIRE_ID_RE). base64url may start with '-' or
+// '_' (2 of 64 values), so normalize that one character deterministically.
+const PEER_ID_FIRST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+function peerIdFromBytes(bytes) {
+  const id = Buffer.from(bytes).toString('base64url');
+  return id[0] === '-' || id[0] === '_' ? PEER_ID_FIRST[bytes[0] % 62] + id.slice(1) : id;
+}
+function guestPeerId() { return peerIdFromBytes(randomBytes(12)); }
+
 async function startHost(options = {}) {
   const name = validateName(options.name);
   const address = validateAddress(options.address);
@@ -160,7 +170,7 @@ async function startHost(options = {}) {
           if (guests.size >= LIMITS.participants - 1) return reject('ROOM_FULL', tr('В комнате уже восемь участников.'));
           const used = new Set([...guests.values()].map((entry) => entry.peer.slot));
           const slot = Array.from({ length: LIMITS.participants - 1 }, (_, index) => index + 1).find((value) => !used.has(value));
-          guest = { peer: createPeer(randomBytes(12).toString('base64url'), peerName, slot), wire, socket,
+          guest = { peer: createPeer(guestPeerId(), peerName, slot), wire, socket,
             lastInbound: performance.now(), reject };
           guests.set(guest.peer.id, guest);
           guest.usePeerIce=options.onGuestJoined?.(socket.remotePort,invitation,guest.peer.id,socket.remoteAddress);
@@ -482,4 +492,4 @@ async function joinHost(options = {}) {
   return joinResult;
 }
 
-module.exports = { startHost, joinHost, resolveIPv4, LIMITS };
+module.exports = { startHost, joinHost, resolveIPv4, LIMITS, peerIdFromBytes };

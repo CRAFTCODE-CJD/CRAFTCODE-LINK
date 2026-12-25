@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "sessionId": "ed156b4b-5206-485f-9a1c-bf89790ec30a",
+  "correlationId": "d80b2d38d9a25405",
+  "startedAt": "2025-12-23T14:26:40.000Z",
+  "stoppedAt": "2025-12-23T14:26:40.000Z",
+  "durationMs": 11000,
+  "complete": true,
+  "partial": false,
+  "recovered": false,
+  "stopReason": "user",
+  "app": {
+    "version": "0.9.1",
+    "platform": "win32",
+    "arch": "x64",
+    "osBuild": 19045,
+    "electron": "45.2.3",
+    "node": "24.0.0"
+  },
+  "counts": {
+    "events": 8,
+    "errors": 0,
+    "markers": 1,
+    "droppedEvents": 0,
+    "rejectedEvents": 0,
+    "metricsSamples": 1,
+    "byCategory": {
+      "app": 3,
+      "auth/room": 1,
+      "play/session": 3,
+      "ui": 1
+    },
+    "bySeverity": {
+      "info": 8
+    }
+  },
+  "firstEventAt": "2025-12-23T14:26:40.000Z",
+  "lastEventAt": "2025-12-23T14:26:40.000Z",
+  "firstError": null,
+  "lastError": null,
+  "timelineTail": [
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "diagnostics.started",
+      "category": "app",
+      "severity": "info"
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "app.started",
+      "category": "app",
+      "severity": "info"
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "room.state",
+      "category": "auth/room",
+      "severity": "info"
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "play.session.transition",
+      "category": "play/session",
+      "severity": "info"
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "play.grant.transition",
+      "category": "play/session",
+      "severity": "info",
+      "reasonCode": "OFFER_EXPIRED",
+      "slot": 2
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "play.session.transition",
+      "category": "play/session",
+      "severity": "info"
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "diagnostics.marker",
+      "category": "ui",
+      "severity": "info",
+      "markerKind": "INPUT_STOPPED"
+    },
+    {
+      "tsUtc": "2025-12-23T14:26:40.000Z",
+      "event": "diagnostics.stopped",
+      "category": "app",
+      "severity": "info"
+    }
+  ],
+  "limitations": [
+    "Only allowlisted counters, states and reason codes are recorded.",
+    "No raw input, key codes, text, audio, video, paths, addresses or personal identifiers are exported.",
+    "Timestamps are local UTC per process; clocks on different PCs are not synchronized.",
+    "A partial archive means the session ended without complete finalization."
+  ]
+}

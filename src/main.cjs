@@ -1,5 +1,6 @@
 'use strict';
 const {tr}=require('./native-language.cjs');
+const {captureSourceKind,captureEventSeverity,captureConstraintsValue}=require('./capture-events.cjs');
 
 // This process is the only place with filesystem/network privileges. The local
 // renderer gets a small capability API through preload.cjs, never Node or IPC.
@@ -28,14 +29,73 @@ const uiLanguage=require('./native-language.cjs');
 const UI_PATH = path.join(__dirname, 'renderer', 'index.html');
 const UI_URL = pathToFileURL(UI_PATH).href;
 const UI_DIRECTORY_URL = pathToFileURL(path.dirname(UI_PATH) + path.sep).href;
-const CAPTURE_SELECTION_TTL_MS = 15_000;
+// Play together may spend a few seconds in the WGC startup path and one
+// re-inspection retry before Chromium's fallback requests the display stream.
+const CAPTURE_SELECTION_TTL_MS = 30_000;
 
 let mainWindow = null;
 let currentRoom = null;
 const {CameraConsent,promptCamera}=require('./files/camera-consent.cjs');
 const {LiveCameraConsent}=require('./files/live-camera-consent.cjs');
 const liveCamera=new LiveCameraConsent();
-let shelf=null, partialJournal=null, play=null;
+let shelf=null, partialJournal=null, play=null, playClosing=Promise.resolve();
+let diagnostics=null, diagnosticsTimer=null, diagnosticsLastCpu=null, diagnosticsLastTick=0;
+function diagnosticsRef(kind,raw){
+  if(!diagnostics)return undefined;
+  const m=diagnostics.manager;
+  if(kind==='grant')return m.grantRef(raw);
+  if(kind==='dev')return m.deviceRef(raw);
+  return m.sessionRef(raw);
+}
+function diagnosticsRecord(input){
+  try{diagnostics?.manager.record(input);}catch{/* Diagnostics never affects gameplay. */}
+}
+function captureCorrelationId(){
+  try{return diagnostics?.manager?.active?.correlationId||diagnostics?.manager?.last?.correlationId||null;}catch{return null;}
+}
+function captureSafeText(value,disallowed,limit,fallback='none'){
+  const text=(typeof value==='string'?value:'').replace(/[\u0000-\u001f\u007f]/g,' ').replace(disallowed,' ').replace(/\s+/g,' ').trim().slice(0,limit);
+  return text||fallback;
+}
+function normalizeCaptureEvent(raw){
+  const input=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+  const pick=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
+  const sourceKind=pick(input.sourceKind,['window','screen','camera','game','none'],'none');
+  const stage=pick(input.stage,['select','wgc','display-media','fallback','handler','commit'],'display-media');
+  const result=pick(input.result,['ok','fallback','failed'],'failed');
+  const errorName=pick(input.errorName,['none','AbortError','NotAllowedError','NotReadableError','OverconstrainedError','NotSupportedError','TypeError','InvalidCaptureConstraints','Unknown'],'Unknown');
+  const handlerReason=pick(input.handlerReason,['none','ok','untrusted_frame','not_requested','no_selection','expired','source_missing','owner_mismatch','owner_unverified','state_changed','exception'],'none');
+  const sourceId=typeof input.sourceId==='string'&&/^(?:none|(?:window|screen):[A-Za-z0-9_:.\-]{1,80})$/.test(input.sourceId)?input.sourceId:'none';
+  const constraints=captureSafeText(input.constraints,/[^A-Za-z0-9_{}":,.\-\[\]\/ ]/g,240,'none');
+  const error=captureSafeText(input.error,/[^A-Za-z0-9 _.:()\-]/g,120,'none');
+  const fields={sourceKind,stage,result,errorName,handlerReason,error,constraints,sourceId};
+  for(const [key,max] of [['width',16384],['height',16384],['fps',240]])if(Number.isInteger(input[key])&&input[key]>=0&&input[key]<=max)fields[key]=input[key];
+  if(typeof input.together==='boolean')fields.together=input.together;
+  return fields;
+}
+function captureDiagnostic(raw){
+  const fields=normalizeCaptureEvent(raw);
+  const severity=captureEventSeverity(fields);
+  try{diagnosticsRecord({event:'stream.capture',fields,severity});}catch{/* diagnostics must not affect capture */}
+  try{console.warn('[capture] correlationId='+(captureCorrelationId()||'none')+' severity='+severity+' '+JSON.stringify(fields));}catch{}
+  return fields;
+}
+function diagnosticsSample(){
+  const m=diagnostics?.manager;
+  if(!m||m.state!=='recording')return;
+  const now=performance.now(),elapsed=diagnosticsLastTick?now-diagnosticsLastTick:1000;
+  diagnosticsLastTick=now;
+  const cpu=process.cpuUsage(diagnosticsLastCpu||undefined);
+  diagnosticsLastCpu=process.cpuUsage();
+  const cores=Math.max(1,os.cpus().length);
+  const cpuPct=Math.max(0,Math.min(100,Math.round(((cpu.user+cpu.system)/1000)/Math.max(1,elapsed)*100/cores*10)/10));
+  const memoryMb=Math.round(process.memoryUsage().rss/1048576*10)/10;
+  const queueLagMs=Math.max(0,Math.round((elapsed-1000)*10)/10);
+  m.recordMetric('resources',{intervalMs:Math.round(elapsed),cpuPct,memoryMb,queueLagMs,sampleCount:1});
+}
+function diagnosticsRecordClosedRoom(){
+  diagnosticsRecord({event:'room.state',fields:{state:'closed',role:'none'}});
+}
 function clearShelf(){const old=shelf;shelf=null;return old?.store.close();}
 let roomTransition = false;
 let roomGeneration = 0;
@@ -61,7 +121,9 @@ const gameCapture=new (require('./game-capture.cjs').GameCapture)({
 });
 function clearCapture() {
   gameCapture.stop();
-  play?.reset();
+  const closing=play?.close?.();
+  if(closing)playClosing=Promise.allSettled([playClosing,closing]).then(()=>undefined);
+  else play?.reset?.();
   sourceRequest++;lastSources.clear();windowOwners.clear();
   captureSelection=null;audioGrant=null;streamAudio.stop();liveCamera.reset();
 }
@@ -201,7 +263,8 @@ let installationCheck;
 function installationInfo(){
   if(!installationCheck)installationCheck=require('./install-integrity.cjs').verifyInstalledVersion({installed:app.isPackaged&&process.platform==='win32',
     root:path.dirname(process.execPath),version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron})
-    .catch(()=>({status:'unavailable',issues:['read-failed']}));
+    .catch(error=>({status:'unavailable',issues:['read-failed'],failures:[{file:'BUILD-INFO.json',
+      code:typeof error?.code==='string'&&/^[A-Z0-9_]{1,48}$/.test(error.code)?error.code:'LINK_COMPONENT_READ_FAILED',kind:'unreadable',issue:'read-failed'}]}));
   return installationCheck;
 }
 
@@ -219,10 +282,11 @@ async function closeRoom(preserveSwitch) {
   clearCapture();
   lastSources.clear();
   const room = currentRoom;
+  if(room)diagnosticsRecordClosedRoom();
   currentRoom = null;
   interfaceObserver.stop();
   direct?.presence();
-  await Promise.all([shelfClosing,room?.close(),mediaClosing]);
+  await Promise.all([shelfClosing,room?.close(),mediaClosing,playClosing]);
 }
 
 function roomRequired() {
@@ -268,6 +332,8 @@ async function openRoom(kind, options, adoptGuest) {
     interfaceObserver.start();
     direct?.presence();
     const info = room.getInfo();
+    {const role=['host','guest','internet','none'].includes(info?.role)?info.role:'none';
+      diagnosticsRecord({event:'room.state',fields:{state:kind==='host'?'opened':'joined',role,peers:Math.min(64,Number.isInteger(info?.peers)?info.peers:0)}});}
     // Flush only after the invoke result is queued for the renderer. The UI also
     // buffers events until it has installed the returned session identity.
     setImmediate(() => {
@@ -286,6 +352,150 @@ async function openRoom(kind, options, adoptGuest) {
   }
 }
 
+// HIDMaestro installation from the Play together panel. Only the bundled
+// explicit installer is invoked (with UAC and PrewarmGameInputService=false
+// enforced in Program.cs); the renderer never supplies paths or arguments.
+function createHidmaestroDriverBridge() {
+  const fs = require('node:fs');
+  const {spawn} = require('node:child_process');
+  const deviceHost = require('./play/device-host.cjs');
+  const appRoot = app.isPackaged ? path.join(process.resourcesPath, 'app') : app.getAppPath();
+  const files = deviceHost.hidmaestroInstallerPaths(appRoot);
+  const systemPowerShell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const powerShellPath = fs.existsSync(systemPowerShell) ? systemPowerShell : 'powershell.exe';
+  const fallback = () => ({driver: 'NEEDS_INSTALL', pad: 'NEEDS_INSTALL', keyboard: 'NEEDS_INSTALL', mouse: 'NEEDS_INSTALL'});
+  let cached = fallback();
+  let lastProbe = null;
+  // True only after a completed read-only installer probe. Until then the UI
+  // must show "checking", not a false NEEDS_INSTALL, and syncBackend must not
+  // treat the fallback cache as evidence about the driver.
+  let probed = false;
+  let busy = null;
+  let probeQueue = Promise.resolve();
+
+  function runProcess(command, args, {timeoutMs = 30000, env = {}} = {}) {
+    return new Promise(resolve => {
+      let settled = false, child = null, stdout = '', stderr = '', timer = null;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(result);
+      };
+      try {
+        child = spawn(command, args, {windowsHide: true, env: {...process.env, ...env}, stdio: ['ignore', 'pipe', 'pipe']});
+      } catch (error) {
+        finish({ok: false, code: 'SPAWN_ERROR', exitCode: null, stdout, stderr, error: String(error?.message || error)});
+        return;
+      }
+      // timeoutMs <= 0 disables the timer (used by the UAC action: the outer
+      // PowerShell waits for the elevated child, and killing it at 5 minutes
+      // used to leave the elevated installer running while busy/temp were
+      // cleared, allowing a second concurrent install/uninstall).
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          finish({ok: false, code: 'TIMEOUT', exitCode: null, stdout, stderr});
+        }, timeoutMs);
+        timer.unref?.();
+      }
+      child.stdout?.on('data', chunk => { if (stdout.length < 1024 * 1024) stdout += chunk.toString('utf8'); });
+      child.stderr?.on('data', chunk => { if (stderr.length < 64 * 1024) stderr += chunk.toString('utf8'); });
+      child.on('error', error => finish({ok: false, code: 'SPAWN_ERROR', exitCode: null, stdout, stderr, error: String(error?.message || error)}));
+      child.on('close', (code, signal) => finish({ok: code === 0, code: code === 0 ? 'OK' : 'EXIT', exitCode: Number.isInteger(code) ? code : null, signal: signal || null, stdout, stderr}));
+    });
+  }
+
+  function parseJson(text) {
+    if (typeof text !== 'string' || !text.trim() || text.length > 2 * 1024 * 1024) return null;
+    try {
+      const value = JSON.parse(text);
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    } catch { return null; }
+  }
+
+  async function probeOnce() {
+    if (process.platform !== 'win32' || !fs.existsSync(files.installer)) {
+      cached = fallback(); lastProbe = null; probed = false;
+      return {ok: false, code: 'INSTALLER_MISSING', backend: {...cached}};
+    }
+    const run = await runProcess(files.installer, ['plan'], {timeoutMs: 15000});
+    const payload = parseJson(run.stdout);
+    if (!run.ok || !payload || !payload.probe) {
+      cached = fallback(); lastProbe = null; probed = false;
+      return {ok: false, code: run.code === 'TIMEOUT' ? 'TIMEOUT' : 'PROBE_FAILED', backend: {...cached}};
+    }
+    const status = deviceHost.backendStatusFromProbe(payload);
+    if (!status) {
+      cached = fallback(); lastProbe = null; probed = false;
+      return {ok: false, code: 'PROBE_FAILED', backend: {...cached}};
+    }
+    cached = status;
+    lastProbe = deviceHost.summarizeDriverProbe(payload);
+    probed = true;
+    return {ok: true, status: cached.driver, backend: {...cached}, probe: lastProbe};
+  }
+  function probe() {
+    const run = probeQueue.then(probeOnce);
+    probeQueue = run.catch(() => {});
+    return run;
+  }
+
+  async function elevatedAction(action) {
+    if (process.platform !== 'win32') return {ok: false, code: 'UNSUPPORTED', backend: {...cached}};
+    if (!fs.existsSync(files.installer) || !fs.existsSync(files.uninstaller)) {
+      return {ok: false, code: 'INSTALLER_MISSING', backend: {...cached}};
+    }
+    if (busy) return {ok: false, code: 'BUSY', backend: {...cached}};
+    const task = (async () => {
+      let tempDirectory = null;
+      try {
+        tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'link-hidmaestro-'));
+        const resultPath = path.join(tempDirectory, 'result.json');
+        const consentReference = `link-ui:${new Date().toISOString().replace(/[:.]/g, '-')}:${randomUUID()}`;
+        const {launcherScript} = deviceHost.buildHidmaestroActionScript({
+          action, installerPath: files.installer, uninstallerPath: files.uninstaller,
+          consentRef: consentReference, resultPath, powerShellPath,
+        });
+        const encoded = Buffer.from(launcherScript, 'utf16le').toString('base64');
+        // 30 min hard cap: the UAC prompt and driver PnP can legitimately take
+        // minutes; busy stays set until the elevated child really finishes.
+        const run = await runProcess(powerShellPath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {timeoutMs: 1800000});
+        if (run.code === 'TIMEOUT' || run.code === 'SPAWN_ERROR') {
+          await probe();
+          return {ok: false, code: run.code, backend: {...cached}};
+        }
+        let result = null;
+        try { if (fs.existsSync(resultPath)) result = parseJson(fs.readFileSync(resultPath, 'utf8')); } catch {}
+        const probeResult = await probe();
+        const summary = deviceHost.summarizeHidmaestroOperation({
+          action, exitCode: run.exitCode, result,
+          probe: probeResult.ok ? probeResult.probe : lastProbe,
+        });
+        return {...summary, backend: {...cached}};
+      } catch {
+        cached = fallback();
+        return {ok: false, code: 'INTERNAL_ERROR', backend: {...cached}};
+      } finally {
+        if (tempDirectory) { try { fs.rmSync(tempDirectory, {recursive: true, force: true, maxRetries: 3, retryDelay: 100}); } catch {} }
+      }
+    })();
+    let guard = null;
+    guard = task.finally(() => { if (busy === guard) busy = null; });
+    busy = guard;
+    return task;
+  }
+
+  // Read-only initial probe; the UI also triggers a fresh probe when the panel opens.
+  queueMicrotask(() => { void probe().catch(() => {}); });
+  return {
+    status: () => ({...cached, probed}),
+    probe,
+    install: () => elevatedAction('install'),
+    uninstall: () => elevatedAction('uninstall'),
+  };
+}
+
 let chatLinks;
 function registerIPC() {
   const handle = (name, handler) => {
@@ -297,16 +507,45 @@ function registerIPC() {
       return result;
     });
   };
+  handle('diagnostics',raw=>diagnostics.command(raw));
   handle('flush-local-preferences',()=>mainWindow.webContents.session.flushStorageData());
 
   const pendingDownloads=discard=>require('./files/pending-download-cleanup.cjs').pendingDownloads(storageLocationController,discard);
   direct=require('./direct/ipc.cjs').directIPC({handle,window:()=>mainWindow,journal:()=>partialJournal,cleanupDownloads:()=>pendingDownloads(true),
     downloads:()=>storageLocationController.downloads(),downloadRoots:()=>storageLocationController.downloadRoots(),
     emit:e=>{if(e.type==='game-invited'||e.type==='game-requested')trayController?.ring(e.type==='game-requested'?'game-request':'game',e);sendEvent(e);},room:()=>currentRoom?.getInfo(),roomToken:()=>currentRoom,openRoom,closeRoom,busy:()=>!!currentRoom||roomTransition,ring:(kind,info)=>trayController?.ring(kind,info),clearChatNotice:id=>trayController?.clearChatNotice(id)});
-  play=require('./play/ipc.cjs').playIPC({handle,route:peer=>direct?.playRoute(peer),emit:sendEvent,
+  let v2Launch=null,v2AllowMock=false,v2SupervisorOptions={},deviceHostLogger=null;
+  {
+    const deviceHost=require('./play/device-host.cjs');
+    // Packaged builds always launch the bundled self-contained DeviceHost with
+    // the real HIDMaestro backend (interim direct elevated mode, TD-A03 open).
+    // Only a non-packaged checkout may opt in through CRAFTCODE_PLAY_DEVICEHOST_*.
+    const appRoot=app.isPackaged?path.join(process.resourcesPath,'app'):app.getAppPath();
+    const resolved=deviceHost.resolveDeviceHostLaunch({
+      isPackaged:app.isPackaged,platform:process.platform,appRoot,env:process.env,
+    });
+    v2Launch=resolved.launch;v2AllowMock=resolved.allowMock;
+    deviceHostLogger={warn:(message,extra)=>{try{console.warn('[DeviceHost] '+String(message)+(extra?' '+JSON.stringify(extra):''));}catch{}}};
+    v2SupervisorOptions={
+      ...resolved.supervisorOptions,
+      logger:deviceHostLogger,
+    };
+  }
+  const hidmaestroDriver=createHidmaestroDriverBridge();
+  play=require('./play/ipc.cjs').playIPC({handle,route:peer=>direct?.playRoute(peer),
+    roomInfo:()=>{try{return currentRoom?.getInfo?.()||null;}catch{return null;}},
+    v2Launch,v2AllowMock,v2SupervisorOptions,hidmaestro:hidmaestroDriver,logger:deviceHostLogger,
+    emit:event=>{
+      // The explicit global hotkey is allowed to reveal the app window; it
+      // never starts a stream or grants control by itself.
+      if(event.type==='play-hotkey'){try{reveal(mainWindow);}catch{}}
+      sendEvent(event);
+    },
     focused:()=>!!mainWindow?.isFocused()&&mainWindow.isVisible()&&!mainWindow.isMinimized(),
     overlay:options=>require('./play/overlay.cjs').createOverlay({...options,lobby:direct.playLobby()}),
-    shortcut:require('electron').globalShortcut});
+    shortcut:require('electron').globalShortcut,
+    role:()=>{const info=currentRoom?.getInfo?.();return info?.role==='host'?'host':info?.role==='guest'?'guest':'none';},
+    diagnostics:{record:diagnosticsRecord,ref:diagnosticsRef}});
   const updateBlocker=()=>currentRoom||roomTransition?'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.':direct.updateBlocker();
   updates=require('./release-update.cjs').registerUpdates({handle,app,dialog,window:()=>mainWindow,
     allowed:()=>!isolatedPlaytest&&direct?.allowsPublicLookup()===true,updateBlocker,gameRoom:()=>direct.gameRoom,leaveGame:()=>direct.leaveGameForUpdate(),
@@ -439,6 +678,7 @@ function registerIPC() {
       mainWindow.webContents.setWebRTCIPHandlingPolicy(raw.proxyOnly === true ? 'disable_non_proxied_udp' : 'default_public_and_private_interfaces');
       internetRoom = true;
       currentRoom = { close: async () => {}, getInfo: () => ({ role:'internet' }) };
+      diagnosticsRecord({event:'room.state',fields:{state:'joined',role:'internet'}});
       interfaceObserver.start();
       direct?.presence();
       return;
@@ -574,15 +814,51 @@ function registerIPC() {
       throw new Error(tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.'));
     const plan=audioPlan(options,id,windowOwners);
     if(!plan)throw new Error(tr('Выберите режим звука.'));
+    const constraints=captureConstraintsValue(options.constraints);
+    // A new selection supersedes any leftover WGC session or pending WGC start
+    // from the previous one; otherwise it could block the Chromium fallback for
+    // the new token with "Could not start video source".
+    if(captureSelection)gameCapture.cancel(captureSelection.token);
+    // A new selection supersedes any pending Play grant from a failed attempt.
+    try{play?.cancelSelection?.();}catch{}
+    // Stop only an uncommitted/stale WGC session. A committed one belongs to
+    // the stream that stays live until the replacement commits; it must not
+    // be torn down if the new capture fails or is denied.
+    if(gameCapture.active&&!gameCapture.active.ready)gameCapture.stop(gameCapture.active,false);
+    captureSelection=null;
     audioGrant=null;
     const token=randomUUID();
-    captureSelection = { id, token, request:sourceRequest, generation: roomGeneration, owner:windowOwners.get(id), together, plan, expires: Date.now() + CAPTURE_SELECTION_TTL_MS };
+    captureSelection = { id, token, request:sourceRequest, generation: roomGeneration, owner:windowOwners.get(id), together, plan, constraints, expires: Date.now() + CAPTURE_SELECTION_TTL_MS };
     return {token};
   });
   handle('game-capture',raw=>{
     const options=objectArgument(raw);
     if(options.op==='start')return gameCapture.start(options,captureSelection,mainWindow.webContents.mainFrame);
+    if(options.op==='denial')return gameCapture.denial(options.token);
     return gameCapture.command(options);
+  });
+  handle('capture-log',raw=>{
+    captureDiagnostic(objectArgument(raw));
+    return true;
+  });
+  handle('capture-reset',raw=>{
+    const options=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+    const token=typeof options.token==='string'&&/^[A-Za-z0-9-]{8,64}$/.test(options.token)?options.token:null;
+    let stopped=false;
+    if(gameCapture.active&&(!token||gameCapture.active.selection.token===token)){
+      try{gameCapture.stop(gameCapture.active,false);stopped=true;}catch{}
+    }
+    if(token){
+      try{gameCapture.cancel(token);}catch{}
+      try{streamAudio.stop(token);}catch{}
+    }
+    if(captureSelection&&(!token||captureSelection.token===token))captureSelection=null;
+    if(audioGrant&&(!token||audioGrant.token===token))audioGrant=null;
+    // tokenless reset is a full capture reset: clear pending Play selection
+    // and any running protected audio too, not only WGC/selection state.
+    try{play?.cancelSelection?.(token||undefined);}catch{}
+    if(!token)try{streamAudio.stop();}catch{}
+    return {ok:true,stopped};
   });
   handle('stream-audio', raw=>{
     const {op,token}=objectArgument(raw);
@@ -643,32 +919,65 @@ function configurePermissions(appSession) {
     callback(permission === 'display-capture' || otherAllowedPermissions.has(permission));
   });
   appSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    if(gameCapture.active?.selection===captureSelection){callback(null);return;}
     const selected = captureSelection;
+    const sourceKind=captureSourceKind(selected);
+    const baseLog={sourceKind,sourceId:selected?.id||'none',stage:'handler',together:selected?.together===true,constraints:selected?.constraints||'none'};
+    let answered=false;
+    const deny=(reason,error='none',errorName='InvalidCaptureConstraints')=>{
+      captureDiagnostic({...baseLog,result:'failed',handlerReason:reason,error,errorName});
+      if(answered)return;
+      answered=true;
+      try{callback(null);}catch{/* Electron may already have torn down the request */ }
+    };
+    // A stale, uncommitted WGC session must not stay alive while Chromium
+    // starts the requested display source: on Windows a leftover Graphics
+    // Capture session can make getDisplayMedia fail with NotReadableError
+    // "Could not start video source". A committed WGC stream belongs to the
+    // current share and is stopped by the renderer after the replacement commits.
+    if(gameCapture.active&&!gameCapture.active.ready){
+      try{gameCapture.stop(gameCapture.active,false);}catch{}
+    }
     captureSelection = null; // Every selection authorizes at most one request.
     if (!trustedFrame(request.frame) || !request.videoRequested || !selected || selected.expires < Date.now()) {
-      callback(null);
+      const reason=!trustedFrame(request.frame)?'untrusted_frame':!request.videoRequested?'not_requested':!selected?'no_selection':'expired';
+      deny(reason,reason==='expired'?'SelectionExpired':'none',reason==='expired'?'InvalidCaptureConstraints':'none');
       return;
     }
     try {
-      const sources = await desktopCapturer.getSources({
-        types: [selected.id.startsWith('screen:') ? 'screen' : 'window'],
-        thumbnailSize: { width: 0, height: 0 },
-        fetchWindowIcons: false,
-      });
-      const source = sources.find((candidate) => candidate.id === selected.id);
-      const owner=source&&selected.owner?(await inspectSources([source.id],linkProcesses())).get(source.id):null;
-      if (!source || (selected.owner&&!identical(selected.owner,owner)) || selected.expires<Date.now() ||
-          !currentRoom || selected.request !== sourceRequest || captureSelection || selected.generation !== roomGeneration || !trustedFrame(request.frame)) {
-        callback(null);
+      const type=selected.id.startsWith('screen:')?'screen':'window';
+      let source=null, owner=null;
+      // One bounded retry covers a transient desktopCapturer empty list or an
+      // inspectSources timeout under WGC/game/DeviceHost load.
+      for(let attempt=0;attempt<2;attempt++){
+        const sources = await desktopCapturer.getSources({
+          types: [type], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false,
+        });
+        source=sources.find((candidate)=>candidate.id===selected.id)||null;
+        if(!source){
+          if(attempt===0){await new Promise(resolve=>setTimeout(resolve,80));continue;}
+          break;
+        }
+        if(!selected.owner){owner=null;break;}
+        const owners=await inspectSources([source.id],linkProcesses());
+        owner=owners.get(source.id)||null;
+        if(owner&&identical(selected.owner,owner))break;
+        if(attempt===0)await new Promise(resolve=>setTimeout(resolve,120));
+      }
+      if (!source) { deny('source_missing'); return; }
+      if (selected.owner&&!identical(selected.owner,owner)) { deny(owner?'owner_mismatch':'owner_unverified'); return; }
+      if (selected.expires<Date.now()) { deny('expired','SelectionExpired'); return; }
+      if (!currentRoom || selected.request !== sourceRequest || captureSelection || selected.generation !== roomGeneration || !trustedFrame(request.frame)) {
+        deny('state_changed');
         return;
       }
+      answered=true;
+      try{callback({video:source});}catch{answered=false;deny('exception','DisplayMediaCallbackError');return;} // No endpoint loopback, even if a renderer requests audio.
       acceptSelection(selected);
-      callback({video:source});  // No endpoint loopback, even if a renderer requests audio.
-
+      captureDiagnostic({...baseLog,result:'ok',handlerReason:'ok',error:'none',errorName:'none'});
     } catch {
-      callback(null);
-      sendEvent({ type: 'error', message: tr('Не удалось захватить выбранное окно. Возможно, оно уже закрыто.') });
+      const alreadyAnswered=answered;
+      deny('exception','DisplayMediaHandlerError');
+      if(!alreadyAnswered)sendEvent({ type: 'error', message: tr('Не удалось захватить выбранное окно. Возможно, оно уже закрыто.') });
     }
   }, { useSystemPicker: false });
 
@@ -768,6 +1077,24 @@ app.whenReady().then(async () => {
   }
   Menu.setApplicationMenu(null);
   accountProfile = new AccountProfile(app.getPath('userData'), safeStorage);
+  {
+    const {createDiagnostics}=require('./diag/ipc.cjs');
+    diagnostics=createDiagnostics({
+      directory:path.join(app.getPath('userData'),'Diagnostics'),
+      appInfo:()=>({...environmentInfo(),electron:process.versions.electron,node:process.versions.node,
+        osBuild:environmentInfo().platform==='win32'?Number(String(environmentInfo().osRelease).split('.')[2])||0:0}),
+      openFolder:folder=>shell.openPath(folder),
+      confirmDelete:async()=>{
+        const answer=await dialog.showMessageBox(mainWindow,{type:'warning',buttons:[tr('Отмена'),tr('Удалить локальные записи')],defaultId:0,cancelId:0,
+          message:tr('Удалить локальные диагностические записи?'),
+          detail:tr('Будут удалены завершённые диагностические сеансы и ZIP-отчёты этого профиля. Активная запись, обычные логи и данные профиля останутся.')});
+        return answer.response===1;
+      },
+      onError:()=>{/* Errors are stored as safe codes; never thrown into gameplay. */},
+    });
+    diagnostics.init().catch(()=>{});
+    diagnosticsTimer=setInterval(diagnosticsSample,1000);diagnosticsTimer.unref();
+  }
   registerIPC();
   powerMonitor.on('resume',systemResumed);
   await createWindow();
@@ -784,7 +1111,9 @@ app.on('before-quit', event => {
   event.preventDefault();
   if(quitting)return;
   quitting=true;updates?.close();chatLinks?.close();
-  Promise.allSettled([closeRoom(),direct?.stop()]).finally(()=>{
+  if(diagnosticsTimer){clearInterval(diagnosticsTimer);diagnosticsTimer=null;}
+  try{if(diagnostics?.manager.state==='recording')diagnostics.manager.record({event:'app.stopping',fields:{reason:'quit',durationMs:0}});}catch{}
+  Promise.allSettled([closeRoom(),direct?.stop(),diagnostics?.manager.stop('shutdown')]).finally(()=>{
     releasedForQuit=true;
     app.quit();
   });

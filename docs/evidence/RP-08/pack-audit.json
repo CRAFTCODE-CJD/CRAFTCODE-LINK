@@ -1,0 +1,249 @@
+{
+  "timestamp": "2026-12-23T21:39:26.614Z",
+  "packageRoot": "CRAFTCODE-LINK-0.9.1-win-x64-rp08",
+  "packCommand": "npm run pack:win -- --arch x64 --output out/CRAFTCODE-LINK-0.9.1-win-x64-rp08",
+  "package": {
+    "version": "0.9.1",
+    "electron": "45.2.3",
+    "electronRuntimeSHA256": "489cd061908e697394b004298bf5ffd345c935d10e8ca197ba819f019ab2dec0",
+    "signedByCRAFTCODE": false,
+    "buildInfoKeys": [
+      "application",
+      "version",
+      "platform",
+      "arch",
+      "electron",
+      "electronRuntimeSHA256",
+      "integrity",
+      "builtAt",
+      "signedByCRAFTCODE",
+      "updateChecks",
+      "servicesByMode",
+      "note"
+    ],
+    "totalFiles": 988,
+    "totalBytes": 408796188,
+    "bin": [
+      "Peer-TURN-LICENSES.txt",
+      "Wintun-LICENSE.txt",
+      "link-audio.exe",
+      "link-game.exe",
+      "link-overlay.exe",
+      "link-peer-turn.exe",
+      "link-route-watch.exe",
+      "link-wgc.node",
+      "wintun.dll"
+    ]
+  },
+  "legacyHelperAbsent": true,
+  "helper": {
+    "file": "resources/app/bin/link-overlay.exe",
+    "bytes": 2770432,
+    "sha256": "a69d7659a724a62b86e2fe20a2561c123fcb5d89647b739f267f82a9f6815e63",
+    "mandatoryAbsentMarkers": [
+      "WM_COPYDATA",
+      "SendMessageTimeoutW",
+      "CRAFTCODE.LINK.Pad.v1",
+      "padMagic",
+      "padProp",
+      "gameClass",
+      "XInputGetState",
+      "SendInput",
+      "link-play"
+    ],
+    "mandatoryAbsentFound": [],
+    "expectedPresentMarkers": [
+      "GetForegroundWindow",
+      "RegisterHotKey",
+      "overlay",
+      "toggle",
+      "active",
+      "busy",
+      "inactive"
+    ],
+    "expectedPresentFound": [
+      "GetForegroundWindow",
+      "RegisterHotKey",
+      "overlay",
+      "toggle",
+      "active",
+      "busy",
+      "inactive"
+    ],
+    "overlayOnlyBinaryCheckPassed": true
+  },
+  "sdkMarkersFound": [],
+  "forbiddenSdkMarkersAbsent": true,
+  "forbiddenPaths": {
+    "sdkDirPresent": false,
+    "linkPadsHeaderPresent": false,
+    "actionsOnlyModeInSource": false,
+    "nativePlaySourcePackaged": false
+  },
+  "requiredPresent": {
+    "diagFiles": [
+      "resources/app/src/diag/ipc.cjs",
+      "resources/app/src/diag/manager.cjs",
+      "resources/app/src/diag/schema.cjs",
+      "resources/app/src/diag/zip.cjs"
+    ],
+    "modelFiles": [
+      "resources/app/src/play/model/adapter.cjs",
+      "resources/app/src/play/model/clock.cjs",
+      "resources/app/src/play/model/coordinator.cjs",
+      "resources/app/src/play/model/devices.cjs",
+      "resources/app/src/play/model/game-session.cjs",
+      "resources/app/src/play/model/grants.cjs",
+      "resources/app/src/play/model/index.cjs",
+      "resources/app/src/play/model/reasons.cjs",
+      "resources/app/src/play/model/slots.cjs",
+      "resources/app/src/play/model/snapshot.cjs",
+      "resources/app/src/play/model/turns.cjs"
+    ],
+    "deviceHost": true,
+    "transportV2": true,
+    "inputHub": true,
+    "inputProfiles": true,
+    "buildInfo": true,
+    "buildInfoTimestamp": "2026-12-23T21:36:20.338Z",
+    "buildInfoBytes": 22430,
+    "buildInfoSha256": "3f95dd338a357a9502a4e240ef28f7a42e43b74f4087ad658badd9b92e4c678c"
+  },
+  "integrity": {
+    "entries": 127,
+    "withBuildInfo": 128,
+    "limit": 128,
+    "hasOverlay": true,
+    "hasLegacyLinkPlay": false,
+    "hasSdkPath": false,
+    "hasDeviceHost": true,
+    "hasTransportV2": true,
+    "diagEntryCount": 4,
+    "modelEntryCount": 11,
+    "verifiedEntries": 127,
+    "allHashesMatch": true,
+    "mismatches": []
+  },
+  "keyFiles": {
+    "CRAFTCODE-LINK.exe": {
+      "bytes": 249850368,
+      "sha256": "6d5ee96252d41e82c7733385b5de5915d4136cf9de335a02bac7950f1ec2caa1"
+    },
+    "BUILD-INFO.json": {
+      "bytes": 22430,
+      "sha256": "3f95dd338a357a9502a4e240ef28f7a42e43b74f4087ad658badd9b92e4c678c"
+    },
+    "resources/app/package.json": {
+      "bytes": 471,
+      "sha256": "8dc74020a920e420473c848992d2cb6573fd3e617be7c4737078f0c99fc830f8"
+    },
+    "resources/app/bin/link-overlay.exe": {
+      "bytes": 2770432,
+      "sha256": "a69d7659a724a62b86e2fe20a2561c123fcb5d89647b739f267f82a9f6815e63"
+    },
+    "resources/app/bin/link-audio.exe": {
+      "bytes": 3105792,
+      "sha256": "8364194c7906a6d69016768aec57a350628ebcdd40528f96b5cb1a9d860460d3"
+    },
+    "resources/app/bin/link-game.exe": {
+      "bytes": 2775040,
+      "sha256": "32ef5d79116c2ed4822aebddc3296d63339fc224778f54308634c23e096eef89"
+    },
+    "resources/app/bin/link-peer-turn.exe": {
+      "bytes": 4921856,
+      "sha256": "09d7552c4409da39c8460cf3f587b592f19569b0ddca64a4d308b98ac545221c"
+    },
+    "resources/app/bin/link-route-watch.exe": {
+      "bytes": 1590784,
+      "sha256": "4c143ea2a6e311ace1add9c4c32b9c638f18fcdc3c346057ed6cbfbf91829272"
+    },
+    "resources/app/bin/link-wgc.node": {
+      "bytes": 189440,
+      "sha256": "7bce62445ff0b6c6331c4929d73f3c7a590ae0026b9af0be00a0da32b031e6eb"
+    },
+    "resources/app/src/entry.cjs": {
+      "bytes": 227,
+      "sha256": "93c05854b4a79f17826390f63722fa8322e64a9f8f0f403a1f51730c598f5399"
+    },
+    "resources/app/src/main.cjs": {
+      "bytes": 48916,
+      "sha256": "96fe538250b45941cb21e0fb8a5acd412bb7450bbbd982b01c2ad510d58beb40"
+    },
+    "resources/app/src/preload.cjs": {
+      "bytes": 4247,
+      "sha256": "5040e27b4a02538dc55dc66ea28bdc1667b2b73e299aea656ee2c72c17e6dfdb"
+    },
+    "resources/app/src/diag/manager.cjs": {
+      "bytes": 53322,
+      "sha256": "34b00da18d7752ca0670c94fb49c16023e3e154a173639c2f61f313081752e45"
+    },
+    "resources/app/src/diag/schema.cjs": {
+      "bytes": 19941,
+      "sha256": "94bd0ffd60e5361cded2a65748ccc209b296c70d60ea33434c0449b1f821b53d"
+    },
+    "resources/app/src/diag/zip.cjs": {
+      "bytes": 4560,
+      "sha256": "3f0337f6316a9e6c42d104a7b9d6ad617692209495a989d48312c859744836e8"
+    },
+    "resources/app/src/diag/ipc.cjs": {
+      "bytes": 5392,
+      "sha256": "62c3ca2a00112fed3ff5a8461c113fe595daade65775a8c811dc341b55bad9d3"
+    },
+    "resources/app/src/play/device-host.cjs": {
+      "bytes": 71715,
+      "sha256": "ce9397e9babe07bf7bdd51fdbf99b095241791c11fcb6f22565e9fba6dead5ca"
+    },
+    "resources/app/src/play/transport-v2.cjs": {
+      "bytes": 140263,
+      "sha256": "9071608a3b2ef19ec4e306220d08376a09dd2d315f71447ef2ed7ae38f69b932"
+    },
+    "resources/app/src/play/input-hub.cjs": {
+      "bytes": 30737,
+      "sha256": "7268df23c44f03dee14f28a1974352b0e23ae08bfe0ad5cdb614b96cea17c79f"
+    },
+    "resources/app/src/play/input-profiles.cjs": {
+      "bytes": 38302,
+      "sha256": "c238fa06e90354d31f25db9f94e88861e702e144170961c8fd5be2e478542ad1"
+    },
+    "resources/app/src/play/model/coordinator.cjs": {
+      "bytes": 63132,
+      "sha256": "4388c8647381b2927e834ae5d11a823b67aa4d50ac5de0ba851d17180edd008c"
+    },
+    "resources/app/src/play/model/index.cjs": {
+      "bytes": 2101,
+      "sha256": "d3b0857a95763f046e7f9e34c62ac8b4644e80447ce27a2352bbe0e15c205868"
+    },
+    "resources/app/src/play/session.cjs": {
+      "bytes": 5933,
+      "sha256": "2ebb0ad4c15dc7cfa32aa1d9776c412b09574cd206848020e167cdcafce9df4b"
+    },
+    "resources/app/src/play/protocol.cjs": {
+      "bytes": 3362,
+      "sha256": "ce012cd33dd0ef25623a839ea37c31aa52c1b61a9e8424ed5058b13f796d779d"
+    },
+    "resources/app/src/play/device.cjs": {
+      "bytes": 1843,
+      "sha256": "b005f1da01da2b8e82ac6528517d124f116c098cfd9906296842df2504be8fa3"
+    },
+    "resources/app/src/play/ipc.cjs": {
+      "bytes": 13024,
+      "sha256": "7fb11d406a12279631c9424d908b7bdb4d1290c5afeea37c50ebdc73bff2faef"
+    },
+    "resources/app/src/renderer/play-panel.mjs": {
+      "bytes": 54569,
+      "sha256": "c222d9cb67f094e1d5f1932c00d4ebae39ea872902f2cda95bba9da26e82dd20"
+    },
+    "resources/app/src/renderer/play-wire.mjs": {
+      "bytes": 3165,
+      "sha256": "59a244d311449d5a80e1108a11d6941139523bd1c599f4422f85a396bba2c7a6"
+    },
+    "resources/app/src/renderer/index.html": {
+      "bytes": 153591,
+      "sha256": "9a2e97880842c36ec12b97301e2986198cd0a55a10c6b91dc01005870b47b8bd"
+    },
+    "resources/app/src/renderer/assets/tutorials/play.mp4": {
+      "bytes": 669012,
+      "sha256": "6237095e17c7ba53a576fcd8846455ac1ef655cdd9a6f5c5015b0914702c27ef"
+    }
+  }
+}

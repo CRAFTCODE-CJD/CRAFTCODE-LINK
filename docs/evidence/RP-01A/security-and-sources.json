@@ -1,0 +1,126 @@
+{
+  "schema": "rp01a-security-and-sources-v1",
+  "capturedAtUtc": "2026-12-23T16:10:00Z",
+  "localEnvironment": {
+    "os": "Windows 10 Pro 22H2 (AMD64)",
+    "build": "10.0.19045.6456",
+    "powershell": "5.1.19041.6456",
+    "elevated": false,
+    "signtool": "absent",
+    "sevenZip": "absent",
+    "msiextract": "absent",
+    "innoextract": "absent",
+    "python": "3.12.10 (used only for static OLE/CAB stream reading and JSON assembly)",
+    "servicesQueriedAbsent": ["ViGEmBus", "FakerInput", "HidHide", "HIDMaestro", "usbip2_ude", "usbip2_filter", "libvirtualhid_broker"],
+    "candidateDriverStoreMatches": [],
+    "candidateDriverFiles": [],
+    "note": "sc query returned error 1060 (service not installed) for every listed service; C:\\Windows\\System32\\DriverStore\\FileRepository was readable (720 directories) and had no directory matching *vigem*, *fakerinput*, *hidhide*, *hidmaestro*, *usbip* or *libvirtualhid*; setupapi.dev.log had no matching entries. No driver, MSI or EXE was installed or executed.",
+    "existingProbeReference": "docs/evidence/RP-00/system-input-probe.json (Windows 10 19045.6456; XInput slot 1 physical controller connected, slots 2-4 free; Raw Input 4 keyboards / 2 mice; backendStatus BLOCKED_DRIVER_NOT_INSTALLED)"
+  },
+  "nvdKeywordQueries": {
+    "endpoint": "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=<term>&resultsPerPage=50",
+    "queriedAt": "2026-12-23",
+    "results": [
+      { "keyword": "ViGEmBus", "totalResults": 0 },
+      { "keyword": "ViGEm", "totalResults": 0 },
+      { "keyword": "FakerInput", "totalResults": 0 },
+      { "keyword": "vJoy", "totalResults": 0 },
+      { "keyword": "usbip", "totalResults": 14, "note": "All 14 matches concern Linux kernel USB/IP, Wavlink usbip.cgi, Zephyr net_buf or Linux vhci/vudc; none names usbip-win2 or vadimgrn. CVE IDs seen: CVE-2016-3955, CVE-2019-15504, CVE-2019-15505, CVE-2021-29265, CVE-2024-36272, CVE-2022-49389, CVE-2026-31607, CVE-2026-10653, CVE-2026-63894, CVE-2026-63905, CVE-2026-64331, CVE-2026-97484, CVE-2026-146174, CVE-2026-146175." },
+      { "keyword": "WinUHid", "totalResults": 0 },
+      { "keyword": "HIDMaestro", "totalResults": 0 },
+      { "keyword": "libvirtualhid", "totalResults": 0 },
+      { "keyword": "VIIPER", "totalResults": 0 },
+      { "keyword": "ScpVBus", "totalResults": 0 }
+    ],
+    "caveat": "NVD keyword search is not exhaustive proof that no vulnerability exists; absence of a CVE in NVD only records what the NVD keyword index returned on the query date."
+  },
+  "githubSecurityAdvisories": {
+    "endpoint": "https://api.github.com/repos/<owner>/<repo>/security-advisories",
+    "queriedAt": "2026-12-23",
+    "results": {
+      "nefarius/ViGEmBus": [],
+      "nefarius/ViGEmClient": [],
+      "Ryochan7/FakerInput": [],
+      "hifihedgehog/HIDMaestro": [],
+      "LizardByte/libvirtualhid": [],
+      "Alia5/VIIPER": [],
+      "vadimgrn/usbip-win2": []
+    },
+    "caveat": "Published repository advisories only; not a code audit."
+  },
+  "publicSecurityReports": [
+    {
+      "id": "EXPLOITPACK-VIGEMBUS-LPE-2026-11-16",
+      "source": "https://exploitpack.com/blogs/research/ultimate-pack-ai-found-a-zero-day-and-wrote-the-lpe-exploit",
+      "published": "2026-11-16",
+      "subject": "ViGEmBus Windows kernel driver",
+      "claim": "Use-after-free race between Xbox report submission (IOCTL 0x002AA808) and unplug/cleanup (IOCTL 0x002AA008) of an EmulationTargetPDO object; reclaimed allocation and data-only LPE to arbitrary kernel read/write. The article names the harness driver build as 1.17.333 and says the driver is signed and loadable on Windows 11 26H2.",
+      "independentCheckOnThisMachine": "Not reproduced (no exploit downloaded or run; no driver installed). Static source inspection of official v1.22.0 tag shows the same pattern: sys/Queue.cpp Bus_XusbSubmitReportHandler / Bus_Ds4SubmitReportHandler call GetPdoByTypeAndSerial() and then pdo->SubmitReport() on the raw pointer; sys/EmulationTargetPDO.cpp GetPdoBySerial() returns EmulationTargetPdoGetContext(pdoDevice)->Target without a reference, and EvtDeviceContextCleanup() executes delete ctx->Target. Release notes v1.22.0 say the driver version remains unchanged.",
+      "cveStatus": "No CVE found by NVD keyword search for ViGEmBus/ViGEm on 2026-12-23; no published GitHub Security Advisory in the repository."
+    },
+    {
+      "id": "USBIP-WIN2-181",
+      "source": "https://github.com/vadimgrn/usbip-win2/issues/181",
+      "published": "opened 2026-07-24, closed 2026-09-24",
+      "subject": "usbip-win2 kernel drivers usbip2_ude.sys / usbip2_filter.sys 0.9.7.8",
+      "claim": "Kernel pool corruption / BSOD (0x139, 0xA, 0x13A) on Windows 11 in UDE/filter paths; later narrowed to libdrv::argv IRP stack overrun; fix commit 4139f44; additional UDE lifetime fixes merged via PR #182; release v.0.9.8.0 notes 'Fixed a bug that could cause memory corruption and BSOD. It was a critical issue for the previous release'. v.0.9.8.1 notes say the release is the result of an AI-assisted code review with 'possibility of regression errors'.",
+      "independentCheckOnThisMachine": "Not reproduced; release notes and issue read only."
+    },
+    {
+      "id": "LIBVIRTUALHID-WIN10-GAMEINPUT",
+      "source": "https://github.com/LizardByte/libvirtualhid/blob/master/docs/windows-driver.md",
+      "subject": "libvirtualhid on Windows 10 with Xbox Series virtual controllers",
+      "claim": "Project documentation: on Windows 10, Xbox Series virtual controllers can cause progressive CPU usage and game FPS loss while GameInputSvc is running (Microsoft xinputhid.sys issue #194); Xbox 360 profile is the documented workaround.",
+      "independentCheckOnThisMachine": "Not reproduced; project documentation read only."
+    },
+    {
+      "id": "VIIPER-USBIP-TEST-CA",
+      "source": "https://alia5.github.io/VIIPER/0.8.2/getting-started/installation",
+      "subject": "usbip-win2 installer and test-signing root CA",
+      "claim": "VIIPER 0.8.2 docs warned that releases of usbip-win2 at that time installed the publicly available test-signing CA as a trusted root CA, and pointed to an OSSign pre-release with the fix. usbip-win2 v.0.9.8.1 source userspace/innosetup/setup.iss comment says the project test certificate is no longer installed for GitHub releases since 0.9.7.5. Direct inspection of the 0.9.8.1 installer contents was not performed (no Inno extractor available), so certificate-store behavior of the actual 0.9.8.1 installer is NOT VERIFIED."
+    }
+  ],
+  "releaseNotesFacts": [
+    {
+      "source": "https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0",
+      "facts": ["Published 2023-11-02T16:40:49Z", "Removed updater entirely (links to End-of-Life statement)", "Driver version remains unchanged", "In-place upgrade doesn't work for some reason; looks like you simply need to run the setup twice", "Good bye."]
+    },
+    {
+      "source": "https://docs.nefarius.at/projects/ViGEm/End-of-Life/",
+      "facts": ["May 2023 trademark conflict with ViGEM GmbH", "transition phase starting July 2023 ending approximately December 2023", "all usage of the phrase ViGEm (ViGEmBus etc.) and domain vigem.org retired and archived", "ViGEmBus and client libraries no longer receive updates and were archived/retired", "older auto-updaters pointed at domains that would no longer belong to Nefarius after 2023 (IP leakage risk); v1.22.0 removed the updater", "uninstall via Apps & Features if not used"]
+    },
+    {
+      "source": "https://github.com/Ryochan7/FakerInput (GitHub page)",
+      "facts": ["Page states: 'This repository was archived by the owner on Aug 19, 2026. It is now read-only.'", "API pushed_at 2025-12-18T14:43:10Z", "Latest commit message: 'Updated TODO file'; previous commit 7de5dce 'Version 0.1.1 / Cannot use more time'", "README.md is 13 bytes (title only)", "Open issues: #4 '[TODO] Code Signing. Update Project', #5 '[TODO] Multiple Absolute Mouse Support', #6 'disabled all my io drivers' (warning text only), #7 '[Note] Handle detection does not seem possible in UMDF'", "Issue #7 says auto-reset at driver level is not possible in UMDF and must be handled at client level; TODO.md marks 'Send empty report when client app fails to send a disconnect request. (Not possible in UMDF)'"]
+    },
+    {
+      "source": "https://github.com/hifihedgehog/HIDMaestro and https://hidmaestro.org/docs/reference/driver-install-and-signing",
+      "facts": ["First release visible in repo history: 2026-04 (repo created 2026-04-10); 162 stars / 20 forks on 2026-12-23", "Latest release v2.4.2 published 2026-11-30T23:19:09Z; asset HIDMaestro-v2.4.2.zip sha256 3ad70c8e... matches GitHub digest; release binaries are NotSigned", "MIT LICENSE file; GitHub API license detection is NOASSERTION", "x64 standard profiles: UMDF2 driver HIDMaestro.dll + XInput companion HMXInput.dll; installs via InstallDriver() (administrator required); virtual device creation requires administrator privileges; x64 target supports Windows 10 and 11, ARM64 target Windows 11", "Local certificate CN=HIDMaestroTestCert, RSA-2048, SHA-256, Code Signing EKU, 10-year validity; private key persisted in LocalMachine\\My; certificate installed in LocalMachine\\Root and LocalMachine\\TrustedPublisher; driver DLLs and INF catalogs signed locally; Windows test-signing mode NOT enabled", "Composite profiles and ARM64 use bundled usbip-win2 0.9.8.1 host controller package (Microsoft-signed; x64 after hardware certification testing, ARM64 by attestation)", "README: 344 profiles, 103 keyboards/mice; 'No hard limit. Verified with 6 mixed controllers... XInput caps Xbox-family profiles at its own 4 slots.'", "Docs 'Keyboards and Mice': when consumer process ends with key/button down, driver releases it (keys/buttons up, relative motion stops) via named-pipe handle; devices left by dead consumer removed by next session cleanup or RemoveAllVirtualControllers; ReleasesOnConsumerExit property", "Docs 'Lifecycle and Teardown': Force-kill recovery sweep runs at InstallDriver/first create/RemoveAllVirtualControllers; keys/buttons release claim is in Keyboards and Mice; 115-scenario battery self-reported on Win11 26200 and Win10 LTSC 21H2 19044", "Issue #57 maintainer answer: XInput slot numbers are computed inside each game process by xinput1_4.dll; no way to pin a HIDMaestro controller to a specific XInput slot; physical controller can take slot 0 and displace virtual controller"]
+    },
+    {
+      "source": "https://github.com/LizardByte/libvirtualhid and docs/windows-driver.md, docs/platform-support.md, LICENSE.md, LICENSES/LicenseRef-LizardByte-SAL-1.0.md",
+      "facts": ["Active; latest stable release v2026.914.1218.10 (2026-09-14); two later pre-releases (v2026.1220.2217.47, v2026.1221.331.14)", "Stable MSI sha256 bc31539a... matches GitHub digest; Authenticode Valid, signer CN=David Lane (Microsoft ID Verified CS EOC CA 03), cert 2026-09-12..2026-09-15, RFC3161 timestamped; catalog signed by same signer; broker/tools EXEs are NotSigned", "Windows package: UMDF2 driver + local broker service; Xbox 360 uses XUSB companion for XInput; other profiles use virtual HID; no libvirtualhid kernel-mode driver installed", "Released MSI targets Windows 11 21H2+ AMD64; Windows 10 2004+ has best-effort compatibility path; Windows ARM64 release packages not available", "Windows 10 Xbox Series virtual controllers can cause progressive CPU/FPS loss while GameInputSvc runs (xinputhid.sys defect); documented workaround: Xbox 360 profile", "Machine license required for driver-backed devices; license validated at startup and every 24 hours via Polar; when validation unavailable new driver-backed creation limited to one active licensed device, existing licensed devices remain up to one hour then broker removes all but one; yearly license must validate within 25h or remaining device removed; after Windows restart yearly license needs online validation; lifetime license can keep/create one device offline", "Keyboard and mouse Win32 fallbacks when driver or license unavailable; Unicode text and absolute mouse positioning always use Win32 path", "Library MIT; Windows UMDF driver, Windows/macOS brokers, proprietary entitlement sources and generated driver package artifacts under LizardByte Source-Available License 1.0 (not open source; no commercial use without prior written permission; no distribution; no modification except contributions)", "Xbox 360 uses undocumented XUSB wire contract used by inbox XInput stack; must be regression-tested on each supported Windows release; Microsoft does not provide a supported public virtual-XInput driver API"]
+    },
+    {
+      "source": "https://github.com/Alia5/VIIPER and https://alia5.github.io/VIIPER/0.8.2/getting-started/installation",
+      "facts": ["VIIPER v0.10.1 published 2026-12-17; viiper-windows-amd64.exe sha256 813509c1... matches digest; Authenticode Valid, signer Peter Repukat (Certum Code Signing 2021 CA), cert 2026-10-08..2028-01-10, timestamped", "VIIPER GPL-3.0-or-later; client libraries MIT; linking libVIIPER requires application GPL-3.0; standalone server verifiable via TCP API avoids linking", "Emulatable devices: Xbox 360, DualShock 4, DualSense (including Edge/audio variants), Switch 2 Pro, HID keyboard (NKRO, LED), HID mouse (5 buttons, wheels); PS4/PS5 HID only on Windows per VIIPER comparison table", "Windows requires usbip-win2; usbip-win2 README: Windows 10 x64 1903+, Windows 11 ARM64, signed kernel-mode drivers (WHLK certified or attestation signed)", "usbip-win2 v.0.9.8.1 (2026-09-27) installer x64 sha256 38cad6d4... matches digest; Authenticode Valid, signer Cloudyne Systems (Scheibling Consulting AB), GlobalSign EV cert 2026-03-10..2027-05-03, timestamped", "usbip-win2 README warns: install restarts all USB 3.0 hubs (all connected USB devices briefly stop); create restore point; WDK build instructions mention test certificate for development only", "HIDMaestro docs state usbip-win2 0.9.8.1 drivers are Microsoft-signed x64 after hardware certification testing and ARM64 by attestation; not independently extracted here"]
+    }
+  ],
+  "microsoftDocs": [
+    { "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/virtual-hid-framework--vhf-", "facts": ["VHF: write a HID source driver using KMDF/WDM, link vhfkm.lib, Vhf.sys inbox lower filter; starting Windows 10; 'In this release, VHF supports a HID source driver only in kernel mode.'"] },
+    { "url": "https://learn.microsoft.com/en-us/windows/win32/xinput/getting-started-with-xinput", "facts": ["XInput supports up to four controllers connected at a time; dwUserIndex is 0-3 and is set automatically by XInput; the number corresponds to the port and is not modifiable."] },
+    { "url": "https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input", "facts": ["Raw Input gives applications device-specific raw input from HIDs; an application can distinguish the source device even if it is the same type (for example, two mice); WM_INPUT messages are used after registration."] },
+    { "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-", "facts": ["Starting with Windows 10 version 1607, Windows will not load any new kernel-mode drivers which are not signed by the Dev Portal; EV code signing certificate required to establish dashboard account; for production drivers submit HLK/HCK logs; attestation signing available for testing on Windows 10 client systems without HLK."] }
+  ],
+  "notVerified": [
+    "No driver, MSI or EXE was installed, executed or loaded; no registry, test-signing, Secure Boot or certificate store was changed.",
+    "Real device creation, enumeration in joy.cpl/XInput/Raw Input/DirectInput, and input injection for every candidate are NOT VERIFIED on this machine.",
+    "Windows 11 behavior was not tested on this machine (only Windows 10 19045.6456 available); vendor Windows 11 claims are documentation only.",
+    "signtool verify /kp /v was NOT RUN (signtool.exe absent). Catalog membership and Authenticode were checked with PowerShell and CryptCATAdminCalcHashFromFileHandle2 only.",
+    "ViGEmBus 1.22.0 driver .sys/.cat were not extracted from the Advanced Installer bootstrapper; only installer Authenticode and hash were verified. WHQL-signed ViGEmBus.sys/cat from the older setup-v1.17.333 MSI were verified statically as a separate data point.",
+    "USBip-0.9.8.1-x64.exe embedded drivers and test-CA behavior were not extracted/verified (Inno Setup extractor absent).",
+    "HIDMaestro driver payloads are embedded in HIDMaestro.Core.dll and self-signed at InstallDriver() time; their resulting signature, install and behavior were not verified.",
+    "ViGEmBus LPE exploit was not reproduced; only the public write-up and the matching source pattern in v1.22.0 were checked.",
+    "Heroes III, DirectInput/Raw Input/XInput game compatibility, anti-cheat behavior, physical controller coexistence, 8 virtual devices, crash/neutralization behavior, uninstall safety, and host-switch behavior were not tested."
+  ]
+}

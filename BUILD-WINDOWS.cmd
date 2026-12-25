@@ -26,6 +26,10 @@ call npm run check
 if errorlevel 1 goto failed
 call npm test
 if errorlevel 1 goto failed
+call npm run build:hidmaestro
+if errorlevel 1 goto failed
+call npm run build:devicehost
+if errorlevel 1 goto failed
 call npm run pack:win
 if errorlevel 1 goto failed
 echo Portable build complete.

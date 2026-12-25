@@ -4,6 +4,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NAPI_VERSION 8
 #include <windows.h>
+#include <aclapi.h>
+#include <accctrl.h>
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <winrt/Windows.Foundation.h>
@@ -21,6 +23,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 #include <cmath>
 
 using namespace winrt;
@@ -158,13 +161,63 @@ struct Converter {
     }
 };
 
+// Chromium/Electron hardens the browser process token with NO_READ_UP and
+// NO_EXECUTE_UP. When LINK is elevated, WGC's CreateForWindow cannot inspect
+// that token and returns E_ACCESSDENIED. Temporarily clear only those two bits
+// for the single CreateForWindow call, then restore the exact original masks.
+// capture() calls restore() explicitly and fails the capture if the token
+// could not be restored, so a failure never leaves the browser token weakened
+// silently. The destructor is only an emergency fallback for early exits.
+struct TokenReadUpGuard {
+    static constexpr DWORD bits=SYSTEM_MANDATORY_LABEL_NO_READ_UP|SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP;
+    std::vector<std::pair<DWORD,DWORD>> saved; // (ACE index, original mask)
+    bool active=false;
+    bool adjust(bool remove){
+        HANDLE token=nullptr;
+        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|READ_CONTROL|WRITE_OWNER,&token))return false;
+        PACL sacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;bool ok=false;
+        if(GetSecurityInfo(token,SE_KERNEL_OBJECT,LABEL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,&sacl,&sd)==ERROR_SUCCESS&&sacl){
+            bool changed=false;
+            for(DWORD i=0;i<sacl->AceCount;i++){
+                PACE_HEADER hdr=nullptr;
+                if(!GetAce(sacl,i,reinterpret_cast<LPVOID*>(&hdr))||hdr->AceType!=SYSTEM_MANDATORY_LABEL_ACE_TYPE)continue;
+                auto* ace=reinterpret_cast<PSYSTEM_MANDATORY_LABEL_ACE>(hdr);
+                if(remove){
+                    if((ace->Mask&bits)==0)continue;
+                    saved.emplace_back(i,ace->Mask);
+                    ace->Mask&=~bits;
+                    changed=true;
+                }else{
+                    for(const auto& entry:saved)if(entry.first==i)ace->Mask=entry.second;
+                }
+            }
+            if(changed||!remove)ok=SetKernelObjectSecurity(token,LABEL_SECURITY_INFORMATION,sd)!=0;
+        }
+        if(sd)LocalFree(sd);
+        CloseHandle(token);
+        return ok;
+    }
+    bool relax(){ if(active)return true; active=adjust(true); return active; }
+    bool restore(){
+        if(!active)return true;
+        bool ok=adjust(false);
+        if(ok)active=false;
+        return ok;
+    }
+    ~TokenReadUpGuard(){ if(active){ restore(); } }
+};
+
 struct Session {
     Owner owner;
     std::atomic<uint64_t> size{0};
     handle stop{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    handle exited{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
     napi_threadsafe_function signal=nullptr;
     std::thread worker;
     std::mutex guard;
+    std::mutex joinGuard;
+    std::atomic<bool> started{false};
+    std::atomic<bool> workerDone{false};
     std::shared_ptr<Texture> latest;
     bool queued=false;
     uint32_t failedAt=0;
@@ -182,9 +235,21 @@ struct Session {
         GraphicsCaptureItem item{nullptr};
         // A borderless game may still be switching its presentation surface
         // after opening. Retry only a transient invalid window, never a denial.
+        bool relaxed=false;
         for(int attempt=0;;attempt++){
             if(!owner.valid())throw hresult_access_denied();
-            const auto result=factory->CreateForWindow(owner.hwnd(),guid_of<GraphicsCaptureItem>(),put_abi(item));
+            auto result=factory->CreateForWindow(owner.hwnd(),guid_of<GraphicsCaptureItem>(),put_abi(item));
+            if(result==E_ACCESSDENIED&&!relaxed){
+                TokenReadUpGuard guard;
+                if(guard.relax()){
+                    relaxed=true;
+                    item=nullptr;
+                    result=factory->CreateForWindow(owner.hwnd(),guid_of<GraphicsCaptureItem>(),put_abi(item));
+                    // Never keep going with a weakened browser token: if the
+                    // exact original label masks cannot be restored, fail.
+                    if(!guard.restore())throw hresult_access_denied();
+                }
+            }
             if(result!=E_INVALIDARG||attempt>=2){checked(result);break;}
             if(WaitForSingleObject(stop.get(),80*(attempt+1))!=WAIT_TIMEOUT)return;
         }
@@ -277,12 +342,29 @@ struct Session {
             winrt::clear_factory_cache();
             uninit_apartment();
         }catch(...){status=to_hresult();}
+        // Release the TSFN through a local copy: once `exited` is signalled the
+        // main thread may join and delete this Session while the worker still
+        // returns from the release call.
+        napi_threadsafe_function sig=signal;
         send({},status);
-        fn_release_threadsafe_function(signal,napi_tsfn_release);
+        workerDone.store(true);
+        SetEvent(exited.get());
+        fn_release_threadsafe_function(sig,napi_tsfn_release);
     }
-    void shutdown(){
+    // Bounded join: a worker stuck in a GPU/D3D call must not freeze the
+    // Electron main thread (UI/quit) forever. Returns false when the worker
+    // was detached and is still running (the caller then leaks the Session
+    // instead of deleting memory the worker might still touch).
+    bool shutdown(){
         SetEvent(stop.get());
-        if(worker.joinable())worker.join();
+        std::lock_guard lock(joinGuard);
+        if(!started.load())return true;
+        if(worker.joinable()){
+            if(WaitForSingleObject(exited.get(),3000)==WAIT_OBJECT_0){ worker.join(); return true; }
+            worker.detach();
+            return false;
+        }
+        return workerDone.load();
     }
 };
 
@@ -324,10 +406,10 @@ void deliver(napi_env env,napi_value callback,void* context,void*){
 void finalize(napi_env,void* data,void*){
     auto s=static_cast<Session*>(data);
     if(s==active)active=nullptr;
-    s->shutdown();delete s;
+    if(s->shutdown())delete s; // hung worker: leak rather than UAF/freeze
 }
 void shutdown(void*){
-    if(auto s=std::exchange(active,nullptr))s->shutdown();
+    if(auto s=std::exchange(active,nullptr))s->shutdown(); // finalize deletes once joined
 }
 bool dimensions(napi_env env,napi_value* args,uint64_t& size){
     uint32_t w,h;
@@ -355,6 +437,7 @@ napi_value start(napi_env env,napi_callback_info info){
     try{
         active=ptr;
         ptr->worker=std::thread([ptr]{ptr->run();});
+        ptr->started.store(true);
     }catch(...){
         active=nullptr;
         fn_release_threadsafe_function(ptr->signal,napi_tsfn_abort);

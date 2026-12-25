@@ -1,0 +1,184 @@
+{
+  "stage": "RP-04",
+  "title": "Play transport v2 — стабильная связь и расширенный ввод",
+  "date": "2026-12-23",
+  "statusOverall": "PASS (L0/mock); реальные сетевые/игровые/драйверные проверки NOT RUN / BLOCKED",
+  "evidenceLevel": {
+    "lane": "L0",
+    "description": "Детерминированные in-process unit/integration тесты на fake clock (ManualClock), mock transport/FaultLink и DeviceHostModelBackend поверх MockDeviceHost; без Electron, WebRTC, реальной сети, ОС и HIDMaestro runtime.",
+    "notClaimed": [
+      "два реальных ПК / реальный WebRTC ICE reconnect",
+      "реальный HIDMaestro HMContext/CreateController/системный ввод",
+      "реальная 120-минутная сессия N03 на физических ПК",
+      "production-подпись/упаковка/установка"
+    ]
+  },
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64 (10.0.19045)",
+    "node": "v26.15.0",
+    "arch": "x64",
+    "cpus": 8,
+    "elevated": false,
+    "workingDirectory": "E:\\Voice and mesdg\\CRAFTCODE-LINK-RemotePlay\\work\\CRAFTCODE-LINK",
+    "backendDecision": "HIDMaestro 2.4.2 (решение владельца, не менялось); в RP-04 не запускался"
+  },
+  "files": [
+    {
+      "path": "src/play/transport-v2.cjs",
+      "action": "created",
+      "bytes": 98419,
+      "sha256": "5334fa10214f71cf881a0168d08061f56e09d70344f7cbddbe18e321c2443709",
+      "content": "v2 protocol constants/validators/negotiation, TransportV2Endpoint, TransportV2Host (PlayCoordinator + DeviceHostModelBackend/MockDeviceHost adapter)"
+    },
+    {
+      "path": "tests/play-transport-v2.test.cjs",
+      "action": "created",
+      "bytes": 81048,
+      "sha256": "95f479ca9f1e3a2c8539d878db0374422ee1b2c59ad4122fb647478d49d75503",
+      "content": "12 тестов RP-04: версия/валидация, handshake, apply/pause/resume/revoke/close, relative mouse, forged/unknown/oversize, rate/backpressure/repair, N01 fault 1/5/10%, loss re-sync, N02 route replace/ICE reconnect, watchdog/offer expiry/host switch fence, N03 120min fake clock и 60 сессий"
+    },
+    {
+      "path": "src/install-integrity.cjs",
+      "action": "modified (+1 entry)",
+      "bytes": 14767,
+      "sha256": "e91d0c90cd65267452bf486ef85ec294256b5e9b8b4f7b8d6e92a3007a8962ae",
+      "content": "добавлен resources/app/src/play/transport-v2.cjs; инвентарь 127 записей (+BUILD-INFO.json = 128 <= 128)"
+    },
+    {
+      "path": "docs/RP-04_TRANSPORT_RU.md",
+      "action": "created",
+      "content": "отчёт RP-04"
+    },
+    {
+      "path": "docs/evidence/RP-04/transport-v2-evidence.json",
+      "action": "created",
+      "content": "машиночитаемые свидетельства"
+    },
+    {
+      "path": "docs/evidence/RP-04/README_RU.md",
+      "action": "created",
+      "content": "индекс evidence RP-04"
+    }
+  ],
+  "protocol": {
+    "version": 2,
+    "minSupportedVersion": 2,
+    "legacyV1": "src/play/protocol.cjs/PlaySession не изменялись; v1-кадр на v2 endpoint -> UNSUPPORTED/UNSUPPORTED_VERSION без fallback; v2-кадр не декодируется legacy v1 decode",
+    "lanes": {
+      "reliableOrdered": {
+        "label": "link-play-control-v2",
+        "ops": ["hello", "welcome", "offer", "accept", "start", "pause", "resume", "revoke", "stop", "close", "edge", "ack", "beat"]
+      },
+      "unorderedFreshSnapshots": {
+        "label": "link-play-state-v2",
+        "ops": ["state", "quick"],
+        "maxRetransmits": 0,
+        "ordered": false
+      }
+    },
+    "limits": {
+      "maxFrameBytes": 2048,
+      "maxControlBytes": 1024,
+      "maxSnapshotBytes": 1024,
+      "maxEpoch": 2000000000,
+      "maxSlot": 8,
+      "defaultLeaseMs": 350,
+      "defaultOfferTtlMs": 40000,
+      "defaultHeartbeatMs": 80,
+      "defaultRatePerSec": 130,
+      "defaultRateBurst": 100,
+      "defaultQuickRatePerSec": 30,
+      "defaultQuickRateBurst": 12,
+      "defaultMaxPendingEdges": 16,
+      "defaultRepairAfterMs": 20,
+      "defaultRepairRetryMs": 25,
+      "defaultRepairWindowMs": 300,
+      "defaultMaxRepairTries": 2,
+      "defaultMetricsIntervalMs": 1000,
+      "defaultMaxRateViolations": 3
+    },
+    "snapshotContract": "src/play/model/snapshot.cjs (RP-02): pad buttons[16]/axes[4]/triggers[2], keyboard keys<=6/modifiers, mouse buttons/dx/dy/wheel; Ctrl+Shift+F9 keyboard combo rejected; unknown fields/ranges/oversize rejected",
+    "edgeSignature": "pad buttons join; keyboard sorted keys + modifiers; mouse buttons; изменение кнопок/клавиш без edge отвергается; edge без изменения signature отвергается",
+    "relativeMouse": "state-кадры fast lane; seq/tick дедуп; stale seq/edge drop; delta/wheel применяются ровно один раз; pan отсутствует в RP-02 snapshot (только wheel)"
+  },
+  "commands": {
+    "syntaxCheck": {
+      "command": "node scripts/check.cjs",
+      "exitCode": 0,
+      "result": "Syntax OK: 480 JavaScript files."
+    },
+    "newTests": {
+      "command": "node --test tests/play-transport-v2.test.cjs",
+      "exitCode": 0,
+      "tests": 12,
+      "pass": 12,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 1127.0
+    },
+    "focusedProfile": {
+      "command": "node --test tests/play-transport-v2.test.cjs tests/play-state-machines.test.cjs tests/play-session.test.cjs tests/play-ipc.test.cjs tests/play-controller.test.mjs tests/input-hub.test.cjs tests/device-host.test.cjs tests/diagnostics.test.cjs tests/install-integrity.test.cjs tests/library-package.test.cjs",
+      "exitCode": 0,
+      "tests": 126,
+      "pass": 126,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 4299.1
+    },
+    "fullSuite": {
+      "command": "node --test --test-concurrency=2 tests/*.test.cjs tests/*.test.mjs",
+      "exitCode": 0,
+      "tests": 843,
+      "pass": 840,
+      "fail": 0,
+      "skipped": 3,
+      "durationMs": 118826.9,
+      "note": "3 skip — существующие опциональные тесты, не связанные с RP-04"
+    },
+    "inventory": {
+      "command": "node -e \"require('./src/install-integrity.cjs').integrityComponentNames.length\"",
+      "components": 127,
+      "withBuildInfo": 128,
+      "limit": 128,
+      "hasTransportV2": true
+    }
+  },
+  "gates": {
+    "N01": {
+      "status": "PASS (L0)",
+      "evidence": "tests/play-transport-v2.test.cjs: reorder/duplicate/loss/jitter 1/5/10% (12 коротких нажатий/отпусканий, порядок transitions [1,0]x12, seq строго монотонны, pendingEdges=0, created=1 destroyed=0); потеря edge -> SEQUENCE_ERROR -> stop/neutral -> re-sync новым grant с полным neutral snapshot на том же handle"
+    },
+    "N02": {
+      "status": "PASS (L0) / реальный ICE NOT RUN",
+      "evidence": "route replace + ICE disconnect: pause->neutral->revoke без destroy, session Active, same backendHandle/identity, старые route/grant/epoch кадры отвергнуты (NOT_AUTHORIZED ROUTE/BINDING, STALE_GENERATION, STALE_EPOCH), reauth+hello+new grant, полный снимок применён"
+    },
+    "N03": {
+      "status": "PASS (L0, ускоренно) / реальные 120 мин на 2 ПК NOT RUN",
+      "evidence": "fake clock 120 мин (7200 шагов по 1 с): 2 pad + keyboard + mouse, 59 независимых pause/resume (VIDEO_UNAVAILABLE/HOST_FOCUS_LOST/TURN_EXPIRED/USER_REVOKE), paused device ConnectedNeutral, остальные ConnectedActive; 5760 play.input.metrics событий провалидированы schema validateEvent; created=4 destroyed=0 до close и destroyed=4 после; 60 независимых сессий x 3 цикла grant->pause->resume->revoke->close без накопления состояния"
+    },
+    "N04": {
+      "status": "PASS (L0)",
+      "evidence": "inbound/outbound rate limit (typed CONFLICT/RATE_LIMIT), token refill, серия нарушений -> pause RATE_LIMIT + neutral + pause-кадр, сессия Active; pendingEdges bound -> CONFLICT/BACKPRESSURE/EDGE_QUEUE без изменения edge; ACK очищает очередь; repair <= maxRepairTries -> repair_expired; motion skip при отсутствии токена, edge не теряется молча"
+    },
+    "S01": {
+      "status": "PASS (L0)",
+      "evidence": "unauthenticated BINDING, неверные peer/route/channel ROUTE, unknown/malformed/oversize, unknown поля/op/version, forged direction/epoch/session/grant/generation/slot/type/snapshot signature — typed отказы без применения; события без raw snapshot/keycodes/координат"
+    },
+    "L1_L5_real": {
+      "status": "NOT RUN / BLOCKED",
+      "evidence": "требуются отдельные согласия владельца: ВМ/установка HIDMaestro (HM01-HM15, A01-A17), два физических ПК/N03 real-time, WebRTC/route/ICЕ, production-подпись"
+    }
+  },
+  "restrictionsObserved": {
+    "driverInstalled": false,
+    "hmContextCreated": false,
+    "hmswdGameInputSvcRegistryServicesCertificatesTouched": false,
+    "processElevated": false,
+    "packageJsonLockNodeModulesTouched": false,
+    "thirdPartySourcesTouched": false,
+    "rendererUiChanged": false,
+    "legacyPlaySessionSessionProtocolChanged": false,
+    "backgroundProcessesLeft": false,
+    "commitOrPush": false
+  }
+}

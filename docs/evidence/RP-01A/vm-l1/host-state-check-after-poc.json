@@ -1,0 +1,39 @@
+﻿{
+    "schema":  "craftcode-vm-lab/host-state/v1",
+    "capturedAt":  "2026-12-24T18:15:05.9344356Z",
+    "phase":  "after L1 POC run",
+    "hidmaestroPaths":  {
+                            "C:\\Program Files\\HIDMaestro":  false,
+                            "C:\\ProgramData\\HIDMaestro":  false,
+                            "C:\\Program Files (x86)\\HIDMaestro":  false
+                        },
+    "hidmaestroRegistryKeys":  [
+
+                               ],
+    "hidmaestroCertificates":  [
+
+                               ],
+    "hidmaestroServices":  [
+
+                           ],
+    "hidmaestroDrivers":  [
+
+                          ],
+    "gameInputSvc":  {
+                         "startType":  "Manual",
+                         "status":  "Stopped"
+                     },
+    "qemuProcesses":  [
+
+                      ],
+    "qemuInstalledOnHost":  [
+
+                            ],
+    "snapshots":  [
+                      "Snapshot list:",
+                      "ID      TAG               VM_SIZE                DATE        VM_CLOCK     ICOUNT",
+                      "1       clean-os              0 B 2026-12-24 16:37:32  0000:00:00.000          0",
+                      "2       after-poc-install      0 B 2026-12-24 21:11:28  0000:00:00.000          0"
+                  ],
+    "note":  "Read-only host state check after the L1 VM POC run. Host untouched: no HIDMaestro paths/keys/certs/services/drivers."
+}

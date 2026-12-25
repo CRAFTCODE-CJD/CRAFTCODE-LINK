@@ -1,0 +1,43 @@
+{
+  "stage": "RP-07",
+  "date": "2026-12-24",
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64 (10.0.19045)",
+    "elevated": false,
+    "node": "v26.15.0",
+    "go": "go1.27.5 windows/amd64 (portable tools/go)",
+    "electron": "45.2.3",
+    "backend": "HIDMaestro 2.4.2 runtime not installed/not started; no HMContext/driver/registry/service/certificate changes"
+  },
+  "status": {
+    "C01_sdk_cleanup": "PASS (L0 repo + build/pack audit)",
+    "C02_legacy_peer": "PASS (L0 typed update refusal, no grant/input; ordinary sharing state preserved)",
+    "check": "PASS (Syntax OK: 475 JavaScript files)",
+    "profile_tests": "PASS (tests 129, pass 129, fail 0, skipped 0, exit 0)",
+    "full_tests": "PASS (tests 846, pass 843, fail 0, skipped 3, exit 0, duration_ms 121892.3642)",
+    "native_overlay_go_test": "PASS (go test ./... in native/play)",
+    "installer_care_go_test": "PASS (go test ./... in installer/care)",
+    "build_play_helper": "PASS (npm run build:play -> bin/link-overlay.exe, 2770432 bytes)",
+    "package_win": "PASS (exit 0; portable dir out/CRAFTCODE-LINK-0.9.1-win-x64-rp07)",
+    "pack_audit": "PASS (314 files scanned; sdkMarkersFound=[]; link-overlay.exe has no WM_COPYDATA/SendMessageTimeoutW/padMagic/padProp/CRAFTCODE.LINK.Pad.v1/gameClass/XInputGetState; inventory 127+BUILD-INFO=128<=128)",
+    "electron_ui_smoke": "PASS (tests/play-ui-desktop.cjs; dev Electron 45.2.3; private profile; 800x600; RU/EN; errors=[])",
+    "inventory": "127 entries + BUILD-INFO.json = 128 <= 128; bin/link-overlay.exe present; link-play.exe absent; no SDK paths",
+    "grep_audit": "PASS for product scope (0 forbidden markers); removedArtifactsAbsent=true; only intentional tests/play-cutover.test.cjs and tests/play-ui.test.mjs assert absence and tests/windows-maintenance-ui.py legitimate SendMessageTimeoutW remains"
+  },
+  "not_run_or_blocked": [
+    "Real HIDMaestro runtime/HMContext/CreateController/hmswd.exe/GameInputSvc/driver install (HM01-HM15, A01-A17): BLOCKED/NOT RUN",
+    "Production signing/trusted catalog/release acceptance: NOT RUN/BLOCKED",
+    "Installer MSI/EXE and physical clean install/upgrade/uninstall: NOT RUN (no MSI/EXE per constraints)",
+    "Two/three physical PCs, LAN/WAN/relay, real games/Heroes III, host switch: NOT RUN (RP-08)",
+    "Native overlay helper with a real game window/exclusive fullscreen: NOT RUN (only Go unit + build/pack audit)",
+    "Tutorial video play.mp4/vtt/jpg re-record: NOT RUN/DEFERRED (help text updated; video pending demo profile recording)",
+    "Live UI wiring of transport-v2/DeviceHost/HIDMaestro runtime: NOT RUN (live UI returns honest typed refusals NEEDS_INSTALL/V2_RUNTIME_NOT_CONNECTED)"
+  ],
+  "evidenceFiles": [
+    "docs/evidence/RP-07/grep-audit.json",
+    "docs/evidence/RP-07/pack-audit.json",
+    "docs/evidence/RP-07/electron-smoke.json",
+    "docs/evidence/RP-07/summary.json",
+    "docs/evidence/RP-07/README_RU.md"
+  ]
+}

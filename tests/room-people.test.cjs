@@ -58,6 +58,8 @@ test('two guests can explicitly become friends through a shared LINK room, with 
     g.announceRooms();return room.getInfo().selfId;
   }
   const bPeer=await join(b),cPeer=await join(c);
+  assert.match(bPeer,/^[A-Za-z0-9][A-Za-z0-9_-]{15}$/,'room peer ids must be valid transport-v2 wire ids');
+  assert.match(cPeer,/^[A-Za-z0-9][A-Za-z0-9_-]{15}$/,'room peer ids must be valid transport-v2 wire ids');
   await wait(()=>b.roomPeople.snapshot()[cPeer]?.id===c.me.id&&c.roomPeople.snapshot()[bPeer]?.id===b.me.id);
   assert.equal(b.contact(c.me.id),undefined,'meeting in a room must not auto-add a friend');
   assert.equal(b.roomContacts()[cPeer],undefined,'unknown participants must not inherit saved friend controls');
@@ -130,4 +132,27 @@ test('contact labels retain away/busy and do not show calls for offline people',
   assert.equal(contactStatusLabel({online:true,status:'busy',inCall:true}),'Сейчас в звонке · Занят');
   assert.equal(contactStatusLabel({online:true,status:'away',inCall:true}),'Сейчас в звонке · Отошёл');
   assert.equal(contactStatusLabel({online:false,inCall:true}),'Не в сети');
+});
+
+test('room guest peer ids are always valid Remote Play transport-v2 wire ids',()=>{
+  const {randomBytes}=require('node:crypto');
+  const {peerIdFromBytes}=require('../src/core/session.cjs');
+  const wireId=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+  // Fixtures whose plain base64url starts with '-' (62) or '_' (63): previously
+  // such a guest id failed TransportV2Host.authenticatePeer and v2 bind.
+  for(const byte of [0xf8,0xf9,0xfa,0xfb,0xfc,0xfd,0xfe,0xff]){
+    const bytes=Buffer.alloc(12,byte),raw=bytes.toString('base64url');
+    assert.ok(raw[0]==='-'||raw[0]==='_',`fixture prefix ${raw[0]}`);
+    const id=peerIdFromBytes(bytes);
+    assert.equal(id.length,16);
+    assert.match(id,wireId);
+    assert.match(id,/^[A-Za-z0-9][A-Za-z0-9_-]{15}$/);
+    assert.equal(id.slice(1),raw.slice(1),'only the first character is normalized');
+  }
+  for(const byte of [0x00,0x41,0x7f,0xe0]){
+    const bytes=Buffer.alloc(12,byte),raw=bytes.toString('base64url');
+    assert.match(raw[0],/[A-Za-z0-9]/);
+    assert.equal(peerIdFromBytes(bytes),raw,'already valid ids are unchanged');
+  }
+  for(let i=0;i<512;i++)assert.match(peerIdFromBytes(randomBytes(12)),/^[A-Za-z0-9][A-Za-z0-9_-]{15}$/);
 });

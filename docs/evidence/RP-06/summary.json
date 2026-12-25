@@ -1,0 +1,95 @@
+{
+  "stage": "RP-06",
+  "date": "2026-12-23",
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64 (10.0.19045)",
+    "node": "v26.15.0",
+    "electron": "45.2.3",
+    "arch": "x64",
+    "elevated": false,
+    "workspace": "working copy CRAFTCODE-LINK (relative paths only)"
+  },
+  "statuses": {
+    "U01": {
+      "node_l0": "PASS",
+      "electron_smoke": "PASS",
+      "real_two_pc_room": "NOT RUN"
+    },
+    "U02": {
+      "node_l0": "PASS",
+      "electron_smoke": "PASS",
+      "native_overlay_real_game": "NOT RUN",
+      "exclusive_fullscreen_real": "NOT RUN"
+    },
+    "U03": {
+      "node_l0": "PASS",
+      "electron_smoke": "PASS",
+      "tutorial_video_rerecord": "NOT RUN"
+    },
+    "U04": {
+      "node_l0": "PASS",
+      "electron_smoke": "PASS (honest NEEDS_INSTALL status)",
+      "real_hidmaestro_pad_k_m": "BLOCKED"
+    }
+  },
+  "commands": [
+    {
+      "command": "node scripts/check.cjs",
+      "exit": 0,
+      "result": "PASS",
+      "details": "Syntax OK: 483 JavaScript files."
+    },
+    {
+      "command": "node --test tests/play-ui.test.mjs",
+      "exit": 0,
+      "result": "PASS",
+      "details": "tests 8, pass 8, fail 0, skipped 0"
+    },
+    {
+      "command": "node --test tests/play-ui.test.mjs tests/play-ipc.test.cjs tests/play-session.test.cjs tests/play-controller.test.mjs tests/play-state-machines.test.cjs tests/play-transport-v2.test.cjs tests/host-switch.test.cjs tests/library-package.test.cjs tests/install-integrity.test.cjs tests/diagnostics.test.cjs tests/input-hub.test.cjs",
+      "exit": 0,
+      "result": "PASS",
+      "details": "tests 129, pass 129, fail 0, skipped 0"
+    },
+    {
+      "command": "node --test --test-concurrency=2 tests/*.test.cjs tests/*.test.mjs",
+      "exit": 0,
+      "result": "PASS",
+      "details": "tests 862, pass 859, fail 0, skipped 3, duration_ms 152852.5"
+    },
+    {
+      "command": "NODE_PATH=C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\pw\\node_modules RP06_EVIDENCE=docs/evidence/RP-06/electron-smoke.json node tests/play-ui-desktop.cjs",
+      "exit": 0,
+      "result": "PASS",
+      "details": "hotkey-registered=true; tabs RU/EN; guest/host empty states; devices/lab without grant; layout 800x600 (viewport 784x561) overflow=0 clipped=[]; page errors 0; evidence in electron-smoke.json"
+    }
+  ],
+  "files_sha256": {
+    "src/play/ipc.cjs": "5289e71e52f242c3ef332793e72d22dc4e7a0102842b6de5c3f9fcfedb700448",
+    "src/play/overlay.cjs": "072292a1d20d65c353583f90cb9566f990f5ca480b31f27e721dec9311154e9a",
+    "src/play/overlay.js": "ef551de14c49d2919b744119c0383636a2923a47e1d0615e5d5f9a6fa7e4cbbe",
+    "src/play/protocol.cjs": "a29c8a676632cb99e52d7beff0d7eb119745b4af5a0055d45b85e5fa91bb6c77",
+    "src/play/session.cjs": "261966eb29305b22b74095cb1c8a9b2faf42c6bfabfa8e918c672c05085bd447",
+    "src/direct/ipc.cjs": "9d872b29dab4cb3d98c078bf2949ccb155b96a1fb7e61c5b05936aade0125a34",
+    "src/main.cjs": "96fe538250b45941cb21e0fb8a5acd412bb7450bbbd982b01c2ad510d58beb40",
+    "src/renderer/app.mjs": "aea8a7b665518eea1dd96483135764bf49e120e8b3adf0d3bbed3fc524dfba87",
+    "src/renderer/help-content.mjs": "88b9a7367e451560969b831d039f0ae81e9a703238e5e1e902e050b56ed8c212",
+    "src/renderer/index.html": "4d49750178ffc6730a7983664dc133b151908a277b752af427b28f817fc38924",
+    "src/renderer/l10n/en.json": "ad4255b0c7bc86dde52c91b16417c9b57caeaac43bb08c53db0222e8592f747f",
+    "src/renderer/play-controller.mjs": "2cddc79d84cf825f18bb1802529ac8fd593c5a5aecb534443cb0c6ea579d96a3",
+    "src/renderer/play-panel.mjs": "729064f10a542dce50757f265fb24a67e18544f4d108e576da148085e38afd09",
+    "src/renderer/play.css": "1956235a49dc07abc790f3ba5e11f7e7d2a63f5b6457cb0f847291092541bb12",
+    "tests/play-ui.test.mjs": "192a613ade1a53c27f8efa3624aa1593768755d477f28220a7c3f887162e33f7",
+    "tests/play-ui-desktop.cjs": "d29e4f9b3afeb980289923a1c6f85da9e19fc3260ab8d114e331ea95d5d5891f",
+    "docs/evidence/RP-06/electron-smoke.json": "6c3d92f99097494b9758b95d13bd295080c44fabf37adc5b48d76daf99a477d7"
+  },
+  "restrictions": {
+    "driver_installed_or_changed": false,
+    "hmcontext_or_gameinput_touched": false,
+    "package_json_changed": false,
+    "node_modules_changed": false,
+    "new_src_files": false,
+    "commit_or_push": false,
+    "background_processes_left": false
+  }
+}

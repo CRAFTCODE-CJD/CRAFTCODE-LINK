@@ -126,8 +126,8 @@ async function run(){
         }
         // Deliver only the toggle event in-process. The real helper must
         // first confirm the fixture is foreground and its hotkey is bound.
-        const devices=ownRequire('./src/play/device.cjs'),watch=devices.watchGame;
-        devices.watchGame=(owner,receive)=>watch(owner,(kind,data)=>{
+        const devices=ownRequire('./src/play/device.cjs'),watch=devices.watchOverlay;
+        devices.watchOverlay=(owner,receive)=>watch(owner,(kind,data)=>{
           const events=globalThis.qaPanelHistory??=[];
           events.push([Math.round(performance.now()),kind]);
           if(events.length>16)events.shift();
@@ -394,7 +394,7 @@ async function run(){
       assert.deepEqual(errors,[]);console.log('PASS real private network: send, cancel on both PCs, send again, accept; sidebar keyboard, DM list, profile and DM menu, remove confirmed.');return;
     }
     if(process.env.LINK_QA_PLAY_DESKTOP==='1'){
-      await require('./play-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+      throw Error('LINK_QA_PLAY_DESKTOP удалён в RP-07: оконный ввод и fixture удалены; см. docs/RP-07_SDK_REMOVAL_RU.md и системные проверки RP-08.');
     }
     if(process.env.LINK_QA_LIBRARY_ZIP){
       await require('./library-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;

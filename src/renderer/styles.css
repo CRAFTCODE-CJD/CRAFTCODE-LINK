@@ -306,3 +306,13 @@
 .help-topics .entry-link{justify-self:start}.help-topics p,#technicalReport p{line-height:1.5}#helpCardStatus:empty{display:none}#helpConnectivity{margin-top:.55rem}#helpHome{margin-bottom:.6rem}
 
 .watch-buffer{display:inline-flex;align-items:center;gap:.4rem;white-space:nowrap;font-size:12px}.watch-buffer select{font:inherit;background:#20282b;color:inherit;border:1px solid #485355;border-radius:6px;padding:3px 4px}.watch-note{font-size:12px;max-width:26em}.stage-caption:has(.watch-buffer:not([hidden])){flex-wrap:wrap}
+
+/* Diagnostics settings pane: local reports, markers and privacy notice. */
+.diagnostics-status { border: 1px solid var(--line, rgba(128,128,128,.28)); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
+.diagnostics-state { margin: 0 0 6px; font-weight: 600; }
+.diagnostics-state[data-state="recording"] { color: var(--danger, #d9534f); }
+.diagnostics-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 16px; margin: 8px 0 0; }
+.diagnostics-stats div { display: flex; flex-direction: column; gap: 2px; }
+.diagnostics-stats dt { font-size: .78rem; opacity: .72; }
+.diagnostics-stats dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+.diagnostics-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }

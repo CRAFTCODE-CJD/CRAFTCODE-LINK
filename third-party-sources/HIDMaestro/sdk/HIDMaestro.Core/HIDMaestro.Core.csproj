@@ -1,0 +1,279 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <!-- AnyCPU on purpose. The assembly carries a driver payload for
+         each architecture and picks at extraction time, so one DLL
+         runs on x64 and ARM64 Windows alike. Pinning a platform here
+         would make the ARM64 half unreachable. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+
+    <!-- Usable from NativeAOT, trimmed and single-file apps. This marks the
+         assembly trimmable and turns on the trim, single-file and AOT
+         analyzers. aot-analyzers.globalconfig makes any of their warnings an
+         error in Release, so a change that breaks one of those app kinds
+         fails the build instead of the consumer. -->
+    <IsAotCompatible>true</IsAotCompatible>
+
+    <!-- Library identity -->
+    <AssemblyName>HIDMaestro.Core</AssemblyName>
+    <RootNamespace>HIDMaestro</RootNamespace>
+    <Description>HIDMaestro UMDF2 virtual HID controller engine: embed in your app to create exact-fidelity virtual game controllers.</Description>
+
+    <!-- Pack everything (driver DLLs, INFs, profile JSONs)
+         inside the assembly as embedded resources so single-file publishing in
+         the consuming app picks them up automatically: no sibling files, no
+         WDK install required on the user's machine. -->
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+
+    <!-- Source paths used by the PackResources pre-build target. -->
+    <HMRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\'))</HMRepoRoot>
+    <HMBuildDir>$(HMRepoRoot)build\</HMBuildDir>
+  </PropertyGroup>
+
+  <!-- What the build carries. MSBuild reads environment variables as
+       properties, so each setting works as an environment variable for
+       scripts\build_all.cmd and this project alike, or as -p: on this
+       project. docs/design/coexistence.md ("Building from source") has the
+       table. Official releases set neither. The SDK carries no tool from a
+       Windows kit: it writes and signs the driver catalogs through Windows'
+       own wintrust.dll and mssign32.dll when it installs the driver.
+         HMSkipArm64=true  the x64 payload only, and no ARM64 usbip-win2
+                           host controller files.
+         HMSkipUsbip=true  no USB/IP transport: no host controller files,
+                           and no installer downloaded to unpack them. -->
+  <PropertyGroup>
+    <_HMWithArm64 Condition="'$(HMSkipArm64)' != 'true'">true</_HMWithArm64>
+    <_HMWithUsbip Condition="'$(HMSkipUsbip)' != 'true'">true</_HMWithUsbip>
+    <!-- CRAFTCODE-LINK fork build switches:
+         HMSkipOpenVr=true               no OpenVR payload is staged or embedded.
+         HMRuntimeProfileAllowlist=true  only the three allowlisted profiles
+                                         (xbox-360-wired, keychron-q6,
+                                         logitech-g502-hero), their required
+                                         xusb-companion model, and no other
+                                         profile/model are embedded. -->
+    <_HMWithOpenVr Condition="'$(HMSkipOpenVr)' != 'true'">true</_HMWithOpenVr>
+    <_HMRuntimeProfileAllowlist Condition="'$(HMRuntimeProfileAllowlist)' == 'true'">true</_HMRuntimeProfileAllowlist>
+    <_HMUsbipArchs>x64</_HMUsbipArchs>
+    <_HMUsbipArchs Condition="'$(_HMWithArm64)' == 'true'">x64,arm64</_HMUsbipArchs>
+    <_HMResources>$(MSBuildThisFileDirectory)Resources\</_HMResources>
+
+    <!-- usbip-win2 0.9.8.1's host controller driver, bundled (issue #39).
+         Composite USB personas need a driver-backed USB device for their
+         audio endpoints, so the SDK ships the transport rather than asking
+         a user to go install one: HIDMaestro deploys it on demand, the
+         same way it deploys its own UMDF2 driver. BSD-2-Clause permits
+         binary redistribution, and the required notice ships beside it as
+         THIRD-PARTY-NOTICES.txt and is written to disk at install time.
+
+         The installers are the source of the driver files and are NOT
+         committed or embedded. Each is fetched once and cached in
+         Resources/ (gitignored), then checked against its pinned SHA-256.
+         A hash mismatch FAILS the build rather than unpacking an
+         unverified binary.
+
+         The ARM64 installer: the 0.9.8.1 release page carries the x64
+         installer only. This is the ARM64 build of the same tag that the
+         project's signer posted in usbip-win2 issue #13, its drivers
+         signed as the project ships them. -->
+    <HMUsbipVersion>0.9.8.1</HMUsbipVersion>
+    <HMUsbipAsset>USBip-$(HMUsbipVersion)-x64.exe</HMUsbipAsset>
+    <HMUsbipSha256>38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a</HMUsbipSha256>
+    <HMUsbipFile>$(_HMResources)$(HMUsbipAsset)</HMUsbipFile>
+    <HMUsbipUrl>https://github.com/vadimgrn/usbip-win2/releases/download/v.$(HMUsbipVersion)/$(HMUsbipAsset)</HMUsbipUrl>
+    <HMUsbipArmAsset>USBip-$(HMUsbipVersion)-arm64-release-attestation.exe</HMUsbipArmAsset>
+    <HMUsbipArmSha256>cab7ff97f79275eeb5c5b8bb2eb3111ff6b6c4eead07d9bec9be5bd1e3a35800</HMUsbipArmSha256>
+    <HMUsbipArmFile>$(_HMResources)$(HMUsbipArmAsset)</HMUsbipArmFile>
+    <HMUsbipArmUrl>https://static.ossign.org/signed/usbip-win2/$(HMUsbipArmAsset)</HMUsbipArmUrl>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <GlobalAnalyzerConfigFiles Include="aot-analyzers.globalconfig" />
+  </ItemGroup>
+
+  <!-- The payload: every file the assembly carries besides the profiles,
+       each with the path PackResources stages it at and the name it is
+       embedded under, which DriverBuilder, UsbipDriverInstaller and
+       VrDriverBuilder look up. -->
+  <ItemGroup>
+    <!-- Driver binaries + INFs from build/ -->
+    <_HMDriverName Include="HIDMaestro.dll" />
+    <_HMDriverName Include="HMXInput.dll" />
+    <_HMDriverName Include="hidmaestro.inf" />
+    <_HMDriverName Include="hidmaestro_xusb.inf" />
+    <!-- hmswd.exe: SWD device creation helper, shelled out to by
+         SwdDeviceFactory for the ROOT\ → SWD\ migration (slot-1-skip fix).
+         Embedded here so single-file deployment still has it. -->
+    <_HMDriverName Include="hmswd.exe" />
+
+    <!-- One payload set per target architecture. Driver, XUSB
+         companion, SWD helper and both stamped INFs all differ by
+         architecture, and the machine that installs them is the one
+         that runs them. -->
+    <_HMNative Include="@(_HMDriverName->'$(HMBuildDir)%(Identity)')">
+      <StagedPath>$(_HMResources)x64\%(Filename)%(Extension)</StagedPath>
+      <LogicalName>HIDMaestro.Native.x64.%(Filename)%(Extension)</LogicalName>
+    </_HMNative>
+    <_HMNative Include="@(_HMDriverName->'$(HMBuildDir)arm64\%(Identity)')" Condition="'$(_HMWithArm64)' == 'true'">
+      <StagedPath>$(_HMResources)arm64\%(Filename)%(Extension)</StagedPath>
+      <LogicalName>HIDMaestro.Native.arm64.%(Filename)%(Extension)</LogicalName>
+    </_HMNative>
+
+    <!-- The notices for usbip-win2 and DsHidMini, written beside
+         usbip-win2 when HIDMaestro installs it. -->
+    <_HMNeutral Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt">
+      <StagedPath>$(_HMResources)%(Filename)%(Extension)</StagedPath>
+      <LogicalName>HIDMaestro.Resources.%(Filename)%(Extension)</LogicalName>
+    </_HMNeutral>
+
+    <!-- OpenVR driver package (issue #32): the entire SteamVR driver
+         folder from build\openvr\hidmaestro, embedded with its layout
+         preserved so VrDriverBuilder can reconstruct it verbatim. Built
+         by scripts\build_openvr.cmd, and absent on a fresh clone until the
+         native phase has run, as the driver binaries are. Nested
+         logical names keep the folder layout (bin\win64\...,
+         resources\...), and the flat HIDMaestro.Resources.* namespace
+         stays collision-free. -->
+    <_HMVr Include="$(HMBuildDir)openvr\hidmaestro\**\*"
+           Exclude="$(HMBuildDir)openvr\hidmaestro\**\*.lib;$(HMBuildDir)openvr\hidmaestro\**\*.exp;$(HMBuildDir)openvr\hidmaestro\**\*.pdb"
+           Condition="'$(_HMWithOpenVr)' == 'true'">
+      <StagedPath>$(_HMResources)vr\%(RecursiveDir)%(Filename)%(Extension)</StagedPath>
+      <LogicalName>HIDMaestro.VR.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    </_HMVr>
+
+    <!-- usbip-win2: the host controller files prepare_usbip.ps1 unpacks
+         from each installer. PackResources fetches and checks the
+         installers where they sit in Resources\, and embeds only the
+         files unpacked from them. The SDK never runs an installer. -->
+    <_HMUsbipPayload Include="$(_HMResources)usbip\x64\usbip2_ude.inf;$(_HMResources)usbip\x64\usbip2_ude.sys;$(_HMResources)usbip\x64\usbip2_ude.cat;$(_HMResources)usbip\x64\usbip2_filter.sys"
+                     Condition="'$(_HMWithUsbip)' == 'true'">
+      <LogicalName>HIDMaestro.Usbip.x64.%(Filename)%(Extension)</LogicalName>
+    </_HMUsbipPayload>
+    <_HMUsbipPayload Include="$(_HMResources)usbip\arm64\usbip2_ude.inf;$(_HMResources)usbip\arm64\usbip2_ude.sys;$(_HMResources)usbip\arm64\usbip2_ude.cat;$(_HMResources)usbip\arm64\usbip2_filter.sys"
+                     Condition="'$(_HMWithUsbip)' == 'true' and '$(_HMWithArm64)' == 'true'">
+      <LogicalName>HIDMaestro.Usbip.arm64.%(Filename)%(Extension)</LogicalName>
+    </_HMUsbipPayload>
+  </ItemGroup>
+
+  <!-- Pre-build: stage the payload above into Resources/ (gitignored) from
+       build/ and the pinned downloads, then embed exactly what
+       was staged. This runs once per `dotnet build`, so the embedded bytes
+       always reflect the latest driver binaries. -->
+  <Target Name="PackResources" BeforeTargets="BeforeBuild">
+    <MakeDir Directories="$(_HMResources)" />
+
+    <!-- The native build is checked before anything is copied, so a
+         missing one stops the build with the step
+         to run. -->
+    <Error Condition="!Exists('$(HMBuildDir)HIDMaestro.dll')"
+           Text="No x64 driver in $(HMBuildDir). Run scripts\build_all.cmd, which builds the native payloads before this project." />
+    <Error Condition="'$(_HMWithArm64)' == 'true' and !Exists('$(HMBuildDir)arm64\HIDMaestro.dll')"
+           Text="No ARM64 driver in $(HMBuildDir)arm64\. Run scripts\build_all.cmd, which builds both architectures before this project, or set HMSkipArm64=true for an x64-only build." />
+
+    <Copy SourceFiles="@(_HMNative)" DestinationFiles="@(_HMNative->'%(StagedPath)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_HMNeutral)" DestinationFiles="@(_HMNeutral->'%(StagedPath)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_HMVr)" DestinationFiles="@(_HMVr->'%(StagedPath)')" SkipUnchangedFiles="true" Condition="'@(_HMVr)' != ''" />
+
+    <DownloadFile SourceUrl="$(HMUsbipUrl)"
+                  DestinationFolder="$(_HMResources)"
+                  DestinationFileName="$(HMUsbipAsset)"
+                  SkipUnchangedFiles="true"
+                  Condition="'$(_HMWithUsbip)' == 'true' and !Exists('$(HMUsbipFile)')" />
+    <GetFileHash Files="$(HMUsbipFile)" Algorithm="SHA256" Condition="'$(_HMWithUsbip)' == 'true'">
+      <Output TaskParameter="Hash" PropertyName="_HMUsbipActualHash" />
+    </GetFileHash>
+    <Error Condition="'$(_HMWithUsbip)' == 'true' and '$(_HMUsbipActualHash.ToLowerInvariant())' != '$(HMUsbipSha256)'"
+           Text="usbip-win2 installer hash mismatch. Expected $(HMUsbipSha256), got $(_HMUsbipActualHash). Delete $(HMUsbipFile) and rebuild to re-fetch." />
+
+    <DownloadFile SourceUrl="$(HMUsbipArmUrl)"
+                  DestinationFolder="$(_HMResources)"
+                  DestinationFileName="$(HMUsbipArmAsset)"
+                  SkipUnchangedFiles="true"
+                  Condition="'$(_HMWithUsbip)' == 'true' and '$(_HMWithArm64)' == 'true' and !Exists('$(HMUsbipArmFile)')" />
+    <GetFileHash Files="$(HMUsbipArmFile)" Algorithm="SHA256" Condition="'$(_HMWithUsbip)' == 'true' and '$(_HMWithArm64)' == 'true'">
+      <Output TaskParameter="Hash" PropertyName="_HMUsbipArmActualHash" />
+    </GetFileHash>
+    <Error Condition="'$(_HMWithUsbip)' == 'true' and '$(_HMWithArm64)' == 'true' and '$(_HMUsbipArmActualHash.ToLowerInvariant())' != '$(HMUsbipArmSha256)'"
+           Text="usbip-win2 ARM64 installer hash mismatch. Expected $(HMUsbipArmSha256), got $(_HMUsbipArmActualHash). Delete $(HMUsbipArmFile) and rebuild to re-fetch." />
+
+    <!-- The host controller's own INF/SYS/CAT, unpacked from the verified
+         installers above and checked file by file against
+         UsbipPackage.json. The SDK installs the transport from them, and
+         moves a machine off the transport an earlier release installed,
+         through PnP, never through the installer, which installs the
+         root-hub filter and, run over an install, launches the old
+         version's uninstaller. -->
+    <Exec Condition="'$(_HMWithUsbip)' == 'true'"
+          Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(HMRepoRoot)scripts\prepare_usbip.ps1&quot; -InstallerDirectory &quot;$(_HMResources.TrimEnd('\'))&quot; -DestinationDirectory &quot;$(_HMResources)usbip&quot; -Architectures $(_HMUsbipArchs)" />
+
+    <!-- Embed exactly what was staged above. These items are made here, not
+         from globs over Resources\: a glob is evaluated before this target
+         stages anything, so on a fresh clone it found nothing and the
+         assembly needed a second build, and it would also pick up whatever
+         an earlier build left behind, such as a full build's ARM64 files
+         in an x64-only build. Each transform carries the item's
+         LogicalName. -->
+    <ItemGroup>
+      <EmbeddedResource Include="@(_HMNative->'%(StagedPath)')" />
+      <EmbeddedResource Include="@(_HMNeutral->'%(StagedPath)')" />
+      <EmbeddedResource Include="@(_HMVr->'%(StagedPath)')" />
+      <EmbeddedResource Include="@(_HMUsbipPayload)" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <!-- Profile catalog. Embedded with stable HIDMaestro.Profiles.* logical
+         names so HMContext.LoadDefaultProfiles() can read them via
+         Assembly.GetManifestResourceStream regardless of disk layout. The
+         repo's profiles/ directory is the single source of truth. These
+         are linked, not copied.
+
+         The composite USB personas (dualsense-composite,
+         dualshock-4-v2-composite and the rest) ride the USB/IP backend,
+         whose transport this assembly carries and installs on the first
+         USB/IP create. A build made with HMSkipUsbip carries the
+         profiles but refuses to create them on that backend. Consumers
+         check HMProfile.RequiresUsbipBackend against
+         HMBuildInfo.UsbipArchitectures. -->
+    <!-- CRAFTCODE-LINK fork: HMRuntimeProfileAllowlist=true embeds exactly
+         the three runtime-allowlisted profiles and no other profile or
+         model. The full upstream catalog stays available for a build
+         without that flag. -->
+    <HMProfileJson Include="..\..\profiles\microsoft\xbox-360-wired.json;..\..\profiles\keychron\q6.json;..\..\profiles\logitech\g502-hero.json"
+                   Condition="'$(_HMRuntimeProfileAllowlist)' == 'true'" />
+    <HMProfileJson Include="..\..\profiles\**\*.json"
+                   Exclude="..\..\profiles\schema.json;..\..\profiles\scraped_descriptors.json;..\..\profiles\linux-kernel-fixed-descriptors.json;..\..\profiles\models\**"
+                   Condition="'$(_HMRuntimeProfileAllowlist)' != 'true'" />
+    <!-- Named models: never read as profiles, and embedded under a logical
+         name of their own. The LINK allowlist build embeds only the
+         xusb-companion model that xbox-360-wired needs for its UMDF2 XUSB
+         companion presentation; the other 8 models stay excluded. -->
+    <HMModelJson Include="..\..\profiles\models\xusb-companion.json"
+                 Condition="'$(_HMRuntimeProfileAllowlist)' == 'true'" />
+    <HMModelJson Include="..\..\profiles\models\**\*.json"
+                 Condition="'$(_HMRuntimeProfileAllowlist)' != 'true'" />
+    <EmbeddedResource Include="@(HMProfileJson)">
+      <LogicalName>HIDMaestro.Profiles.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+      <Link>Profiles\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </EmbeddedResource>
+    <EmbeddedResource Include="@(HMModelJson)">
+      <LogicalName>HIDMaestro.Models.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+      <Link>Models\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </EmbeddedResource>
+    <!-- The build step reads the same two item groups and generates a
+         kernel for every report program and decoder they declare (design
+         note, mechanism 2). A program it refuses fails this build, named by
+         file and JSON path. -->
+    <KernelGenJson Include="@(HMProfileJson);@(HMModelJson)" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <KernelGenMode>catalog</KernelGenMode>
+  </PropertyGroup>
+  <Import Project="..\HIDMaestro.KernelGen\KernelGen.targets" />
+
+</Project>

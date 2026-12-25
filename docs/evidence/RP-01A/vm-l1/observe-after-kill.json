@@ -1,0 +1,94 @@
+{
+  "mode": "observe",
+  "readOnly": true,
+  "deviceCreated": false,
+  "xinput": [
+    {
+      "index": 0,
+      "connected": true,
+      "subtype": 1
+    },
+    {
+      "index": 1,
+      "connected": false,
+      "subtype": 0
+    },
+    {
+      "index": 2,
+      "connected": false,
+      "subtype": 0
+    },
+    {
+      "index": 3,
+      "connected": false,
+      "subtype": 0
+    }
+  ],
+  "rawInput": {
+    "available": false,
+    "error": "GetRawInputDeviceList size failed: 0"
+  },
+  "pnp": {
+    "available": true,
+    "presentTotal": 65,
+    "matches": {
+      "hidmaestro": 1,
+      "xbox360_045E_028E": 2,
+      "keychron_3434_0160": 0,
+      "g502_046D_C08B": 0
+    }
+  },
+  "snapshot": {
+    "os": {
+      "productName": "Windows 10 Pro",
+      "displayVersion": "22H2",
+      "currentBuild": "19045",
+      "ubr": "2965",
+      "osDescription": "Microsoft Windows 10.0.19045",
+      "osArchitecture": "X64",
+      "processArchitecture": "X64",
+      "is64BitOs": true,
+      "elevated": true
+    },
+    "programFilesHidMaestro": {
+      "exists": true,
+      "entries": 2
+    },
+    "programDataHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "tempHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "hklmHidMaestroKeys": [
+      "HIDMaestro",
+      "HIDMaestroOwners",
+      "HIDMaestroRegistryLedger"
+    ],
+    "hkcuHidMaestroKeys": [],
+    "driverStoreHidMaestro": [
+      "hidmaestro.inf_amd64_77fff1ca1437d1c0",
+      "hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930"
+    ],
+    "certificates": {
+      "my": 1,
+      "root": 1,
+      "trustedPublisher": 1,
+      "cnHIDMaestroTestCert": true
+    },
+    "services": {
+      "ViGEmBus": "not-installed",
+      "FakerInput": "not-installed",
+      "GameInputSvc": "not-installed",
+      "HIDMaestro": "not-installed",
+      "hidmaestro": "not-installed",
+      "usbip2_ude": "not-installed",
+      "libvirtualhid": "not-installed",
+      "WUDFRd": "Running|Manual"
+    },
+    "gameInputSvcStartRegistry": "unknown",
+    "processes": []
+  }
+}

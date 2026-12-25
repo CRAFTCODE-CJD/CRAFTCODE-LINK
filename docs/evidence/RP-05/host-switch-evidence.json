@@ -1,0 +1,210 @@
+{
+  "stage": "RP-05",
+  "title": "Independent GameHost, guest-to-guest auth-endpoint and host switch transaction",
+  "date": "2026-12-23",
+  "evidenceLevel": "L0/mock",
+  "evidenceBoundary": "Deterministic unit/integration tests on ManualClock, in-process fake TransportV2 endpoints and MockDeviceHost via DeviceHostModelBackend. No real 3 PCs, LAN/WAN/relay/WebRTC/media, Electron renderer, OS driver, HMContext/CreateController/hmswd.exe, GameInputSvc, registry, certificates or services were run or modified.",
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64 (10.0.19045)",
+    "node": "v26.15.0",
+    "elevated": false,
+    "workdir": "E:\\Voice and mesdg\\CRAFTCODE-LINK-RemotePlay\\work\\CRAFTCODE-LINK",
+    "backendDecision": "HIDMaestro 2.4.2 only (not run in RP-05)"
+  },
+  "status": {
+    "rolesSeparation": "PASS (L0)",
+    "gameHostDirectoryAndRouteAuth": "PASS (L0)",
+    "serviceGameControlRoute": "PASS (L0)",
+    "hostSwitchTransaction": "PASS (L0)",
+    "failureTimeoutDisconnectSafePause": "PASS (L0)",
+    "epochGrantFencing": "PASS (L0)",
+    "roomVoiceChatMediaUnaffected": "PASS (L0)",
+    "v2HostSwitchProtocol": "PASS (L0)",
+    "h01ModelAndWire": "PASS (L0)",
+    "h02TwentySwitchesModelAndWire": "PASS (L0)",
+    "h03FailuresModelAndWire": "PASS (L0)",
+    "authWireIntegration": "PASS (L0)",
+    "legacyV1NoRights": "PASS (L0)",
+    "existingPlayRegression": "PASS",
+    "inventory": "PASS (127 entries + BUILD-INFO = 128 <= 128; src/install-integrity.cjs unchanged)",
+    "realThreePcsLanWanWebRtcMedia": "NOT RUN / BLOCKED",
+    "realHidMaestroRuntimeInstallSigning": "NOT RUN / BLOCKED",
+    "uiOverlayRendererIntegration": "NOT RUN (RP-06)"
+  },
+  "files": [
+    {
+      "path": "src/play/model/game-session.cjs",
+      "action": "modified",
+      "bytes": 21931,
+      "sha256": "3ac673be3070cb19be9091e0b9b0c8acf3e85719a302a5b36a5c03744b9f3b6c",
+      "summary": "hostDisconnected (old/new/active host safe pause), wire switchId + usedSwitchIds replay fence"
+    },
+    {
+      "path": "src/play/model/coordinator.cjs",
+      "action": "modified",
+      "bytes": 63132,
+      "sha256": "4388c8647381b2927e834ae5d11a823b67aa4d50ac5de0ba851d17180edd008c",
+      "summary": "GameHostDirectory, authorizeGameRoute, hostDisconnected, switchId passthrough, HOST_SWITCH/SESSION_CLOSED reasons"
+    },
+    {
+      "path": "src/play/model/index.cjs",
+      "action": "modified",
+      "bytes": 2101,
+      "sha256": "d3b0857a95763f046e7f9e34c62ac8b4644e80447ce27a2352bbe0e15c205868",
+      "summary": "exports GameHostDirectory and authorizeGameRoute"
+    },
+    {
+      "path": "src/play/transport-v2.cjs",
+      "action": "modified",
+      "bytes": 140263,
+      "sha256": "9071608a3b2ef19ec4e306220d08376a09dd2d315f71447ef2ed7ae38f69b932",
+      "summary": "host_propose/host_confirm/host_fence/host_activate/host_abort ops and strict validation, endpoint host switch state/expiry/events, TransportV2Host methods/poll/syncEpoch/gameAuth, GameHostAuth"
+    },
+    {
+      "path": "src/direct/service.cjs",
+      "action": "modified",
+      "bytes": 70867,
+      "sha256": "cd30f133b37969a44b1f44f77e672a23f3d1cf8a571d4acd5605d36cd8a7bdbc",
+      "summary": "gameControlRoute: direct guest-to-guest / admitted tunnel / guest control route / bounded relay with mandatory authorize callback and destination == gameHost"
+    },
+    {
+      "path": "src/direct/ipc.cjs",
+      "action": "modified",
+      "bytes": 29920,
+      "sha256": "0b99b45c6917eef784ada290401810f3815dd804c668ab6b58c81af3ecd3b392",
+      "summary": "added gameRoute(peer, context); playRoute/playLobby/roomControlRoute untouched"
+    },
+    {
+      "path": "tests/host-switch.test.cjs",
+      "action": "created",
+      "bytes": 99221,
+      "sha256": "9fd3f9e0edfaeb08912de17881519bc88c7676a9b94623fba36643d2e54fd30c",
+      "summary": "11 RP-05 tests: H01-H03 model and v2 wire, guest-to-guest auth, service gameControlRoute, v2 protocol validation, GameHostAuth integration, guest-initiated propose/abort"
+    },
+    {
+      "path": "docs/RP-05_HOST_SWITCH_RU.md",
+      "action": "created",
+      "summary": "RP-05 report"
+    },
+    {
+      "path": "docs/evidence/RP-05/host-switch-evidence.json",
+      "action": "created",
+      "summary": "this evidence JSON"
+    },
+    {
+      "path": "docs/evidence/RP-05/README_RU.md",
+      "action": "created",
+      "summary": "evidence index"
+    }
+  ],
+  "inventory": {
+    "components": 127,
+    "withBuildInfo": 128,
+    "limit": 128,
+    "installIntegrityModified": false,
+    "newSrcFiles": 0
+  },
+  "testRuns": [
+    {
+      "command": "node scripts/check.cjs",
+      "exitCode": 0,
+      "result": "Syntax OK: 481 JavaScript files."
+    },
+    {
+      "command": "node --test tests/host-switch.test.cjs",
+      "exitCode": 0,
+      "tests": 11,
+      "pass": 11,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 314
+    },
+    {
+      "command": "node --test tests/play-transport-v2.test.cjs",
+      "exitCode": 0,
+      "tests": 12,
+      "pass": 12,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 1185
+    },
+    {
+      "command": "node --test tests/host-switch.test.cjs tests/play-transport-v2.test.cjs tests/play-state-machines.test.cjs tests/play-session.test.cjs tests/play-ipc.test.cjs tests/play-controller.test.mjs tests/input-hub.test.cjs tests/device-host.test.cjs tests/diagnostics.test.cjs tests/install-integrity.test.cjs tests/library-package.test.cjs tests/peer-media.test.cjs tests/direct-profile.test.cjs tests/direct-media-lane.test.cjs",
+      "exitCode": 0,
+      "tests": 172,
+      "pass": 172,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 8835
+    },
+    {
+      "command": "node --test --test-concurrency=2 tests/*.test.cjs tests/*.test.mjs",
+      "exitCode": 0,
+      "tests": 854,
+      "pass": 851,
+      "fail": 0,
+      "skipped": 3,
+      "durationMs": 122811,
+      "skippedNote": "3 existing optional tests (same class as RP-01B..RP-04)"
+    }
+  ],
+  "testCoverage": {
+    "H01": [
+      "roles RoomOwner/MediaCoordinator/VoiceRoom vs GameHost are independent",
+      "gameHost can be a plain guest; RoomOwner can receive grants from guest host",
+      "A->B->C->A model and v2 wire over TransportV2Host + MockDeviceHost",
+      "voice/chat/media/roomRef/participants unchanged; no room/media events",
+      "old neutral/revoke before fence, old device destroyed before new epoch grant",
+      "old epoch STALE_EPOCH, old grant STALE_GENERATION",
+      "new host explicit target consent required"
+    ],
+    "H02": [
+      "20 consecutive host switches model: epoch 1..21, no double host, created=21 destroyed=21 after close, history <= 64",
+      "20 consecutive host switches v2 wire: created=20 destroyed=20, 0 live grants/devices, old epoch frames STALE_EPOCH, pendingEdges=0",
+      "old commands/confirm/offer/input rejected; previous host devices destroyed/neutralized"
+    ],
+    "H03": [
+      "timeout before fence -> rollback + epoch bump + safe pause; old rights dead",
+      "timeout after fence -> new host safe pause; old host not restored",
+      "reject by new host; unauthorized reject denied",
+      "disconnect old/new host before/after fence -> safe pause; stale disconnect epoch STALE_EPOCH",
+      "disconnect active host -> epoch bump + safe pause",
+      "re-entry only with explicit resumeSessionInput consent; new epoch grants work",
+      "v2 wire timeout/disconnect -> host_abort + host-switch-expired watchdog"
+    ],
+    "guestToGuestAuth": [
+      "GameHostDirectory/authorizeGameRoute: peer/route/channel/device/identity/epoch binding",
+      "destination must be current GameHost; RoomOwner/non-host and strangers denied",
+      "relay route requires relay flag/via and explicit authorize",
+      "old epoch STALE_EPOCH; route replacement/revoke invalidates route; session mismatch STALE_SESSION",
+      "GameHostAuth binds real TransportV2Endpoint binding and fences routes on epoch change",
+      "DirectService.gameControlRoute direct/tunnel/relay, role-independent, default deny"
+    ],
+    "v2Protocol": [
+      "5 host switch reliable ops with strict OP_KEYS/types/range validation",
+      "lane enforcement; host ops rejected on fast lane",
+      "v1/unknown version UNSUPPORTED without fallback; v1 client cannot obtain v2 grant",
+      "host switch ops before negotiate rejected NOT_NEGOTIATED; host_fence wrong direction rejected DIRECTION",
+      "diagnostic events carry normalized reason codes only, no raw snapshot/buttons/keys/axes/dx"
+    ]
+  },
+  "constraintsObserved": [
+    "No driver/registry/certificate/service/GameInputSvc changes; HMContext/CreateController/hmswd.exe not run",
+    "No package.json/package-lock.json/node_modules changes",
+    "No new src files; src/install-integrity.cjs unchanged (127 + BUILD-INFO = 128)",
+    "No changes to renderer, legacy session/protocol/device/ipc/input-hub/input-profiles, main/preload/diag/native",
+    "No commit/push/publication",
+    "No background processes left",
+    "Past reports and evidence not rewritten"
+  ],
+  "notRunBlocked": [
+    "Real 3 PCs (Windows 10/11) LAN/WAN/relay/WebRTC/ICE and real voice/chat/media/stream during host switch",
+    "Real relay data path for guest-to-guest and end-to-end transport authentication verification",
+    "Real HIDMaestro 2.4.2 runtime, driver install, production signing, HM01-HM15, A01-A17",
+    "Real async DeviceHostClient/HidMaestroBackend spawn/pipe scheduling and emergency hotkey",
+    "UI/overlay/Shift+Yo/game window capture (RP-06)",
+    "Legacy SDK/window backend removal (RP-07)",
+    "Release packaging/clean install/uninstall/QA (RP-08)"
+  ],
+  "nextStep": "RP-06: UI/UX, overlay and global Shift+Yo; integrate gameRoute/GameHostAuth/v2 host switch into Electron renderer/PlayWire; real relay path and real 3-PC gates remain BLOCKED until stands/owner approval."
+}

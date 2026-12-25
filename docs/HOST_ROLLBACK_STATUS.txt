@@ -1,0 +1,123 @@
+DRIVER_STATUS_ON_HOST: INSTALLED_2.4.2 (stale below: the ROLLED_BACK sections describe the 25.12 night and follow-up cycles; see "CURRENT HOST STATE" at the end, verified 2026-12-26 00:04 local / 2026-12-25T21:04Z)
+
+CRAFTCODE-LINK Remote Play 2.0 - night 2026-12-25, step 3 (physical Host PC)
+Completed (UTC): 2026-12-25T01:15:00Z / local 2026-12-25 04:15 (+03:00)
+Host: DESKTOP-R1MIBGQ, Windows 10 Pro 22H2 build 19045.6456 (X64), user DESKTOP-R1MIBGQ\Admin
+Mode: interim-direct-elevated-csharp (direct elevated C# DeviceHost, allowElevatedParent:true).
+      This does NOT close TD-A03. TD-C01/C04 remain deferred; self-signed CN=HIDMaestroTestCert was used.
+L1 gate: overall=GREEN, L1_RESULT_R3.json sha256=823eb124db923ab7af9ffc23d80f7f96329d74f47b5a72cf0919c71186854889
+
+WHAT HAPPENED
+- HOST_ENVIRONMENT_CHECKED: clean physical Host before install: no HIDMaestro keys, certificates, driver packages,
+  staging, directories or present devices; GameInputSvc=Stopped/Manual (Start=3); WUDFRd=Running/Manual.
+- Restore point created BEFORE install: sequence 38, "CRAFTCODE-LINK night 2026-12-25 before HIDMaestro",
+  type 12 (MODIFY_SETTINGS), creation 2026-12-25T01:03:41Z.
+- Saved uninstaller BEFORE install (syntax parse errors=0, identical copy in temp):
+  docs/evidence/night-2026-12-25/HOST/HOST_UNINSTALL_HIDMAESTRO.ps1
+  sha256=0c9f3d488e15a9071a348fb2ce50efaaa2969a98755570daa18f64d890e126ac
+- Explicit elevated install PASS: outcome=Installed, probeAfter=READY/Trusted/2.4.2.2005,
+  exitCode=0; 2 driver packages, 1 self-signed cert in My/Root/TrustedPublisher, staging and HKLM keys created.
+- TD-A06 observed and recorded (not hidden): ExplicitInstall prewarm changed
+  GameInputSvc Stopped|Manual -> Running|Automatic, wrote HKLM\SOFTWARE\HIDMaestroGameInputSvc\Start=3
+  and service Start registry 2. The saved uninstaller restored GameInputSvc to Stopped/Manual (Start=3)
+  and removed HIDMaestroGameInputSvc.
+- Real-backend elevated harness PASS (all 6 scenarios exit 0, merged v2-real.json ok=true):
+  pad 60 frames, keyboard 8, mouse 8; appliedCount grew 1..N; ACK-after-apply all frames, violations=0;
+  RPC p50/p95/max: pad 1.77/2.74/19.89 ms; keyboard 2.41/18.33/18.33 ms; mouse 2.53/15.30/15.30 ms
+  (apply p95/max: pad 0.68/15.69 ms; keyboard 14.90/14.90 ms; mouse 11.64/11.64 ms), all <1500 ms;
+  stop USER_REVOKE true/grants cleared/activeDevices=0; emergency queued frames appliedDelta=0/grants cleared;
+  neutralize state=neutral/neutralCount=1; watchdog DEVICE_LEASE_EXPIRED/neutralObserved=true,
+  subsequent apply rejected STALE_GENERATION. Physical XInput device observed at index 0 was not touched.
+- Mandatory rollback executed elevated with the saved uninstaller: verified=true, errors=0.
+  Uninstaller found 0 present HIDMaestro devices and 4 non-present phantom SWD\HIDMAESTRO records;
+  a supplementary pnputil /remove-device pass removed those phantom records (3 logged in
+  rollback/phantom-cleanup.json, 1 removed while verifying pnputil behaviour), final matching
+  PnP records present+phantom = 0 and Enum\SWD\HIDMAESTRO key absent.
+
+FINAL STATE AFTER ROLLBACK (verified independently)
+- POC probe: NEEDS_INSTALL, driverInstalled=false, installedDriverVersion=null, signatureStatus=NotSigned.
+- Certificates CN=HIDMaestroTestCert: LocalMachine My/Root/TrustedPublisher = 0/0/0.
+- pnputil /enum-drivers: 0 HIDMaestro packages (before removal oem29.inf, oem7.inf deleted via /uninstall /force).
+- DriverStore hidmaestro* directories: 0.
+- C:\Program Files\HIDMaestro, C:\ProgramData\HIDMaestro, %TEMP%\HIDMaestro: absent.
+- HKLM\SOFTWARE\HIDMaestro* keys and HKLM\SOFTWARE\HIDMaestroGameInputSvc: absent.
+- GameInputSvc: Stopped/Manual, service registry Start=3 (same as before). WUDFRd: Running/Manual (same as before).
+- Present PnP: HIDMAESTRO=0, VID_045E&PID_028E (Xbox 360) =0 (same as before); POC observe same.
+  Non-present HIDMaestro phantom records: 0 (cleaned as noted above).
+- host-facts-before.json sha256=79db1edce09d15606001aa0a832fcd704b8f34696b83e454daa0b96d35b67b67
+  host-facts-after.json  sha256=79db1edce09d15606001aa0a832fcd704b8f34696b83e454daa0b96d35b67b67
+  byteEqual=true (identical bytes; no semantic diff).
+- Restore point 38 remains available for manual system restore if ever needed.
+
+ARTIFACTS
+- Host evidence: docs/evidence/night-2026-12-25/HOST/ (HOST_RESULT.json, README.md, before/, installer/,
+  install.json, probe-*, inventory-*, harness/, observe-*, rollback/, HOST-EVIDENCE.zip, SHA256SUMS_HOST.txt)
+- Rollback status (this file): docs/HOST_ROLLBACK_STATUS.txt (+ copy docs/evidence/night-2026-12-25/HOST_ROLLBACK_STATUS.txt)
+- Uninstaller: docs/evidence/night-2026-12-25/HOST/HOST_UNINSTALL_HIDMAESTRO.ps1 (same in %TEMP%\opencode\night25\host-run\uninstaller.ps1 before execution)
+- Restore point: sequence 38, 2026-12-25T01:03:41Z.
+
+Performed by Subagent-C (Host PC & Safety Gate), elevated scripts on DESKTOP-R1MIBGQ.
+No tracked repository files were changed; no git commits; no L2 or E:\VirtualMachines access; no secrets printed.
+
+==============================================================================
+FOLLOW-UP CYCLE (Option B: TD-A06 + uninstall-hidmaestro.ps1)
+Completed (UTC): 2026-12-25T08:16:53Z
+Repo HEAD: cabb16ec925ed4c7bcab7b762903b431b2e0fcc4 (branch feature/remote-play)
+Artifacts: docs/evidence/night-2026-12-25/HOST_FOLLOWUP_TD_A06/
+- Clean rebuild from HEAD cabb16e (without old temp cache hidmaestro-poc-build):
+  CraftCodeLink.HIDMaestro.Installer.dll sha256=9f00155b0f4d2df1db3739e24441af8e38bb00c77c0b1fd40a618e66eacc8515
+  HIDMaestro.Core.dll sha256=a715bcb59658fa6cebd7a2ca2c81d12783c7f07bb63ee607122bcfa974929efa
+  installer selftest: 10/10 PASS (options.explicit_install_disables_gameinput_prewarm PASS).
+- Restore point 38 verified available before install.
+- Explicit elevated install (consent-ref host:DESKTOP-R1MIBGQ:2026-12-25:owner-followup-td-a06):
+  exitCode=0, status=PASS, outcome=Installed, probeAfter=READY/Trusted/2.4.2.2005.
+  TD-A06 verified on real Win10 Host with existing GameInputSvc:
+    GameInputSvc: Stopped/Manual (Start=3) -> Stopped/Manual (Start=3) (changed=false).
+    HKLM\SOFTWARE\HIDMaestroGameInputSvc: absent before and after install (gameInputSvcStartRecorded=null).
+- Rollback via native/virtual-input/hidmaestro-installer/uninstall-hidmaestro.ps1
+  (sha256=191a3809052974c0f52a609bd68cadf1c7feb08115bf6cbac33b85fcff624b06, NO manual pnputil /remove-device):
+  exitCode=0, verified=true, errors=0, all 12 verificationChecks=true.
+  presentBefore=0, phantomBefore=0 (no harness devices created in this install-only cycle).
+- Final state after rollback:
+  probe=NEEDS_INSTALL/NotSigned/driverInstalled=false;
+  present=0, phantom=0, HKLM\SYSTEM\CurrentControlSet\Enum\SWD\HIDMAESTRO absent;
+  GameInputSvc=Stopped/Manual (Start=3), HKLM\SOFTWARE\HIDMaestroGameInputSvc absent;
+  host-facts-before.json == host-facts-after.json byteEqual=true
+  (sha256=e9c709024a8750350389450f11217c02e6b077f7d17e10fb7730b7096b0836d0).
+- DRIVER_STATUS_ON_HOST remains ROLLED_BACK. Restore point 38 available.
+- TD-C01/TD-C04 remain deferred; TD-A03 remains interim-direct-elevated-csharp.
+- No git commit/push; no L2 or vault access; no secrets printed.
+
+==============================================================================
+CURRENT HOST STATE (read-only verification during post-review pass, 2nd pass)
+Verified (local): 2026-12-26 00:04 (+03:00) / UTC 2026-12-25T21:04Z
+Host: DESKTOP-R1MIBGQ, Windows 10 Pro 22H2 build 19045.6456 (X64), user Admin, NOT elevated.
+Repo: CRAFTCODE-LINK, branch feature/remote-play-clean (PR #1), post-review fixes + HIDMaestro 2.4.3.
+
+IMPORTANT: the two "ROLLED_BACK" sections above (04:15 and 08:16) are HISTORICAL and do NOT describe
+the current machine. The host currently has HIDMaestro 2.4.2.2005 installed. Nothing was installed,
+updated or removed on the host during this post-review pass (only read-only probe / selftest / tests).
+
+What is on the host now (verified read-only):
+- Installed driver: HIDMaestro 2.4.2.2005 (probe from the 2.4.2 build was READY / Trusted).
+  The NEW 2.4.3 build's read-only "plan" reports:
+    status=NEEDS_INSTALL, driverInstalled=true, installedDriverVersion=2.4.2.2005,
+    embeddedDriverVersion=2.4.3.0, signatureStatus=Trusted, elevated=false, canInstallDriver=true,
+    reason="The installed HIDMaestro UMDF2 driver (2.4.2.2005) is older than this build (2.4.3.0) or incomplete."
+  So updating to the 2.4.3 driver requires an explicit elevated install (UAC button in the app);
+  the 2.4.3 DeviceHost will not run against the 2.4.2 driver until then.
+- DriverStore: 2 packages: hidmaestro.inf_amd64_77fff1ca1437d1c0, hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930.
+- Certificates CN=HIDMaestroTestCert (thumbprint B9BB7F8C40C4EEDE0EDA5F248E59234C10192BD8):
+  LocalMachine My = 1, Root = 1, TrustedPublisher = 1.
+- C:\Program Files\HIDMaestro exists (0 entries); C:\ProgramData\HIDMaestro absent; %TEMP%\HIDMaestro absent.
+- HKLM\SOFTWARE\HIDMaestro and HKLM\SOFTWARE\HIDMaestroOwners exist;
+  HKLM\SOFTWARE\HIDMaestroGameInputSvc ABSENT (TD-A06 prewarm disabled).
+- Services: GameInputSvc = Stopped/Manual (registry Start=3), WUDFRd = Running/Manual.
+- PnP HIDMAESTRO: present = 0; 1 non-present (phantom) record SWD\HIDMAESTRO\HM_2B11AE4331A5AAD1
+  (Xbox 360 Controller for Windows, Class System, Status Unknown/Present False).
+- DeviceHost --selftest (2.4.3 build): 17/17 PASS; Installer selftest: 10/10 PASS (machineChanges=none).
+- Restore point 38 from the 25.12 night remains the last known restore point recorded here.
+
+Next step for the host (deferred, requires interactive UAC by the owner): update the driver to 2.4.3
+through the app's explicit install button (with confirmation), or leave 2.4.2 until the 2-PC live test
+on 27.12. Do not treat the ROLLED_BACK lines above as current host status.

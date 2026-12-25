@@ -1,0 +1,58 @@
+{
+  "mode": "selftest",
+  "status": "PASS",
+  "exitCode": 0,
+  "steps": [
+    {
+      "name": "gate.no_gates_refused",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "gate.flag_only_refused",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "gate.env_only_refused",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "gate.decline_wins",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "gate.consent_ref_required",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "gate.full_approval",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "request.default_has_no_consent",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "runtime_only_refuses_install_driver_explicit",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "runtime_only_refuses_install_driver",
+      "status": "PASS",
+      "detail": ""
+    }
+  ],
+  "summary": {
+    "passed": 9,
+    "failed": 0,
+    "total": 9
+  },
+  "machineChanges": "none"
+}

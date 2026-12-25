@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!--
+    DeviceHost stays asInvoker on purpose. It is started by CRAFTCODE LINK
+    (also asInvoker) and inherits the caller's token: an elevated LINK keeps
+    the interim direct elevated DeviceHost flow working, while a normal LINK
+    starts it unelevated and DeviceHost reports typed NOT_ELEVATED instead of
+    triggering its own UAC prompt. DeviceHost never requests elevation by
+    manifest; elevation is only used for the HIDMaestro driver/device
+    operations that actually need it.
+  -->
+  <assemblyIdentity type="win32" name="CraftCodeLink.DeviceHost" version="1.0.0.0" processorArchitecture="*"/>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>

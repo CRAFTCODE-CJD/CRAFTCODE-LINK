@@ -20,7 +20,7 @@ test('library modules are mandatory in the fixed inventory and fit the native he
   // its extra BUILD-INFO.json entry, rather than a stale second constant.
   const source=await fs.readFile(path.join(root,'installer','care','integrity.go'),'utf8');
   const limit=Number(/len\(inventory\)\s*>\s*(\d+)/.exec(source)?.[1]);
-  assert.equal(limit,128,'unexpected maintenance inventory limit');
+  assert.equal(limit,132,'unexpected maintenance inventory limit');
   const appSource=await fs.readFile(path.join(root,'src','install-integrity.cjs'),'utf8');
   assert.equal(Number(/Object\.keys\(files\)\.length\+1>(\d+)/.exec(appSource)?.[1]),limit,
     'application and Windows maintenance inventories must agree');

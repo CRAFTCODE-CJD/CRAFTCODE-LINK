@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <PlatformTarget>$(HMTargetArchitecture)</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>Switch2CompositeCheck</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Steam's log read per device, and whether Steam holds it open. -->
+    <Compile Include="..\probe_common\SteamDeviceLog.cs" Link="SteamDeviceLog.cs" />
+    <!-- Report 0x09's motion block, read as SDL reads it. -->
+    <Compile Include="..\probe_common\SdlStandardMotion.cs" Link="SdlStandardMotion.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\probe_common\SdkConsumers.cs" Link="SdkConsumers.cs" />
+  </ItemGroup>
+</Project>

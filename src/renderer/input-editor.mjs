@@ -18,7 +18,7 @@ export function inputEditor($,t,profiles){
   name.placeholder=t('Название игры','Game name');name.ariaLabel=name.placeholder;
   name.spellcheck=false;
   mode.replaceChildren(new Option(t('Геймпад → клавиши','Controller → keys'),'keys'),
-    new Option(t('Геймпад LINK · игра с SDK','LINK controller · SDK game'),'pad'));
+    new Option(t('Геймпад → системный геймпад','Controller → system controller'),'pad'));
   const axes=['left','right'].map((key,i)=>{
     const row=document.createElement('label'),legend=document.createElement('span'),range=document.createElement('input');
     const track=document.createElement('span'),dot=document.createElement('i'),area=document.createElement('i');

@@ -1,0 +1,74 @@
+{
+  "timestamp": "2026-12-23T21:26:58.547Z",
+  "forbiddenPatterns": [
+    "link_pads",
+    "LinkPads",
+    "CRAFTCODE.LINK.Pad.v1",
+    "padMagic",
+    "padProp",
+    "WM_COPYDATA",
+    "SendMessageTimeoutW",
+    "gameClass",
+    "native/play/sdk",
+    "link-play.exe",
+    "actions-only",
+    "SDK game",
+    "ru_sdk_game",
+    "link_pads.hpp"
+  ],
+  "removedArtifactsAbsent": true,
+  "removedArtifactsCount": 18,
+  "productHits": [],
+  "productHitsCount": 0,
+  "productScope": [
+    "src",
+    "scripts",
+    "native/play",
+    "README.md",
+    "README_RU.md",
+    "package.json"
+  ],
+  "testsAssertingAbsence": [
+    {
+      "file": "tests/play-cutover.test.cjs",
+      "hits": [
+        "link_pads",
+        "LinkPads",
+        "CRAFTCODE.LINK.Pad.v1",
+        "padMagic",
+        "padProp",
+        "WM_COPYDATA",
+        "SendMessageTimeoutW",
+        "gameClass",
+        "native/play/sdk",
+        "SDK game",
+        "ru_sdk_game",
+        "link_pads.hpp"
+      ]
+    },
+    {
+      "file": "tests/play-ui.test.mjs",
+      "hits": [
+        "link_pads",
+        "SDK game",
+        "ru_sdk_game"
+      ]
+    }
+  ],
+  "allowedHistoryDocs": [],
+  "allowedOther": [
+    {
+      "file": "tests/windows-maintenance-ui.py",
+      "hits": [
+        "SendMessageTimeoutW"
+      ]
+    }
+  ],
+  "nativePlayFiles": [
+    "go.mod",
+    "main_windows.go",
+    "overlay_windows.go",
+    "overlay_windows_test.go"
+  ],
+  "allowedLegitimateWindowMessaging": true
+}

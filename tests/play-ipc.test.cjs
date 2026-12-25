@@ -2,192 +2,197 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
-const {playIPC}=require('../src/play/ipc.cjs');
-const {openDevice}=require('../src/play/device.cjs');
-const {encode}=require('../src/play/protocol.cjs');
+const {playIPC,modePermissions,DEFAULT_PLAY_HOTKEY}=require('../src/play/ipc.cjs');
 const target={window:4,process:5,thread:6,started:'7'};
 
 function make(t,options={}){
   const token=randomUUID(),channel=randomUUID(),peer='test';
-  const context={role:'host',room:{},link:{card:{id:'friend',device:'device-a'}},wire:{}};
-  const notes=[],data=[],grants=[];let task,key,now=100,calls=0,ended=0;
+  const context={role:options.role||'host',room:{},link:{card:{id:'friend',device:'device-a'}},wire:{}};
+  const notes=[],packets=[],events=[];let task,key,now=100,opens=0,registerCalls=0,unregisterCalls=0;
   const adapter=playIPC({
     handle:(_,fn)=>task=fn,route:who=>who===peer?context:null,
-    now:()=>now,focused:()=>true,
-    shortcut:{register:(_,fn)=>{key=fn;return true;},unregister:()=>{key=null;}},
+    now:()=>now,focused:options.focused||(()=>true),
+    shortcut:{register:(accel,fn)=>{registerCalls++;if(options.noShortcut)return false;key=fn;return true;},unregister:()=>{unregisterCalls++;key=null;}},
     emit:event=>{
       if(event.snapshot)notes.push(event.snapshot);
-      else data.push(JSON.parse(event.data));
+      else if(event.type==='play-packet')packets.push(event);
+      else events.push(event);
     },
-    open:async args=>{
-      calls++;assert.equal(args.target,target);assert.equal(args.slot,2);
-      grants.push(args.signal);return {write:()=>true,close:()=>ended++};
-    },
+    open:async()=>{opens++;return {write:()=>true,close:()=>{}};},
     ...options
   });
   const call=(op,fields={})=>task({op,peer,token,channel,...fields});
   t.after(()=>adapter.reset());
-  const offer=()=>call('offer',{mode:'both',slot:2});
-  const receive=(op,grant)=>call('receive',{data:encode(op,grant),fast:false});
+  const offer=(mode='pad',slot=2)=>call('offer',{mode,slot});
   assert.equal(call('bind'),true);
-  return {call,context,adapter,token,offer,receive,data,notes,grants,key:()=>key,calls:()=>calls,ended:()=>ended,step:n=>{now+=n;adapter.poll();}};
+  return {call,context,adapter,token,channel,offer,packets,notes,events,opens:()=>opens,key:()=>key,keyCount:()=>registerCalls,unregisterCount:()=>unregisterCalls,
+    step:n=>{now+=n;adapter.poll();}};
 }
-test('only a current selection from main can authorize a seat, and the shortcut must work',async t=>{
-  const f=make(t,{shortcut:{register:()=>false,unregister:()=>assert.fail()}});
+
+test('RP-07: only a current selection authorizes sharing; legacy and new offers never create a grant or device',async t=>{
+  const f=make(t);
   assert.equal(f.call('share',{target}),false);
   f.adapter.selection(f.token,target);
   assert.equal(f.call('share',{token:'old'}),false);f.step(15001);
   assert.equal(f.call('share'),false);
   f.adapter.selection(f.token,target);assert.equal(f.call('share'),true);
   assert.equal(f.call('share'),false);
-  assert.equal(f.offer(),'shortcut');assert.equal(f.calls(),0);assert.deepEqual(f.data,[]);
-});
-test('local emergency stop revokes exactly once and a replay cannot reacquire the game',async t=>{
-  const f=make(t);
-  f.adapter.selection(f.token,target);f.call('share');
-  assert.equal(f.offer(),true);assert.equal(f.calls(),0);
-  const grant=f.data[0].grant;
-  await f.receive('accept',grant);f.receive('ready',grant);
-  assert.equal(f.calls(),1);assert.equal(f.grants[0].aborted,false);
-  f.key()();assert.equal(f.key(),null);assert.equal(f.grants[0].aborted,true);
-  assert.equal(f.ended(),1);await f.receive('accept',grant);f.call('emergency');
-  assert.equal(f.calls(),1);assert.equal(f.ended(),1);
-  assert.equal(f.call('end',{token:'other'}),false);
-  assert.equal(f.call('end'),true);assert.equal(f.offer(),false);
-});
-test('changing device while accepted or querying seats invalidates the response',async t=>{
-  let finish;
-  const f=make(t,{seats:()=>new Promise(resolve=>finish=resolve)});
-  f.adapter.selection(f.token,target);f.call('share');
-  const pending=f.call('seats');f.offer();
-  await f.receive('accept',f.data[0].grant);
-  f.context.link.card.device='device-b';f.step(20);
-  assert.equal(f.ended(),1);assert.equal(f.key(),null);assert.equal(f.offer(),false);
-  f.adapter.reset();finish(15);assert.equal(await pending,null);
-});
-test('helper launch failures leave no active grant, held shortcut or pending approval',async t=>{
-  const f=make(t,{open:args=>openDevice(args,()=>{throw Error('missing helper');})});
-  f.adapter.selection(f.token,target);f.call('share');f.offer();
-  await f.receive('accept',f.data[0].grant);
-  assert.equal(f.key(),null);assert.equal(f.notes.at(-1).reason,'device');
-  assert.equal(f.notes.at(-1).peers[0].phase,'watch');
-  assert.equal(f.data.at(-1).op,'stop');
-});
-test('missing permission, a lost session or an absent device must block execution',async t=>{
-  const f=make(t,{focused:()=>false});
-  f.adapter.selection(f.token,target);f.call('share');
-  assert.equal(f.offer(),false);assert.equal(f.call('seats'),null);
-  assert.equal(f.call('bind',{peer:'stranger'}),false);
-  assert.equal(f.calls(),0);
+  assert.equal(f.key()??null,null,'emergency shortcut is not armed before any offer');
+  // Legacy window-input modes are refused with the typed update requirement.
+  for(const mode of ['actions','pointer','both']){
+    const refused=f.call('offer',{mode,slot:2});
+    assert.equal(refused.ok,false,mode);
+    assert.equal(refused.code,'UNSUPPORTED',mode);
+    assert.equal(refused.detail,'UPDATE_REQUIRED',mode);
+    assert.equal(refused.message,'REMOTE_PLAY_UPDATE_REQUIRED',mode);
+  }
+  // New system modes return the honest typed NEEDS_INSTALL refusal by default.
+  const refused=f.call('offer',{mode:'pad',slot:2});
+  assert.equal(refused.ok,false);
+  assert.equal(refused.code,'NEEDS_INSTALL');
+  assert.equal(refused.status,'NEEDS_INSTALL');
+  assert.equal(refused.reason,'DRIVER_NOT_INSTALLED');
+  assert.equal(refused.detail,'SYSTEM_INPUT_NOT_READY');
+  assert.equal(f.opens(),0,'no legacy device helper is opened');
+  assert.equal(f.notes.at(-1).peers[0].grant,'');
+  // Invalid modes/slots are still rejected.
+  assert.equal(f.call('offer',{mode:'system',slot:2}).detail,'UPDATE_REQUIRED');
+  assert.equal(f.call('offer',{mode:'pad',slot:0}),false);
+  assert.equal(f.call('offer',{mode:'pad',slot:9}),false);
+  // Injection of an available backend cannot reopen the legacy v1 path.
+  f.adapter.reset();
+  const b=make(t,{backend:()=>({driver:'AVAILABLE',pad:'AVAILABLE',keyboard:'AVAILABLE',mouse:'AVAILABLE',helper:'AVAILABLE'})});
+  b.adapter.selection(b.token,target);assert.equal(b.call('share'),true);
+  const modern=b.call('offer',{mode:'keyboard',slot:3});
+  assert.equal(modern.ok,false);assert.equal(modern.code,'UNSUPPORTED');assert.equal(modern.detail,'V2_RUNTIME_NOT_CONNECTED');
+  assert.equal(b.opens(),0);
 });
 
-test('overlay is scoped to one selected game and does not authorize an unfocused main window',async t=>{
-  let active,closed=0;
-  const f=make(t,{focused:()=>false,overlay:params=>{active=params;return {close(){closed++;}};}});
+test('RP-07: missing shortcut or lost selection blocks execution; emergency shortcut register failure is reported',async t=>{
+  const f=make(t,{noShortcut:true});
   f.adapter.selection(f.token,target);assert.equal(f.call('share'),true);
-  assert.equal(f.offer(),false);
-  assert.equal(active.offer('test','old','actions',2),false);
+  assert.equal(f.call('offer',{mode:'pad',slot:2}),'shortcut');
+  assert.equal(f.opens(),0);
+  const g=make(t,{focused:()=>false});
+  g.adapter.selection(g.token,target);assert.equal(g.call('share'),true);
+  assert.equal(g.call('offer',{mode:'pad',slot:2}),false);
+  assert.equal(g.call('seats'),null);
+  assert.equal(g.call('bind',{peer:'stranger'}),false);
+  assert.equal(g.opens(),0);
+});
+
+test('RP-07: legacy v1 offer received over the compatibility channel gets typed refusal and no input',async t=>{
+  const f=make(t,{role:'guest'});
+  f.adapter.selection(f.token,target);assert.equal(f.call('share'),true);
+  const grant=randomUUID();
+  for(const mode of ['actions','pointer','both','pad']){
+    const before=f.packets.length;
+    assert.equal(f.call('receive',{data:JSON.stringify({v:1,op:'offer',grant,mode,slot:2}),fast:false}),true);
+    const sent=f.packets.slice(before);
+    assert.equal(sent.length,2);
+    assert.deepEqual(sent.map(p=>JSON.parse(p.data)),[
+      {v:1,op:'ended',grant,reason:'unsupported'},
+      {v:1,op:'stop',grant},
+    ]);
+    assert.ok(sent.every(p=>p.fast===false));
+    assert.equal(f.notes.at(-1).reason,'update');
+    assert.equal(f.notes.at(-1).peers[0].grant,'');
+    assert.equal(f.notes.at(-1).peers[0].updateRequired,true);
+    assert.equal(f.opens(),0);
+  }
+  // v1 state frames are ignored entirely (no applied input, no new packets).
+  const before=f.packets.length;
+  f.call('receive',{data:JSON.stringify({v:1,op:'state',grant,seq:1,edge:0,tick:1,state:[1,10,20]}),fast:true});
+  f.call('receive',{data:JSON.stringify({v:1,op:'edge',grant,seq:1,edge:1,tick:1,state:[16,10,20]}),fast:false});
+  assert.equal(f.packets.length,before);
+  assert.equal(f.opens(),0);
+  assert.equal(f.notes.at(-1).peers[0].grant,'');
+});
+
+test('RP-07: seats returns a typed system refusal and never launches an input helper',async t=>{
+  const f=make(t);
+  assert.equal(f.call('seats'),null,'no active selection');
+  f.adapter.selection(f.token,target);assert.equal(f.call('share'),true);
+  const seats=f.call('seats');
+  assert.equal(seats.ok,false);
+  assert.equal(seats.code,'NEEDS_INSTALL');
+  assert.equal(seats.detail,'SYSTEM_INPUT_NOT_READY');
+  assert.equal(seats.reason,'DRIVER_NOT_INSTALLED');
+  assert.equal(seats.status,'NEEDS_INSTALL');
+  assert.equal(f.opens(),0);
+});
+
+test('RP-07: overlay is scoped to one selected game and cannot grant legacy input',async t=>{
+  let active,closed=0,focused=false;
+  const f=make(t,{focused:()=>focused,overlay:params=>{active=params;return {close(){closed++;}};}});
+  f.adapter.selection(f.token,target);assert.equal(f.call('share'),true);
+  assert.equal(f.call('offer',{mode:'pad',slot:2}),false);
+  focused=true;
+  assert.equal(active.revoke('test','old'),undefined);
+  assert.equal(active.read().sharing,true);
+  assert.equal(active.read().peers[0].grant,'');
+  assert.equal(f.call('offer',{mode:'actions',slot:2}).detail,'UPDATE_REQUIRED');
   const old=active;
   f.call('end');assert.equal(closed,1);assert.equal(old.read(),null);
-  assert.equal(old.offer('test','old','actions',2),false);
   f.adapter.selection('second',target);assert.equal(f.call('share',{token:'second'}),true);
-  const channel=active.read().peers[0].channel;
-  assert.equal(old.offer('test',channel,'actions',2),false);
-  assert(active.offer('test',channel,'actions',2));assert.equal(f.calls(),0);
-  assert(f.key());f.adapter.reset();assert.equal(closed,2);assert.equal(f.key(),null);
+  assert.equal(f.call('offer',{token:'second',mode:'actions',slot:2}).detail,'UPDATE_REQUIRED');
+  assert.equal(f.call('offer',{token:'second',mode:'pad',slot:2}).code,'NEEDS_INSTALL');
+  assert(f.key(),'emergency shortcut is armed for an explicit system-input offer attempt');
+  f.adapter.reset();assert.equal(closed,2);assert.equal(f.key(),null);
 });
 
-test('overlay only acts on current friends or current player references without exposing session or device identifiers',()=>{
+test('RP-07: overlay model renders roster without broadcast, only invites/revokes and exposes no private identifiers',()=>{
   const {panelModel}=require('../src/play/overlay.cjs');
   const log=[],p={peer:'actual-peer',channel:'private-wire',phase:'watch',slot:0,grant:''};
   let roster={names:new Map([[p.peer,'Player']]),friends:[{id:'actual-contact',name:'Friend'}]};
-  const model=panelModel({lobby:{roster:()=>roster,invite:id=>log.push(id)},read:()=>({sharing:true,peers:[p]}),
-    offer:(...args)=>log.push(args),revoke:(...args)=>log.push(args)},2);
+  const model=panelModel({lobby:{roster:()=>roster,invite:id=>log.push(id)},
+    read:()=>({sharing:true,peers:[p]}),revoke:(...args)=>log.push(args)});
   const view=model.render(),id=view.players[0].id,fid=view.friends[0].id;
   assert.doesNotMatch(JSON.stringify(view),/private-wire|actual-contact|actual-peer/);
+  assert.equal(view.protocol,2);assert.equal(view.legacyInput,false);
+  // All legacy offer/mode commands are rejected; inspect and invite still work safely.
   assert.equal(model.command({op:'offer',id:fid,mode:'actions',slot:1}),false);
+  assert.equal(model.command({op:'offer',id:id,mode:'pad',slot:2}),false);
+  assert.equal(model.command({op:'offer',id:id,mode:'keyboard',slot:2}),false);
   assert.equal(model.command({op:'invite',id}),false);
-  assert.equal(model.command({op:'offer',id,mode:'pad',slot:1}),false);
-  model.command({op:'invite',id:fid});model.command({op:'offer',id,mode:'pad',slot:2});
-  assert.deepEqual(log,['actual-contact',['actual-peer','private-wire','pad',2]]);
+  model.command({op:'invite',id:fid});
+  assert.deepEqual(log,['actual-contact']);
   p.grant='grant-a';const old=model.render().players[0].id;p.grant='grant-b';
   assert.equal(model.command({op:'revoke',id:old}),false);
   roster.friends=[];assert.equal(model.command({op:'invite',id:fid}),false);
-  roster=null;assert.equal(model.command({op:'offer',id,mode:'actions',slot:2}),false);
+  roster=null;assert.equal(model.render(),null);
+  assert.equal(model.command({op:'offer',id,mode:'actions',slot:2}),false);
 });
 
-test('stopping a broadcast reserves a turn only for the exact reselected window, with emergency revoke available',async t=>{
-  for(const change of [null,'window','started','emergency','gone']){
-    let panel;
-    const f=make(t,{overlay:params=>{panel=params;return {close(){}};}});
-    f.adapter.selection(f.token,target);assert(f.call('share'));assert(f.offer());
-    const {grant}=f.data[0];
-    f.receive('retain',grant);await f.receive('accept',grant);f.receive('ready',grant);
-    assert.equal(f.calls(),1);
-    assert(!f.call('park',{token:'old'}));assert(f.call('park'));
-    assert.equal(f.ended(),1);assert(f.grants[0].aborted);
-    f.step(90000);assert.equal(f.notes.at(-1).peers[0].cause,'screen');assert(!f.offer());
-    if(change==='emergency')f.key()();
-    if(change==='gone')panel.gone();
-    const owner=change==='window'?{...target,window:101}:change==='started'?{...target,started:'18'}:{...target};
-    const token=randomUUID();
-    f.adapter.selection(token,owner);assert(f.call('share',{token}));
-    assert(!f.call('end'));panel.foreground(true);
-    const {round,phase,cause}=f.notes.at(-1).peers[0];
-    if(change){
-      assert.equal(phase,'watch');assert.equal(f.key(),null);continue;
-    }
-    assert.equal(phase,'paused');assert.equal(cause,'guest');
-    await f.call('receive',{data:encode('back',grant,{round}),fast:false});
-    assert.equal(f.calls(),2);assert.equal(f.notes.at(-1).peers[0].grant,grant);
-    f.key()();assert.equal(f.ended(),2);
-  }
+test('RP-07: hotkey payload exposes protocol/cutover state and modePermissions only accepts system types',(t)=>{
+  const f=make(t);
+  const status=f.call('status');
+  assert.deepEqual(status.protocol,{version:2,legacyInput:false});
+  assert.equal(status.backend.driver,'NEEDS_INSTALL');
+  assert.deepEqual(modePermissions('pad'),{pad:true,keyboard:false,mouse:false});
+  assert.deepEqual(modePermissions('keyboard'),{pad:false,keyboard:true,mouse:false});
+  assert.deepEqual(modePermissions('mouse'),{pad:false,keyboard:false,mouse:true});
+  for(const legacy of ['actions','pointer','both',''])assert.equal(modePermissions(legacy),null);
+  assert.equal(DEFAULT_PLAY_HOTKEY,'Shift+`');
+  f.adapter.reset();
 });
 
-test('disappearing selection tears down the watcher immediately, even without any peers',async t=>{
-  let panel,closed=0,resolve;
-  const f=make(t,{overlay:p=>{panel=p;return {close(){closed++;p.gone();}};},seats:()=>new Promise(r=>resolve=r)});
-  f.call('drop');f.adapter.poll();
-  f.adapter.selection(f.token,target);assert(f.call('share'));
-  const pending=f.call('seats');
-  panel.gone();panel.gone();resolve([1,2]);
-  assert.equal(closed,1);assert.equal(panel.read(),null);assert.equal(await pending,null);
-  assert.equal(f.call('seats'),null);assert.equal(f.call('end'),false);
-  assert.equal(f.notes.at(-1).sharing,false);
-});
-
-test('each repeated session releases the device, shortcut and panel once and ignores stale callbacks',async t=>{
-  let panel,closed=0;
-  const f=make(t,{overlay:p=>{panel=p;return {close(){closed++;if(closed%2)throw Error('window already gone');}};}});
-  for(let turn=1;turn<=25;turn++){
+test('RP-07: reset and repeated selections release overlay and shortcut once, ignoring stale callbacks',async t=>{
+  let active,closed=0;
+  const f=make(t,{overlay:p=>{active=p;return {close(){closed++;if(closed%2)throw Error('window already gone');}};}});
+  for(let turn=1;turn<=15;turn++){
     if(turn>1)assert(f.call('bind'));
-    const token=randomUUID(),old=panel;
+    const token=randomUUID(),old=active;
     f.adapter.selection(token,target);
-    assert(f.call('share',{token}));old?.gone();
-    assert(f.call('offer',{token,mode:'both',slot:2}));
-    const {grant}=f.data.at(-1);
-    await f.receive('accept',grant);f.receive('ready',grant);
-    assert(f.key());assert(!f.grants.at(-1).aborted);
-    if(turn%3===0)panel.gone();
+    assert(f.call('share',{token}));
+    old?.gone();
+    const refused=f.call('offer',{token,mode:'actions',slot:2});
+    assert.equal(refused.detail,'UPDATE_REQUIRED');
+    assert(!f.notes.at(-1).peers.some(p=>p.grant));
+    if(turn%3===0)active.gone();
     if(turn%3===1)assert(f.call('end',{token}));
     f.adapter.reset();f.adapter.reset();
-    assert.equal(f.key(),null);assert(f.grants.at(-1).aborted);
-    assert.equal(f.ended(),turn);assert.equal(closed,turn);assert.equal(panel.read(),null);
-    assert.deepEqual(f.notes.at(-1).peers,[]);assert.equal(f.notes.at(-1).sharing,false);
+    assert.equal(closed,turn);assert.equal(active.read(),null);
+    assert.equal(f.notes.at(-1).sharing,false);
   }
-});
-
-test('ending a share aborts its in-flight seat helper without waiting for the timeout',async t=>{
-  const {EventEmitter}=require('node:events');
-  const {PassThrough}=require('node:stream');
-  const {availableSeats}=require('../src/play/device.cjs');
-  let killed=0;
-  const launch=()=>Object.assign(new EventEmitter(),{
-    stdin:new PassThrough(),stdout:new PassThrough(),exitCode:null,kill(){killed++;}
-  });
-  const f=make(t,{seats:(target,signal)=>availableSeats(target,signal,launch)});
-  f.adapter.selection(f.token,target);assert(f.call('share'));
-  const check=f.call('seats');assert.equal(killed,0);
-  assert(f.call('end'));assert.equal(killed,1);
-  assert.equal(await check,null);f.adapter.reset();assert.equal(killed,1);
 });

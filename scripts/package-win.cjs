@@ -27,6 +27,10 @@ async function sha256(filename) {
   return hash.digest('hex');
 }
 
+function packageError(code, message) {
+  return Object.assign(new Error(`${code}: ${message}`), { code });
+}
+
 // A release can be assembled from an existing Windows build. Refuse stale,
 // missing or damaged application files before that build goes into an archive.
 async function verifyAppSource(source, packaged) {
@@ -38,17 +42,23 @@ async function verifyAppSource(source, packaged) {
       const name = path.join(relative, entry.name);
       const copy = actual.get(entry.name);
       actual.delete(entry.name);
-      if (!copy) throw new Error('Packaged application file is missing: ' + name);
+      if (!copy) throw packageError('LINK_PACKAGE_FILE_MISSING', 'Packaged application file is missing: ' + name);
       if (entry.isDirectory() && copy.isDirectory()) {
         await compare(name);
       } else if (entry.isFile() && copy.isFile()) {
-        const [original, staged] = await Promise.all([
-          fsp.readFile(path.join(source, name)), fsp.readFile(path.join(packaged, name)),
-        ]);
-        if (!original.equals(staged)) throw new Error('Packaged application file differs: ' + name);
-      } else throw new Error('Unexpected application file type: ' + name);
+        let original, staged;
+        try {
+          [original, staged] = await Promise.all([
+            fsp.readFile(path.join(source, name)), fsp.readFile(path.join(packaged, name)),
+          ]);
+        } catch (error) {
+          const code = typeof error?.code === 'string' ? error.code : 'LINK_PACKAGE_FILE_UNREADABLE';
+          throw packageError(code, `Packaged application file is blocked or unreadable: ${name} (${code})`);
+        }
+        if (!original.equals(staged)) throw packageError('LINK_PACKAGE_FILE_DIFFERS', 'Packaged application file differs: ' + name);
+      } else throw packageError('LINK_PACKAGE_FILE_TYPE', 'Unexpected application file type: ' + name);
     }
-    if (actual.size) throw new Error('Unexpected packaged application file: ' + path.join(relative, actual.keys().next().value));
+    if (actual.size) throw packageError('LINK_PACKAGE_FILE_UNEXPECTED', 'Unexpected packaged application file: ' + path.join(relative, actual.keys().next().value));
   }
   await compare('');
 }
@@ -60,14 +70,14 @@ async function copyProductionDependencies(appDirectory,arch) {
     // their parent mirrors Node resolution rather than copying devDependencies.
     const scopedRequire = createRequire(path.join(parentDirectory, 'package.json'));
     const packageFile = scopedRequire.resolve.paths(name).map(dir=>path.join(dir,name,'package.json')).find(f=>fs.existsSync(f));
-    if(!packageFile)throw Error('Missing production dependency: '+name);
+    if(!packageFile)throw packageError('LINK_PACKAGE_DEPENDENCY_MISSING', 'Missing production dependency: '+name);
     const packageDirectory = path.dirname(packageFile);
     const metadata = JSON.parse(await fsp.readFile(packageFile, 'utf8'));
     const key = `${name}@${metadata.version}`;
     if (copied.has(key)) return;
     copied.add(key);
     const destination = path.join(appDirectory, 'node_modules', name);
-    if (fs.existsSync(destination)) throw new Error(`Conflicting production dependency versions for ${name}.`);
+    if (fs.existsSync(destination)) throw packageError('LINK_PACKAGE_DEPENDENCY_CONFLICT', `Conflicting production dependency versions for ${name}.`);
     await fsp.mkdir(path.dirname(destination), { recursive: true });
     await fsp.cp(packageDirectory, destination, {recursive:true,dereference:true,filter(source){
       const parts=path.relative(packageDirectory,source).split(path.sep);
@@ -84,14 +94,69 @@ async function copyProductionDependencies(appDirectory,arch) {
 // Refuse to package a new library or play module until the source inventory covers it.
 async function verifyLibraryInventory(applicationDirectory){
   const known=new Set(require('../src/install-integrity.cjs').integrityComponentNames);
-  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src/renderer',/^(?:library|play(?=[.-])).*\.(?:mjs|css)$/]]){
+  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src',/^capture-[a-z-]+\.cjs$/],
+    ['src/renderer',/^(?:library|play(?=[.-])|capture-[a-z-]+).*\.(?:mjs|css)$/]]){
     const files=await fsp.readdir(path.join(applicationDirectory,folder),{recursive:true});
     for(const file of files){
       const name=file.split(path.sep).join('/');
       if(pattern.test(name)&&!known.has('resources/app/'+folder+'/'+name))
-        throw Error('Source file missing from installation inventory: '+name);
+        throw packageError('LINK_PACKAGE_INVENTORY_MISSING', 'Source file missing from installation inventory: '+name);
     }
   }
+}
+
+// Folder-based self-contained .NET publish (no PublishSingleFile): the
+// apphost exe needs its managed DLL, runtimeconfig/deps and the bundled .NET
+// runtime beside it. These files are verified before and after copying.
+const HIDMAESTRO_PACKAGE_FILES=Object.freeze([
+  'CraftCodeLink.HIDMaestro.Installer.exe','CraftCodeLink.HIDMaestro.Installer.dll',
+  'CraftCodeLink.HIDMaestro.Installer.runtimeconfig.json','CraftCodeLink.HIDMaestro.Installer.deps.json',
+  'HIDMaestro.Core.dll','coreclr.dll','hostfxr.dll','hostpolicy.dll','uninstall-hidmaestro.ps1',
+]);
+async function copyHidmaestroInstaller(applicationDirectory,sourceDirectory){
+  const source=sourceDirectory||path.join(root,'bin','hidmaestro');
+  for(const name of HIDMAESTRO_PACKAGE_FILES){
+    let stat=null;
+    try{stat=await fsp.stat(path.join(source,name));}catch{}
+    if(!stat||!stat.isFile()||stat.size<1)
+      throw packageError('LINK_PACKAGE_FILE_MISSING', `HIDMaestro installer file missing: bin/hidmaestro/${name}. Run npm run build:hidmaestro first.`);
+  }
+  const target=path.join(applicationDirectory,'bin','hidmaestro');
+  await fsp.mkdir(path.dirname(target),{recursive:true});
+  await fsp.cp(source,target,{recursive:true});
+  for(const name of HIDMAESTRO_PACKAGE_FILES){
+    let stat=null;
+    try{stat=await fsp.stat(path.join(target,name));}catch{}
+    if(!stat||!stat.isFile()||stat.size<1)throw packageError('LINK_PACKAGE_COPY_FAILED', `HIDMaestro installer copy failed: bin/hidmaestro/${name}`);
+  }
+  return target;
+}
+
+// Bundled self-contained real-backend DeviceHost folder (no single-file).
+// `npm run build:devicehost` publishes the apphost exe plus runtime DLLs; the
+// app launches resources/app/bin/devicehost/CraftCodeLink.DeviceHost.exe.
+const DEVICEHOST_PACKAGE_FILES=Object.freeze([
+  'CraftCodeLink.DeviceHost.exe','CraftCodeLink.DeviceHost.dll',
+  'CraftCodeLink.DeviceHost.runtimeconfig.json','CraftCodeLink.DeviceHost.deps.json',
+  'HIDMaestro.Core.dll','coreclr.dll','hostfxr.dll','hostpolicy.dll',
+]);
+async function copyDeviceHost(applicationDirectory,sourceDirectory){
+  const source=sourceDirectory||path.join(root,'bin','devicehost');
+  for(const name of DEVICEHOST_PACKAGE_FILES){
+    let stat=null;
+    try{stat=await fsp.stat(path.join(source,name));}catch{}
+    if(!stat||!stat.isFile()||stat.size<1)
+      throw packageError('LINK_PACKAGE_FILE_MISSING', `DeviceHost file missing: bin/devicehost/${name}. Run npm run build:devicehost first.`);
+  }
+  const target=path.join(applicationDirectory,'bin','devicehost');
+  await fsp.mkdir(path.dirname(target),{recursive:true});
+  await fsp.cp(source,target,{recursive:true});
+  for(const name of DEVICEHOST_PACKAGE_FILES){
+    let stat=null;
+    try{stat=await fsp.stat(path.join(target,name));}catch{}
+    if(!stat||!stat.isFile()||stat.size<1)throw packageError('LINK_PACKAGE_COPY_FAILED', `DeviceHost copy failed: bin/devicehost/${name}`);
+  }
+  return target;
 }
 
 async function main() {
@@ -135,6 +200,8 @@ async function main() {
   const applicationDirectory = path.join(output, 'resources', 'app');
   await fsp.mkdir(applicationDirectory, { recursive: true });
   await fsp.cp(path.join(root, 'src'), path.join(applicationDirectory, 'src'), { recursive: true });
+  await copyHidmaestroInstaller(applicationDirectory);
+  await copyDeviceHost(applicationDirectory);
   require('./build-play.cjs').buildPlay(path.join(applicationDirectory,'bin'),arch);
   require('./build-wgc.cjs').buildWgc(path.join(applicationDirectory,'bin'),arch);
   require('./build-audio.cjs').buildAudio(path.join(applicationDirectory,'bin'),arch);
@@ -190,12 +257,19 @@ async function main() {
   await fsp.writeFile(path.join(output, 'BUILD-INFO.json'), JSON.stringify(manifest, null, 2) + '\n');
   await verifyAppSource(path.join(root, 'src'), path.join(applicationDirectory, 'src'));
   await require('./verify-windows-payload.cjs').verifyWindowsPayload(output,arch);
+  const peAudit = require('./verify-pe-metadata.cjs').verifyPeMetadata(output, appPackage.version);
+  if (!peAudit.ok) {
+    const details = peAudit.checks.filter(check => !check.ok).map(check => `${check.id} (${check.file}): ${check.errors.join('; ')}`).join(' | ');
+    throw packageError('LINK_PE_METADATA_INVALID', 'PE metadata/manifest check failed: ' + details);
+  }
+  process.stdout.write(`PE metadata/manifest audit: PASS (${peAudit.checks.length} artifacts: ${peAudit.checks.map(check => check.id).join(', ')})\n`);
   process.stdout.write(`Portable application ready: ${output}\nRun CRAFTCODE-LINK.exe; Node.js is not required on the receiving computer.\n`);
 }
 
-module.exports = { verifyAppSource, copyProductionDependencies, verifyLibraryInventory };
+module.exports = { verifyAppSource, copyProductionDependencies, verifyLibraryInventory, copyHidmaestroInstaller, HIDMAESTRO_PACKAGE_FILES, copyDeviceHost, DEVICEHOST_PACKAGE_FILES, packageError };
 
 if (require.main === module) main().catch((error) => {
-  process.stderr.write(`Packaging failed: ${error?.message || error}\n`);
+  const code = typeof error?.code === 'string' && error.code ? error.code : 'LINK_PACKAGE_FAILED';
+  process.stderr.write(`Packaging failed (${code}): ${error?.message || error}\n`);
   process.exitCode = 1;
 });

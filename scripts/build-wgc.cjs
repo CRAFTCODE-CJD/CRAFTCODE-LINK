@@ -23,7 +23,7 @@ function buildWgc(directory,arch){
     fs.copyFileSync(path.join(root,'native','wgc','capture.cpp'),path.join(tmp,'capture.cpp'));
     execFileSync('cl.exe',['/nologo','/std:c++20','/EHsc','/utf-8','/O2','/MT','/LD','/guard:cf','/permissive-',
       '/I'+path.join(root,'node_modules','node-api-headers','include'),'/DWINRT_NO_SOURCE_LOCATION','capture.cpp',
-      '/link','/Brepro','/DYNAMICBASE','/NXCOMPAT','/GUARD:CF','/OUT:link-wgc.node','windowsapp.lib','d3d11.lib','dxgi.lib','user32.lib'],
+      '/link','/Brepro','/DYNAMICBASE','/NXCOMPAT','/GUARD:CF','/OUT:link-wgc.node','windowsapp.lib','d3d11.lib','dxgi.lib','user32.lib','advapi32.lib'],
       {env,cwd:tmp,windowsHide:true,stdio:'inherit'});
     fs.copyFileSync(path.join(tmp,'link-wgc.node'),path.join(directory,'link-wgc.node'));
   }finally{fs.rmSync(tmp,{recursive:true,force:true});}

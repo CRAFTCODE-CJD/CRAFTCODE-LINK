@@ -23,8 +23,23 @@ const files=Object.freeze({
   'resources/app/src/play/overlay.css':['application-source',miB],
   'resources/app/src/play/ipc.cjs':['application-source',miB],
   'resources/app/src/play/device.cjs':['application-source',miB],
+  'resources/app/src/play/device-host.cjs':['application-source',miB],
+  'resources/app/src/play/transport-v2.cjs':['application-source',miB],
   'resources/app/src/play/protocol.cjs':['application-source',miB],
   'resources/app/src/play/session.cjs':['application-source',miB],
+  'resources/app/src/play/model/reasons.cjs':['application-source',miB],
+  'resources/app/src/play/model/clock.cjs':['application-source',miB],
+  'resources/app/src/play/model/game-session.cjs':['application-source',miB],
+  'resources/app/src/play/model/grants.cjs':['application-source',miB],
+  'resources/app/src/play/model/turns.cjs':['application-source',miB],
+  'resources/app/src/play/model/slots.cjs':['application-source',miB],
+  'resources/app/src/play/model/devices.cjs':['application-source',miB],
+  'resources/app/src/play/model/coordinator.cjs':['application-source',miB],
+  'resources/app/src/play/model/adapter.cjs':['application-source',miB],
+  'resources/app/src/play/model/snapshot.cjs':['application-source',miB],
+  'resources/app/src/play/model/index.cjs':['application-source',miB],
+  'resources/app/src/play/input-profiles.cjs':['application-source',miB],
+  'resources/app/src/play/input-hub.cjs':['application-source',miB],
   'resources/app/src/renderer/play-panel.mjs':['application-source',miB],
   'resources/app/src/renderer/play-input.mjs':['application-source',miB],
   'resources/app/src/renderer/play-controller.mjs':['application-source',miB],
@@ -99,6 +114,11 @@ const files=Object.freeze({
   'resources/app/src/renderer/stream-codec.mjs':['application-source',miB],
   'resources/app/src/renderer/video-stats.mjs':['application-source',miB],
   'resources/app/src/renderer/diagnostics.mjs':['application-source',miB],
+  'resources/app/src/renderer/diagnostics-controls.mjs':['application-source',miB],
+  'resources/app/src/diag/manager.cjs':['application-source',miB],
+  'resources/app/src/diag/schema.cjs':['application-source',miB],
+  'resources/app/src/diag/zip.cjs':['application-source',miB],
+  'resources/app/src/diag/ipc.cjs':['application-source',miB],
   'resources/app/src/renderer/network-journal.mjs':['application-source',miB],
   'resources/app/src/renderer/index.html':['application-source',miB],
   'resources/app/src/renderer/l10n/en.json':['application-source',miB],
@@ -109,9 +129,11 @@ const files=Object.freeze({
   'resources/app/src/direct/media-keys.cjs':['application-source',miB],
   'resources/app/bin/link-peer-turn.exe':['media-helper',64*miB],
   'resources/app/src/game-capture.cjs':['application-source',miB],
+  'resources/app/src/capture-events.cjs':['application-source',miB],
   'resources/app/src/renderer/game-capture.mjs':['application-source',miB],
+  'resources/app/src/renderer/capture-media.mjs':['application-source',miB],
   'resources/app/bin/link-wgc.node':['play-helper',64*miB],
-  'resources/app/bin/link-play.exe':['play-helper',64*miB],
+  'resources/app/bin/link-overlay.exe':['play-helper',64*miB],
   'resources/app/bin/link-audio.exe':['audio-helper',64*miB],
   'resources/app/bin/link-game.exe':['lan-helper',64*miB],
   'resources/app/bin/wintun.dll':['lan-driver',64*miB],
@@ -175,7 +197,7 @@ async function digestFile(root,relative,max,expected){
 async function buildIntegrityManifest(root){
   root=await fs.realpath(root);
   // The maintenance helper embeds one additional record for BUILD-INFO.json.
-  if(Object.keys(files).length+1>128)throw invalid(); // installer/care/integrity.go
+  if(Object.keys(files).length+1>132)throw invalid(); // installer/care/integrity.go
   const inventory={};
   for(const [name,[,max]] of Object.entries(files))inventory[name]=await digestFile(root,name,max);
   return {schema:1,files:inventory};
@@ -193,30 +215,62 @@ function validCatalog(catalog){
   return true;
 }
 
+function failureCode(error){
+  const code=error&&typeof error==='object'&&typeof error.code==='string'?error.code:'';
+  return /^[A-Z0-9_]{1,48}$/.test(code)?code:'LINK_COMPONENT_READ_FAILED';
+}
+function failureKind(code){
+  if(code==='ENOENT'||code==='ENOTDIR')return 'missing';
+  if(['EACCES','EPERM','EBUSY','EAGAIN'].includes(code))return 'blocked';
+  if(code==='LINK_COMPONENT_INVALID'||code==='LINK_COMPONENT_CATALOG_INVALID')return 'invalid';
+  return 'unreadable';
+}
+
 async function verifyInstalledVersion({installed,root,version,platform,arch,electron}){
   if(!installed)return {status:'not-packaged',issues:[]};
-  const issues=new Set();
-  const recordError=(error,label)=>issues.add(['ENOENT','ENOTDIR','LINK_COMPONENT_INVALID'].includes(error?.code)?label:'read-failed');
-  try{root=await fs.realpath(root);}catch{return {status:'unavailable',issues:['read-failed']};}
+  const issues=new Set(),failures=[];
+  const recordFailure=(file,code,issue)=>{failures.push({file,code,kind:failureKind(code),issue});};
+  const recordError=(error,label,file)=>{
+    const code=failureCode(error);
+    const issue=['ENOENT','ENOTDIR','LINK_COMPONENT_INVALID'].includes(code)?label:'read-failed';
+    issues.add(issue);
+    recordFailure(file,code,issue);
+  };
+  const finish=status=>{
+    const result={status,issues:[...issues]};
+    if(failures.length){
+      const seen=new Set();
+      result.failures=failures.filter(item=>{
+        const key=item.file+'\0'+item.code;
+        if(seen.has(key))return false;
+        seen.add(key);return true;
+      });
+    }
+    return result;
+  };
+  try{root=await fs.realpath(root);}catch(error){
+    return {status:'unavailable',issues:['read-failed'],
+      failures:[{file:'BUILD-INFO.json',code:failureCode(error),kind:failureKind(failureCode(error)),issue:'read-failed'}]};
+  }
   let build,appPackage;
   try{build=await readJson(root,'BUILD-INFO.json');if(!build||typeof build!=='object'||Array.isArray(build)||build.application!=='CRAFTCODE LINK')throw invalid();}
-  catch(error){recordError(error,'build-info');build=null;}
-  try{appPackage=await readJson(root,'resources/app/package.json');if(!appPackage||appPackage.name!=='craftcode-link'||appPackage.main!=='src/entry.cjs')throw invalid();}
-  catch(error){recordError(error,'package-metadata');appPackage=null;}
+  catch(error){recordError(error,'build-info','BUILD-INFO.json');build=null;}
+  try{appPackage=await readJson(root,'resources/app/package.json');if(!appPackage||typeof appPackage!=='object'||Array.isArray(appPackage)||appPackage.name!=='craftcode-link'||appPackage.main!=='src/entry.cjs')throw invalid();}
+  catch(error){recordError(error,'package-metadata','resources/app/package.json');appPackage=null;}
   if(appPackage&&appPackage.version!==version)issues.add('package-version');
   if(build){
     if(build.version!==version)issues.add('build-version');
     if(build.platform!==platform||build.arch!==arch||build.electron!==electron)issues.add('build-runtime');
-    if(!validCatalog(build.integrity))issues.add('catalog-invalid');
+    if(!validCatalog(build.integrity)){issues.add('catalog-invalid');recordFailure('BUILD-INFO.json','LINK_COMPONENT_CATALOG_INVALID','catalog-invalid');}
     else for(const [name,[label,max]] of Object.entries(files)){
       try{
         const expected=build.integrity.files[name];
         const actual=await digestFile(root,name,max,expected.bytes);
         if(actual.sha256!==expected.sha256)issues.add(label);
-      }catch(error){recordError(error,label);}
+      }catch(error){recordError(error,label,name);}
     }
   }
-  return {status:[...issues].some(issue=>issue!=='read-failed')?'mismatch':issues.size?'unavailable':'ok',issues:[...issues]};
+  return finish([...issues].some(issue=>issue!=='read-failed')?'mismatch':issues.size?'unavailable':'ok');
 }
 
 module.exports={buildIntegrityManifest,verifyInstalledVersion,integrityComponentNames:Object.freeze(Object.keys(files))};

@@ -12,6 +12,7 @@ import {bindProfileWelcome} from './profile-welcome.mjs';
 import {bindHelpCenter} from './help-center.mjs';
 import {bindSettingsNavigation} from './settings-navigation.mjs';
 import {bindStorageControls} from './storage-controls.mjs';
+import {bindDiagnosticsControls} from './diagnostics-controls.mjs';
 import {roomPortraits} from './room-portraits.mjs';
 import {participantMix} from './participant-mix.mjs';
 import {participantSoundMenu} from './participant-sound-menu.mjs';
@@ -19,6 +20,7 @@ import {attachVideo, bindPlayerControls, localPreviewMode, visualSinkAllowed} fr
 import {rememberHostWatch, restoreHostWatch} from './watch-resume.mjs';
 import {localCaptureFormat, outgoingScreens, videoFormat, playbackProbe} from './stream-inspector.mjs';
 import {captureGame,nativeGame,stopVisual} from './game-capture.mjs';
+import {captureConstraints,acquireDisplayStream,releaseFailedCapture,captureErrorName,captureErrorText,isCaptureConstraintsError,isCaptureNotReadableError} from './capture-media.mjs';
 import {bitrateChoice, streamProfile, gameCadence} from './stream-profile.mjs';
 import { RoomMedia, ROLES } from './peer.mjs';
 import {RoomMicrophoneChoice} from './room-microphone.mjs';
@@ -80,6 +82,8 @@ let micRequest = null;
 let captureOwner = null;
 const together=playPanel({$,state,api,toast,choose:()=>openSources('game').catch(errorToast),
   view:selectStage,visible:roomViewing,invite:()=>workspace.invite(),
+  createRoom:()=>{if(state.session)return;if(direct?.active())openRoomDialog('host');else direct?.open('host');},
+  joinRoom:()=>{if(state.session)return;if(direct?.active())openRoomDialog('guest');else direct?.open('home');},
   gameView:peer=>{state.media?.gameView(peer);if(state.session)renderStage();}});
 function endPlaySource(park=false){
   const token=state.playToken;
@@ -88,7 +92,7 @@ function endPlaySource(park=false){
 }
 async function libraryTogether(){
   workspace.navigate('room');
-  if(state.session?.direct&&state.session.role==='host'&&!state.session.groupVoice)return together.show();
+  if(state.session?.direct&&!state.session.groupVoice)return together.show('session');
   if(state.session||state.starting||!direct.active()){
     toast(tr('Создайте свою комнату с профилем LINK, чтобы пригласить друзей в игру.'));return;
   }
@@ -272,8 +276,8 @@ function action(id, callback) {
 function quality(preset=settings.quality,content=settings.content) {
   return streamProfile(preset,content,settings.bitrate);
 }
-function captureConstraints({width,height,fps}) {
-  return {width:{ideal:width,max:width},height:{ideal:height,max:height},frameRate:{ideal:fps,max:fps}};
+function logCaptureEvent(fields) {
+  try { api.captureLog?.(fields)?.catch?.(()=>{}); } catch { /* diagnostics must not affect capture */ }
 }
 function self() { return state.peers.find(p => p.id === state.session?.selfId); }
 
@@ -335,6 +339,7 @@ async function prepareMedia(info){
     const media=state.media = new RoomMedia({
       screenSubscriptions:true,
       playTurn:(peer,channel)=>state.media===media&&state.session===info?together.playing(peer,channel):null,
+      playCommand:api.play?options=>api.play(options):null,
       playEvent:api.play?event=>{if(state.media===media&&state.session===info)together.wire(event);}:null,
       codecOptimization:graphics?.applied!==false,
       screenOutputDelay:id=>mixer.screenOutputDelay(id),
@@ -468,8 +473,8 @@ async function connectRoom(friend) {
     renderAll();
     for (const event of state.queuedEvents.splice(0)) enqueueEvent(event);
     await eventQueue;
-    if(state.playAfterRoom&&state.session===info&&info.direct&&info.role==='host'){
-      state.playAfterRoom=false;together.show();
+    if(state.playAfterRoom&&state.session===info&&info.direct){
+      state.playAfterRoom=false;together.show('session');
     }
     startSavedMic();
     if (!friend && state.session?.role === 'host') {
@@ -1352,23 +1357,67 @@ async function startCapture(source) {
   renderChoice();
   const controller=new AbortController();
   state.captureAbort=controller;
-  let stream, sound, committed=false;
-  try {
-    const token=camera?null:(await api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play})).token;
-    const fastGame=play&&$('gameSpeed').checked;
-    const q = camera?quality('720p30','motion'):fastGame?quality(settings.quality.replace(/p30$/,'p60'),'motion'):quality();
-    if(fastGame)stream=await captureGame(api,token,q,controller.signal);
-    if(controller.signal.aborted||epoch!==state.roomEpoch||captureEpoch!==state.captureEpoch){stopVisual(stream);return;}
-    if(!stream)stream = camera?cameraPreview.take():await navigator.mediaDevices.getDisplayMedia({
-      video: captureConstraints(q),
-      audio:false, systemAudio:'exclude', selfBrowserSurface:'exclude',
+  let stream, sound, committed=false, token=null, usedBasic=false, q=null, released=false, lastConstraints='none';
+  const captureKind=play?'game':source.type==='window'?'window':source.type==='screen'?'screen':'none';
+  // Abort pending capture work, stop any half-open stream/WGC session and
+  // clear the one-time main-process selection before the next attempt.
+  const releaseAttempt=async()=>{
+    if(released)return;
+    released=true;
+    await releaseFailedCapture({
+      controller, stream,
+      stopVisual,
+      resetCapture:failedToken=>api.captureReset?.({token:failedToken}),
+      token:token||null,
     });
+  };
+  try {
+    const fastGame=play&&$('gameSpeed').checked;
+    q = camera?quality('720p30','motion'):fastGame?quality(settings.quality.replace(/p30$/,'p60'),'motion'):quality();
+    const initialConstraints=camera?'none':JSON.stringify(play?true:captureConstraints(q));
+    token=camera?null:(await api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play,constraints:initialConstraints})).token;
+    if(fastGame){
+      try{
+        stream=await captureGame(api,token,q,controller.signal);
+      }catch(error){
+        if(error?.wgcDenied){
+          logCaptureEvent({stage:'wgc',result:'failed',sourceKind:'game',sourceId:source.id,together:true,
+            constraints:'none',errorName:captureErrorName(error),error:captureErrorText(error),width:q.width,height:q.height,fps:q.fps});
+        }
+        throw error;
+      }
+      if(!stream&&!controller.signal.aborted)logCaptureEvent({stage:'wgc',result:'fallback',sourceKind:'game',sourceId:source.id,together:true,
+        constraints:'none',errorName:'none',error:'none',width:q.width,height:q.height,fps:q.fps});
+    }
+    if(controller.signal.aborted||epoch!==state.roomEpoch||captureEpoch!==state.captureEpoch){stopVisual(stream);return;}
+    if(!stream){
+      if(camera){
+        stream=cameraPreview.take();
+      }else{
+        const acquired=await acquireDisplayStream({
+          getDisplayMedia:options=>navigator.mediaDevices.getDisplayMedia(options),
+          selectSource:()=>api.selectSource({id:source.id,withAudio:audioRequested,audioMode,play,constraints:'true'}),
+          onToken:value=>{token=value;},
+          onConstraints:value=>{lastConstraints=value;},
+          profile:q, play, source, signal:controller.signal,
+          log:event=>logCaptureEvent(event),
+        });
+        stream=acquired.stream;
+        usedBasic=acquired.basic;
+        if(acquired.token)token=acquired.token;
+      }
+    }
     if(!stream)return;
     if (epoch !== state.roomEpoch || captureEpoch !== state.captureEpoch || !state.media || !state.media.allowed(state.media.selfSlot,'screen')) { stopVisual(stream); return; }
     endPlaySource();
     state.pendingScreenStream = stream;
     const video = stream.getVideoTracks()[0];
     if (!video || video.readyState !== 'live') throw new Error(tr('Выбранное окно не отдаёт изображение. Попробуйте оконный режим игры или захват экрана.'));
+    if(usedBasic&&typeof video.applyConstraints==='function'){
+      // Basic fallback has no hard size/fps limits; request the stream profile
+      // softly afterwards and keep the captured stream if the driver refuses.
+      try { await video.applyConstraints({width:{ideal:q.width},height:{ideal:q.height},frameRate:{ideal:q.fps}}); } catch { /* keep basic stream */ }
+    }
     captureFormats.set(video,captureFormat(q));
     video.contentHint = q.content;
     removeDisplayAudio(stream);
@@ -1407,6 +1456,9 @@ async function startCapture(source) {
     state.captureKind=camera?'camera':'screen';
     state.captureSoundMode=audioMode;
     state.fastGame=fastGame;
+    if(!camera)logCaptureEvent({stage:'commit',result:'ok',sourceKind:captureKind,sourceId:source.id,together:play,
+      constraints:usedBasic?'true':JSON.stringify(captureConstraints(q)),errorName:'none',error:'none',
+      width:q.width,height:q.height,fps:q.fps});
     if(play&&settings.gameSpeed!==fastGame){settings.gameSpeed=fastGame;saveSettings();}
     if(play){
       const available=await api.play({op:'share',token});
@@ -1430,15 +1482,18 @@ async function startCapture(source) {
     renderStage();
     if(play&&state.playToken){
       if(together.hasSeats())toast(tr('Места сохранены. Вернитесь в игру, чтобы продолжить.'));
-      else together.show();
+      else together.show('session');
     }
     if(play&&!state.playToken)toast(tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.'));
     if (!state.withSound && audioRequested) {
       toast(audioMode==='application'||audioMode==='game'?tr('Не удалось записать звук приложения. Показ продолжается без звука. Выберите источник заново.'):tr('Windows не открыла защищённый звук. Показ идёт без звука компьютера. Микрофон работает отдельно.'), true);
     } else toast(camera?tr('Камера включена. Микрофон управляется отдельно.'):state.withSound ? tr('Трансляция со звуком началась.') : tr('Трансляция началась. Системный звук выключен.'));
   } catch (error) {
+    await releaseAttempt();
+    logCaptureEvent({stage:'commit',result:'failed',sourceKind:captureKind,sourceId:source?.id||'none',together:play,
+      constraints:lastConstraints,errorName:captureErrorName(error),error:captureErrorText(error),handlerReason:'none',
+      width:q?.width,height:q?.height,fps:q?.fps});
     if (stream) {
-      stopVisual(stream);
       if (epoch === state.roomEpoch && captureEpoch === state.captureEpoch) {
         endPlaySource();
         // Replacement may have reached only some senders. Stop both generations.
@@ -1449,11 +1504,16 @@ async function startCapture(source) {
         renderStage();
       }
     }
+    if (play&&!stream&&error?.wgcDenied&&error.wgcCode===0x80070005)
+      throw new Error(tr('Windows запретила доступ к выбранному окну (WGC 0x80070005). Если игра запущена от имени администратора, запустите CRAFTCODE LINK от имени администратора или запустите игру без прав администратора.'));
     if (play&&!stream&&(error.name==='NotReadableError'||error.name==='TrackStartError'||error.message==='Could not start video source'))
       throw new Error(tr('Не удалось получить кадр игры. Попробуйте обычный оконный режим с рамкой, заново выберите окно и нажмите «Начать показ».'));
     if (error.name === 'NotAllowedError') throw new Error(tr('Захват не разрешён или отменён. Выберите источник снова и разрешите запись экрана.'));
+    if (isCaptureConstraintsError(error)||isCaptureNotReadableError(error))
+      throw new Error(tr('Не удалось запустить захват выбранного окна. Обновите список окон и выберите окно игры снова.'));
     throw error;
   } finally {
+    if(!committed)await releaseAttempt();
     if(!committed)sound?.close();
     if(state.captureAbort===controller)state.captureAbort=null;
     if (state.pendingScreenStream === stream) state.pendingScreenStream = null;
@@ -1660,7 +1720,7 @@ function setSendLevel(role, value) {
   if(role==='system'){renderPlayerVolume();renderControls();}
   saveSettings();
 }
-let storageControls;
+let storageControls, diagnosticsControls;
 function settingsPane(pane) {
   if(pane!=='voice' && micCheck)stopMicCheck();
   for(const button of document.querySelectorAll('.pref-nav button')){
@@ -1674,6 +1734,7 @@ function settingsPane(pane) {
   }
   document.querySelector('.pref-content').scrollTop=0;
   if(pane==='storage')storageControls?.refresh();
+  if(pane==='diagnostics')diagnosticsControls?.refresh();
 }
 const settingsHome=document.createComment('settings position');
 $('settingsDialog').before(settingsHome);
@@ -2108,6 +2169,7 @@ async function init() {
   bindUI();
   bindSettingsNavigation($);
   storageControls=bindStorageControls($,api);
+  diagnosticsControls=bindDiagnosticsControls($,api);
   const guide=bindHelpCenter({$,showDialog,closeDialog});
   action('supportUpdates',openUpdates);
   action('supportNetwork',()=>help(true));
@@ -2216,6 +2278,7 @@ async function init() {
     try{await api.direct({op:'policy',strict:!!settings.proxyOnly,dnd:settings.dnd});await direct.sync();}catch(e){errorToast(e);}
   });
   api.onEvent(event => {
+    if(event.type==='play-hotkey'){together.toggle();return;}
     if(event.type==='play-packet'){
       if(!state.media?.sendPlay(event))together.wire({op:'drop',peer:event.peer,channel:event.channel});
       return;
@@ -2275,6 +2338,7 @@ async function init() {
   $('captureBorderHint').textContent=tr(supported?'Цветная рамка отмечает окно, которое вы показываете. Windows управляет разрешением на захват без рамки. В этой версии LINK рамка может остаться включённой.':'Цветная рамка отмечает окно, которое вы показываете. Эта версия Windows сохраняет рамку на время показа.');
   action('borderSettings',()=>api.openBorderSettings());
   await refreshGraphics().catch(errorToast);
+  void together.init();
   renderAll();
 }
 

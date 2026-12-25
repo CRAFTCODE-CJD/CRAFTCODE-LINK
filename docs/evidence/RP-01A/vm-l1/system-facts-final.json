@@ -1,0 +1,65 @@
+{
+    "schema":  "rp01a-vm-system-facts-v1",
+    "collectedAtUtc":  "2026-12-24T21:10:54Z",
+    "computerName":  "L1-WIN10",
+    "user":  "L1-WIN10\\Administrator",
+    "os":  {
+               "caption":  "Microsoft Windows 10 Pro",
+               "version":  "10.0.19045",
+               "build":  "19045",
+               "architecture":  "64-bit"
+           },
+    "secureBoot":  "unavailable (BIOS or unsupported)",
+    "deviceGuard":  {
+                        "virtualizationBasedSecurityStatus":  0,
+                        "securityServicesRunning":  [
+                                                        0
+                                                    ],
+                        "securityServicesConfigured":  [
+                                                           0
+                                                       ],
+                        "codeIntegrityPolicyEnforcementStatus":  0,
+                        "usermodeCodeIntegrityPolicyEnforcementStatus":  0
+                    },
+    "defender":  {
+                     "antivirusEnabled":  true,
+                     "realTimeProtectionEnabled":  true,
+                     "behaviorMonitorEnabled":  true,
+                     "isTamperProtected":  true
+                 },
+    "uacEnableLua":  1,
+    "testSigningLine":  [
+
+                        ],
+    "bcdSummary":  [
+                       "identifier              {current}",
+                       "description             Windows 10"
+                   ],
+    "services":  {
+                     "WUDFRd":  "Stopped|Manual",
+                     "Winmgmt":  "Running|Automatic",
+                     "GameInputSvc":  "not-installed",
+                     "sshd":  "Running|Automatic"
+                 },
+    "hidmaestroTestCertCounts":  {
+                                     "My":  1,
+                                     "Root":  1,
+                                     "TrustedPublisher":  1
+                                 },
+    "driverStoreHidmaestro":  [
+                                  "hidmaestro.inf_amd64_77fff1ca1437d1c0",
+                                  "hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930"
+                              ],
+    "programFilesHidMaestroExists":  true,
+    "programDataHidMaestroExists":  false,
+    "hidmaestroProcesses":  [
+
+                            ],
+    "defaultRoutes":  [
+                          "10.0.2.2|Ethernet"
+                      ],
+    "pendingReboot":  {
+                          "componentBasedServicing":  false,
+                          "windowsUpdate":  false
+                      }
+}

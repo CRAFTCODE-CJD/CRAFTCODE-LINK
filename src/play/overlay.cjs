@@ -2,20 +2,21 @@
 const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {randomUUID}=require('node:crypto');
-const {assignment}=require('./protocol.cjs');
-const {watchGame,availableSeats}=require('./device.cjs');
+const {watchOverlay}=require('./device.cjs');
 
 const page=pathToFileURL(path.join(__dirname,'overlay.html')).href;
 const label=value=>String(value||'').replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'').slice(0,64);
 
 // Each panel handles one local game selection. Never pass profile IDs,
 // addresses, grant IDs, device details or handles into its web contents.
-function panelModel({lobby,read,offer,revoke},seats){
+// RP-07: legacy window-input offer/mode selection is removed. The overlay is
+// roster/invite/status only and can never grant input or choose a legacy mode.
+function panelModel({lobby,read,revoke}){
   const refs=new Map();
   let actions=new Map();
   function render(){
     const snapshot=read(),roster=lobby.roster();
-    if(!snapshot?.sharing||!roster)return null;
+    if(!snapshot||!roster)return null;
     const next=new Map(),used=new Set();
     function key(id,action){
       used.add(id);
@@ -26,15 +27,17 @@ function panelModel({lobby,read,offer,revoke},seats){
     for(const s of snapshot.peers){
       if(!roster.names.has(s.peer))continue;
       const id=key('seat/'+s.channel+'/'+s.grant,{s});
-      players.push({id,name:label(roster.names.get(s.peer)),phase:s.phase,slot:s.slot,mode:s.mode,stalled:s.cause==='network',responseMs:s.responseMs});
+      players.push({id,name:label(roster.names.get(s.peer)),phase:s.phase,slot:s.slot,mode:s.mode,stalled:s.cause==='network',
+        responseMs:s.responseMs,updateRequired:!!s.updateRequired});
     }
     for(const f of roster.friends){
       friends.push({id:key('invite/'+f.id,{friend:f.id}),name:label(f.name),sent:roster.invited===f.id});
     }
     for(const id of refs.keys())if(!used.has(id))refs.delete(id);
     actions=next;
-    return {players,friends,busy:roster.busy,pads:Number.isInteger(seats)?seats:null,
-      en:require('../native-language.cjs').current==='en'};
+    return {players,friends,busy:roster.busy,pads:null,
+      sharing:snapshot.sharing!==false,hotkey:snapshot.hotkey?.accelerator||'Shift+`',
+      overlay:snapshot.overlay||'',en:require('../native-language.cjs').current==='en',protocol:2,legacyInput:false};
   }
   function command(action){
     if(!action||!render())return false;
@@ -42,26 +45,22 @@ function panelModel({lobby,read,offer,revoke},seats){
     if(!item)return false;
     if(action.op==='invite'&&item.friend)return lobby.invite(item.friend);
     const s=item.s;
-    if(!s)return false;
-    if(action.op==='revoke'&&s.grant){revoke(s.peer,s.grant);return true;}
-    const {mode,slot}=action;
-    if(action.op!=='offer'||s.grant||!assignment(mode,slot)||
-       mode==='pad'&&(!Number.isInteger(seats)||!(seats&(1<<(slot-1)))))return false;
-    return offer(s.peer,s.channel,mode,slot);
+    if(action.op==='revoke'&&s?.grant){revoke(s.peer,s.grant);return true;}
+    // offer/select legacy modes are intentionally rejected.
+    return false;
   }
   return {render,command};
 }
 
-function createOverlay(options,watch=watchGame){
+function createOverlay(options,watch=watchOverlay){
   const {target,lobby,status}=options;
   if(!lobby)return null;
   const {BrowserWindow,screen}=require('electron');
-  let opening=false,win=null,rect=null,closed=false,timer=null,generation=0,checking=null;
+  let opening=false,win=null,rect=null,closed=false,timer=null,generation=0;
   let suspended=false,restorePanel=null,left=false;
   function hide(){
     suspended=false;restorePanel=null;
     generation++;opening=false;
-    checking?.abort();checking=null;
     clearInterval(timer);timer=null;
     const old=win;win=null;
     if(old&&!old.isDestroyed())old.destroy();
@@ -77,17 +76,13 @@ function createOverlay(options,watch=watchGame){
       y:Math.max(work.y,Math.min(area.y+16,work.y+work.height-h))};
   }
   async function show(ticket){
-    const request=new AbortController();checking=request;
-    const seats=await availableSeats(target,request.signal);
-    if(checking===request)checking=null;
     if(ticket!==generation||!rect||closed)return;
-    if(seats!=='turn'&&!Number.isInteger(seats)){status('unavailable');return;}
-    const model=panelModel(options,seats);
+    const model=panelModel(options);
     if(!model.render())return;
     const current=new BrowserWindow({...position(),show:false,focusable:false,frame:false,resizable:false,
       minimizable:false,maximizable:false,fullscreenable:false,alwaysOnTop:true,skipTaskbar:true,
       backgroundColor:'#101720',title:'LINK · Play',
-      webPreferences:{partition:'link-play-overlay',preload:path.join(__dirname,'overlay-preload.cjs'),
+      webPreferences:{partition:'link-overlay-window',preload:path.join(__dirname,'overlay-preload.cjs'),
         sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,backgroundThrottling:false}});
     win=current;
     current.setContentProtection(true);
@@ -160,9 +155,6 @@ function createOverlay(options,watch=watchGame){
       }
     }else{
       rect=null;
-      // Keep an open panel only for this exact game selection. Hide it and
-      // stop polling while inactive. Its handlers reject every action until
-      // both the native watcher and the visible window are current again.
       if((kind==='inactive'||kind==='busy')&&restorePanel&&win&&!win.isDestroyed()){
         if(!suspended){
           suspended=true;
@@ -170,7 +162,8 @@ function createOverlay(options,watch=watchGame){
           win.hide();
         }
       }else hide();
-      if(kind==='busy'||kind==='unavailable')status('unavailable');
+      if(kind==='busy')status('hotkey');
+      else if(kind==='unavailable')status('unavailable');
     }
   });
   if(!listener)return null;

@@ -186,9 +186,7 @@ async function run(){
     }
     const [host,guest]=pages;
     if(process.env.LINK_QA_PLAY==='1'){
-      await require('./play-browser.cjs')(host,guest,language);
-      assert.deepEqual(errors,[]);
-      return;
+      throw Error('LINK_QA_PLAY удалён в RP-07: старый оконный Play и SDK удалены; актуальные проверки — tests/play-cutover.test.cjs, tests/play-transport-v2.test.cjs, tests/device-host.test.cjs.');
     }
     if(process.env.LINK_QA_SUPPORT==='1'){
       await require('./support-browser.cjs')(host,language);
