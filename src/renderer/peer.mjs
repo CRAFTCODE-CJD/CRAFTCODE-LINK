@@ -1,7 +1,7 @@
 import {nativeGame} from './game-capture.mjs';
 import {gameReport,acceptsReport} from './game-latency.mjs';
 import {isFastGameTrack} from './stream-profile.mjs';
-import {PlayWire,playLabel} from './play-wire.mjs';
+import {PlayWire,playLabel,playLabelV2} from './play-wire.mjs';
 import {tr} from './locale.mjs';
 /* CRAFTCODE LINK media plane. Host-owned star topology. Account calls use authorized ICE services. */
 import { WatchBuffer } from './watch-buffer.mjs';
@@ -117,7 +117,7 @@ export function stereoDescription(description) {
 }
 
 export class RoomMedia {
-  constructor({ session, sendSignal, playEvent=null, playTurn=()=>null, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], directUpgradeEnabled=false, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
+  constructor({ session, sendSignal, playEvent=null, playTurn=()=>null, playCommand=null, files=null, rightsChanged=()=>{}, videoSourceChanged=()=>{}, onTrack = () => {}, onState = () => {}, onError = () => {}, onStats = () => {}, onChat = () => {}, onControl = () => {}, onRouteEvent = () => {}, refreshIce = null, requestLinkRelay = null, signalingReady = () => true, peerFactory, directCheckFactory, directCheckPolicy=()=>session.relayOnly?null:session.iceServers||[], directUpgradeEnabled=false, screenOutputDelay = null, screenSubscriptions=false, codecOptimization=true }) {
     this.session = session;
     this.rightsKnown = this.isHost || !!session.groupVoice;
     this.files=files;this.rightsChanged=rightsChanged;this.moderated=false;this.speakers=new Set();this.allowedVoice=true;
@@ -132,6 +132,7 @@ export class RoomMedia {
     this.onControl = onControl;
     this.playEvent=playEvent;
     this.playTurn=playTurn;
+    this.playCommand=typeof playCommand==='function'?playCommand:null;
     this.onRouteEvent = onRouteEvent;
     this.watchBuffer = new WatchBuffer(screenOutputDelay);
     this.videoSources = new Map();
@@ -560,15 +561,43 @@ export class RoomMedia {
           if(result==='verified')ep.directUpgrade?.verifyPath(nonce);
         }});
     }
+    // RP-07: legacy v1 lanes are a compatibility listener only (typed refusal
+    // or guest self-offer hint). The cutover PlaySession never creates grants,
+    // devices or input frames; v2 transport/DeviceHost is the only input path.
+    // A01: v2 lanes run next to the v1 compatibility listener. peer.mjs asks
+    // main for the authenticated wireId (playCommand op:'v2-route') and binds
+    // the v2 PlayWire to that exact channelId; old peers keep only v1 lanes
+    // and receive the typed update refusal.
     if(this.playEvent&&this.session.direct&&!this.session.groupVoice){
-      ep.play=new PlayWire({host:this.isHost,pc,peer:id,notify:this.playEvent,
-        current:()=>!this.closed&&this.endpoints.get(id)===ep&&!ep.directRouteRevoked&&ep.channel?.readyState==='open'});
+      const current=()=>!this.closed&&this.endpoints.get(id)===ep&&!ep.directRouteRevoked&&ep.channel?.readyState==='open';
+      ep.playLegacy=new PlayWire({host:this.isHost,pc,peer:id,notify:this.playEvent,current});
+      ep.play=ep.playLegacy;
+      ep.playV2=null;
+      ep.playCapability={v1:false,v2:false};
+      ep.playControlOpen=false;
+      if(this.playCommand){
+        ep.playInit=Promise.resolve().then(()=>this.playCommand({op:'v2-route',peer:id})).then(route=>{
+          if(!route||typeof route.channelId!=='string'||this.closed||this.endpoints.get(id)!==ep)return null;
+          const wire=new PlayWire({host:this.isHost,pc,peer:id,notify:this.playEvent,protocol:'v2',channelId:route.channelId,current});
+          ep.playV2=wire;
+          ep.play=wire;
+          ep.playChannel=route.channelId;
+          this.syncPlay(ep);
+          this.sendPlayCapability(ep);
+          if(this.isHost&&ep.wantPlayV2&&wire.lanes.size===0)wire.create();
+          return wire;
+        }).catch(()=>null);
+      }
     }
     if(this.isHost && (this.session.internet||this.files||this.screenSubscriptions.enabled))this.installChat(ep,pc.createDataChannel('room-chat'));
     if(this.isHost && this.files)this.files.attach(id,pc.createDataChannel('link-files-v1'));
     if(!this.isHost)pc.ondatachannel=({channel})=>{
       if(this.closed||ep.directRouteRevoked||this.endpoints.get(id)!==ep){channel.close();return;}
-      if(ep.play&&playLabel(channel.label)){ep.play.attach(channel);return;}
+      if(playLabelV2(channel.label)){
+        if(ep.playV2)ep.playV2.attach(channel);else channel.close();
+        return;
+      }
+      if(ep.playLegacy&&playLabel(channel.label)){ep.playLegacy.attach(channel);return;}
       if(channel.label==='link-files-v1'&&this.files)this.files.attach(id,channel);else this.installChat(ep,channel);
     };
     pc.onicecandidate = e => {
@@ -625,7 +654,7 @@ export class RoomMedia {
       });
     };
     pc.onconnectionstatechange = () => {
-      ep.play?.sync();
+      this.syncPlay(ep);
       const state = pc.connectionState;
       this.onState({ peerId: id, state });
       this.iceStateChanged(ep);
@@ -635,7 +664,7 @@ export class RoomMedia {
         this.applyEncoding(ep).catch(() => {});
       }
     };
-    pc.oniceconnectionstatechange=()=>{ep.play?.sync();this.iceStateChanged(ep);};
+    pc.oniceconnectionstatechange=()=>{this.syncPlay(ep);this.iceStateChanged(ep);};
     ep.connectionTimer = setTimeout(() => {
       if (!this.closed && pc.connectionState !== 'connected') {
         ep.iceTimeouts=(ep.iceTimeouts||0)+1;
@@ -652,7 +681,7 @@ export class RoomMedia {
     if (channel.label !== 'room-chat' || ep.channel) { channel.close(); return; }
     ep.channel = channel;
     channel.onclose=()=>{
-      ep.play?.close();
+      this.closePlay(ep);
       ep.gameReport=null;
       ep.directCheck?.cancel();
       ep.directUpgrade?.cancel();
@@ -662,8 +691,11 @@ export class RoomMedia {
       if(this.endpoints.get(ep.id)===ep&&this.screenSubscriptions.channelClosed(ep))this.refreshScreenSubscriptions();
     };
     channel.onopen=()=>{
-      ep.play?.sync();
-      if(ep.play&&!this.isHost)this.sendControl(ep.id,{kind:'play-capable-v1'});
+      ep.playControlOpen=true;
+      this.syncPlay(ep);
+      // Advertise the v1 compatibility listener to old hosts and v2 when the
+      // route/channelId is known. An old host ignores v2 and opens v1 lanes.
+      this.sendPlayCapability(ep);
       this.sendRights(ep);this.chatChanged?.();ep.advertisedHeight=undefined;this.publishViewHeights();this.publishShareProfile();
       this.publishVideoSources(ep);
       ep.screenControlKey=null;this.publishScreenSubscriptions(ep);
@@ -679,7 +711,13 @@ export class RoomMedia {
         if (++ep.controlCount>32) return;
         const {kind,nonce}=message.control;
         if(kind==='play-capable-v1'){
-          if(this.isHost&&Object.keys(message.control).length===1)ep.play?.create();
+          if(!this.isHost||Object.keys(message.control).length!==1)return;
+          ep.wantPlayV1=true;
+          if(ep.playLegacy&&!ep.playLegacy.channel&&ep.playLegacy.lanes.size===0)ep.playLegacy.create();
+        }else if(kind==='play-capable-v2'){
+          if(!this.isHost||Object.keys(message.control).length!==1)return;
+          ep.wantPlayV2=true;
+          if(ep.playV2&&ep.playV2.lanes.size===0)ep.playV2.create();
         }else if(kind==='room-rights'){
           if(!this.session.groupVoice&&!this.isHost&&ep.id===this.session.hostId&&typeof message.control.moderated==='boolean'&&typeof message.control.voice==='boolean'){
             this.rightsKnown=true;this.moderated=message.control.moderated;this.allowedVoice=message.control.voice;this.rightsChanged();
@@ -733,8 +771,31 @@ export class RoomMedia {
       this.deliverChat(from,message.text,this.isHost).catch(e=>this.onError(e.message));
     };
   }
+  syncPlay(ep){
+    ep?.playLegacy?.sync?.();
+    ep?.playV2?.sync?.();
+  }
+  closePlay(ep){
+    try{ep?.playLegacy?.close?.();}catch{}
+    try{ep?.playV2?.close?.();}catch{}
+  }
+  sendPlayCapability(ep){
+    if(!ep||!ep.playCapability||!ep.playControlOpen||this.closed||this.isHost)return;
+    if(ep.playLegacy&&!ep.playCapability.v1){
+      ep.playCapability.v1=true;
+      this.sendControl(ep.id,{kind:'play-capable-v1'});
+    }
+    if(ep.playV2&&!ep.playCapability.v2){
+      ep.playCapability.v2=true;
+      this.sendControl(ep.id,{kind:'play-capable-v2'});
+    }
+  }
   sendPlay(packet){
-    return this.endpoints.get(packet.peer)?.play?.send(packet)??false;
+    const ep=this.endpoints.get(packet.peer);
+    if(!ep)return false;
+    if(ep.playV2&&ep.playV2.channel===packet.channel)return ep.playV2.send(packet);
+    if(ep.playLegacy&&ep.playLegacy.channel===packet.channel)return ep.playLegacy.send(packet);
+    return false;
   }
   sendControl(peerId,packet) {
     const ep=this.endpoints.get(peerId),channel=ep?.channel;
@@ -1854,7 +1915,7 @@ export class RoomMedia {
       ep.directUpgrade?.close();
       ep.linkRelay?.close();
       ep.routeEvidence?.reset();ep.recoveryExpected=null;
-      ep.play?.close();
+      this.closePlay(ep);
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);
@@ -1892,7 +1953,7 @@ export class RoomMedia {
       ep.directUpgrade?.close();
       ep.linkRelay?.close();
       ep.routeEvidence?.reset();ep.recoveryExpected=null;
-      ep.play?.close();
+      this.closePlay(ep);
       ep.trackEvents?.abort();
       clearTimeout(ep.probeTimer);clearTimeout(ep.disconnectedTimer);clearTimeout(ep.routeWatchTimer);
       clearTimeout(ep.connectionTimer);

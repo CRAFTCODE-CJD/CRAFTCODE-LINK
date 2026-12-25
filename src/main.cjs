@@ -35,7 +35,34 @@ let currentRoom = null;
 const {CameraConsent,promptCamera}=require('./files/camera-consent.cjs');
 const {LiveCameraConsent}=require('./files/live-camera-consent.cjs');
 const liveCamera=new LiveCameraConsent();
-let shelf=null, partialJournal=null, play=null;
+let shelf=null, partialJournal=null, play=null, playClosing=Promise.resolve();
+let diagnostics=null, diagnosticsTimer=null, diagnosticsLastCpu=null, diagnosticsLastTick=0;
+function diagnosticsRef(kind,raw){
+  if(!diagnostics)return undefined;
+  const m=diagnostics.manager;
+  if(kind==='grant')return m.grantRef(raw);
+  if(kind==='dev')return m.deviceRef(raw);
+  return m.sessionRef(raw);
+}
+function diagnosticsRecord(input){
+  try{diagnostics?.manager.record(input);}catch{/* Diagnostics never affects gameplay. */}
+}
+function diagnosticsSample(){
+  const m=diagnostics?.manager;
+  if(!m||m.state!=='recording')return;
+  const now=performance.now(),elapsed=diagnosticsLastTick?now-diagnosticsLastTick:1000;
+  diagnosticsLastTick=now;
+  const cpu=process.cpuUsage(diagnosticsLastCpu||undefined);
+  diagnosticsLastCpu=process.cpuUsage();
+  const cores=Math.max(1,os.cpus().length);
+  const cpuPct=Math.max(0,Math.min(100,Math.round(((cpu.user+cpu.system)/1000)/Math.max(1,elapsed)*100/cores*10)/10));
+  const memoryMb=Math.round(process.memoryUsage().rss/1048576*10)/10;
+  const queueLagMs=Math.max(0,Math.round((elapsed-1000)*10)/10);
+  m.recordMetric('resources',{intervalMs:Math.round(elapsed),cpuPct,memoryMb,queueLagMs,sampleCount:1});
+}
+function diagnosticsRecordClosedRoom(){
+  diagnosticsRecord({event:'room.state',fields:{state:'closed',role:'none'}});
+}
 function clearShelf(){const old=shelf;shelf=null;return old?.store.close();}
 let roomTransition = false;
 let roomGeneration = 0;
@@ -61,7 +88,9 @@ const gameCapture=new (require('./game-capture.cjs').GameCapture)({
 });
 function clearCapture() {
   gameCapture.stop();
-  play?.reset();
+  const closing=play?.close?.();
+  if(closing)playClosing=Promise.allSettled([playClosing,closing]).then(()=>undefined);
+  else play?.reset?.();
   sourceRequest++;lastSources.clear();windowOwners.clear();
   captureSelection=null;audioGrant=null;streamAudio.stop();liveCamera.reset();
 }
@@ -219,10 +248,11 @@ async function closeRoom(preserveSwitch) {
   clearCapture();
   lastSources.clear();
   const room = currentRoom;
+  if(room)diagnosticsRecordClosedRoom();
   currentRoom = null;
   interfaceObserver.stop();
   direct?.presence();
-  await Promise.all([shelfClosing,room?.close(),mediaClosing]);
+  await Promise.all([shelfClosing,room?.close(),mediaClosing,playClosing]);
 }
 
 function roomRequired() {
@@ -268,6 +298,8 @@ async function openRoom(kind, options, adoptGuest) {
     interfaceObserver.start();
     direct?.presence();
     const info = room.getInfo();
+    {const role=['host','guest','internet','none'].includes(info?.role)?info.role:'none';
+      diagnosticsRecord({event:'room.state',fields:{state:kind==='host'?'opened':'joined',role,peers:Math.min(64,Number.isInteger(info?.peers)?info.peers:0)}});}
     // Flush only after the invoke result is queued for the renderer. The UI also
     // buffers events until it has installed the returned session identity.
     setImmediate(() => {
@@ -297,16 +329,41 @@ function registerIPC() {
       return result;
     });
   };
+  handle('diagnostics',raw=>diagnostics.command(raw));
   handle('flush-local-preferences',()=>mainWindow.webContents.session.flushStorageData());
 
   const pendingDownloads=discard=>require('./files/pending-download-cleanup.cjs').pendingDownloads(storageLocationController,discard);
   direct=require('./direct/ipc.cjs').directIPC({handle,window:()=>mainWindow,journal:()=>partialJournal,cleanupDownloads:()=>pendingDownloads(true),
     downloads:()=>storageLocationController.downloads(),downloadRoots:()=>storageLocationController.downloadRoots(),
     emit:e=>{if(e.type==='game-invited'||e.type==='game-requested')trayController?.ring(e.type==='game-requested'?'game-request':'game',e);sendEvent(e);},room:()=>currentRoom?.getInfo(),roomToken:()=>currentRoom,openRoom,closeRoom,busy:()=>!!currentRoom||roomTransition,ring:(kind,info)=>trayController?.ring(kind,info),clearChatNotice:id=>trayController?.clearChatNotice(id)});
-  play=require('./play/ipc.cjs').playIPC({handle,route:peer=>direct?.playRoute(peer),emit:sendEvent,
+  let v2Launch=null,v2AllowMock=false,v2SupervisorOptions={};
+  {
+    const dotnetPath=process.env.CRAFTCODE_PLAY_DOTNET;
+    const dllPath=process.env.CRAFTCODE_PLAY_DEVICEHOST_DLL;
+    const mode=process.env.CRAFTCODE_PLAY_DEVICEHOST_MODE;
+    if(!app.isPackaged&&dotnetPath&&dllPath&&(mode==='mock'||mode==='real')){
+      try{
+        const {launchSpec}=require('./play/device-host.cjs');
+        v2Launch=launchSpec({dotnetPath,dllPath,mode,leaseMs:400,allowRealBackend:mode==='real'});
+        v2AllowMock=mode==='mock';
+        v2SupervisorOptions=mode==='mock'?{allowMock:true}:{};
+      }catch{v2Launch=null;v2AllowMock=false;v2SupervisorOptions={};}
+    }
+  }
+  play=require('./play/ipc.cjs').playIPC({handle,route:peer=>direct?.playRoute(peer),
+    roomInfo:()=>{try{return currentRoom?.getInfo?.()||null;}catch{return null;}},
+    v2Launch,v2AllowMock,v2SupervisorOptions,
+    emit:event=>{
+      // The explicit global hotkey is allowed to reveal the app window; it
+      // never starts a stream or grants control by itself.
+      if(event.type==='play-hotkey'){try{reveal(mainWindow);}catch{}}
+      sendEvent(event);
+    },
     focused:()=>!!mainWindow?.isFocused()&&mainWindow.isVisible()&&!mainWindow.isMinimized(),
     overlay:options=>require('./play/overlay.cjs').createOverlay({...options,lobby:direct.playLobby()}),
-    shortcut:require('electron').globalShortcut});
+    shortcut:require('electron').globalShortcut,
+    role:()=>{const info=currentRoom?.getInfo?.();return info?.role==='host'?'host':info?.role==='guest'?'guest':'none';},
+    diagnostics:{record:diagnosticsRecord,ref:diagnosticsRef}});
   const updateBlocker=()=>currentRoom||roomTransition?'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.':direct.updateBlocker();
   updates=require('./release-update.cjs').registerUpdates({handle,app,dialog,window:()=>mainWindow,
     allowed:()=>!isolatedPlaytest&&direct?.allowsPublicLookup()===true,updateBlocker,gameRoom:()=>direct.gameRoom,leaveGame:()=>direct.leaveGameForUpdate(),
@@ -439,6 +496,7 @@ function registerIPC() {
       mainWindow.webContents.setWebRTCIPHandlingPolicy(raw.proxyOnly === true ? 'disable_non_proxied_udp' : 'default_public_and_private_interfaces');
       internetRoom = true;
       currentRoom = { close: async () => {}, getInfo: () => ({ role:'internet' }) };
+      diagnosticsRecord({event:'room.state',fields:{state:'joined',role:'internet'}});
       interfaceObserver.start();
       direct?.presence();
       return;
@@ -768,6 +826,24 @@ app.whenReady().then(async () => {
   }
   Menu.setApplicationMenu(null);
   accountProfile = new AccountProfile(app.getPath('userData'), safeStorage);
+  {
+    const {createDiagnostics}=require('./diag/ipc.cjs');
+    diagnostics=createDiagnostics({
+      directory:path.join(app.getPath('userData'),'Diagnostics'),
+      appInfo:()=>({...environmentInfo(),electron:process.versions.electron,node:process.versions.node,
+        osBuild:environmentInfo().platform==='win32'?Number(String(environmentInfo().osRelease).split('.')[2])||0:0}),
+      openFolder:folder=>shell.openPath(folder),
+      confirmDelete:async()=>{
+        const answer=await dialog.showMessageBox(mainWindow,{type:'warning',buttons:[tr('Отмена'),tr('Удалить локальные записи')],defaultId:0,cancelId:0,
+          message:tr('Удалить локальные диагностические записи?'),
+          detail:tr('Будут удалены завершённые диагностические сеансы и ZIP-отчёты этого профиля. Активная запись, обычные логи и данные профиля останутся.')});
+        return answer.response===1;
+      },
+      onError:()=>{/* Errors are stored as safe codes; never thrown into gameplay. */},
+    });
+    diagnostics.init().catch(()=>{});
+    diagnosticsTimer=setInterval(diagnosticsSample,1000);diagnosticsTimer.unref();
+  }
   registerIPC();
   powerMonitor.on('resume',systemResumed);
   await createWindow();
@@ -784,7 +860,9 @@ app.on('before-quit', event => {
   event.preventDefault();
   if(quitting)return;
   quitting=true;updates?.close();chatLinks?.close();
-  Promise.allSettled([closeRoom(),direct?.stop()]).finally(()=>{
+  if(diagnosticsTimer){clearInterval(diagnosticsTimer);diagnosticsTimer=null;}
+  try{if(diagnostics?.manager.state==='recording')diagnostics.manager.record({event:'app.stopping',fields:{reason:'quit',durationMs:0}});}catch{}
+  Promise.allSettled([closeRoom(),direct?.stop(),diagnostics?.manager.stop('shutdown')]).finally(()=>{
     releasedForQuit=true;
     app.quit();
   });

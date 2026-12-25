@@ -1,0 +1,463 @@
+{
+  "schema": "rp01a-vm-l1-poc-summary-v1",
+  "date": "2026-12-24",
+  "vm": {
+    "name": "L1-WIN10",
+    "os": "Windows 10 Pro 22H2 19045.2965",
+    "snapshot": "clean-os",
+    "snapshotsAfter": [
+      "clean-os",
+      "after-poc-install"
+    ],
+    "l2": "not used"
+  },
+  "installer": {
+    "status": "PASS",
+    "outcome": "Installed",
+    "probeBefore": "NEEDS_INSTALL",
+    "probeAfter": "READY",
+    "installedDriverVersion": "2.4.2.2005",
+    "signatureStatus": "Trusted",
+    "elevated": true,
+    "snapshotDiff": [
+      "certificates.my",
+      "certificates.root",
+      "certificates.trustedPublisher",
+      "driverStoreHidMaestro",
+      "driverStoreHidMaestro[0]",
+      "driverStoreHidMaestro[1]",
+      "hklmHidMaestroKeys",
+      "hklmHidMaestroKeys[0]",
+      "hklmHidMaestroKeys[1]",
+      "programFilesHidMaestro.entries",
+      "programFilesHidMaestro.exists"
+    ],
+    "deviations": {
+      "gameInputSvc": {
+        "before": "not-installed",
+        "after": "not-installed",
+        "changed": false
+      },
+      "gameInputSvcStartRecord": {
+        "before": null,
+        "after": null,
+        "changed": false
+      },
+      "note": "ExplicitInstall keeps upstream prewarm (EnsureGameInputService). Any GameInputSvc change is a recorded deviation of this POC installer, not hidden."
+    },
+    "steps": [
+      "context.explicit_install_mode=PASS",
+      "install_driver_explicit=PASS",
+      "context.dispose=PASS"
+    ]
+  },
+  "inventory": {
+    "pnputilPackages": 2,
+    "certificates": [
+      {
+        "store": "My",
+        "subject": "CN=HIDMaestroTestCert",
+        "thumbprint": "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F",
+        "notAfter": "2036-12-24T20:46:25Z",
+        "hasPrivateKey": true
+      },
+      {
+        "store": "Root",
+        "subject": "CN=HIDMaestroTestCert",
+        "thumbprint": "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F",
+        "notAfter": "2036-12-24T20:46:25Z",
+        "hasPrivateKey": true
+      },
+      {
+        "store": "TrustedPublisher",
+        "subject": "CN=HIDMaestroTestCert",
+        "thumbprint": "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F",
+        "notAfter": "2036-12-24T20:46:25Z",
+        "hasPrivateKey": true
+      }
+    ],
+    "stagingFiles": 10,
+    "signedPackageFiles": [
+      "Staging\\2.4.2-9f0ce9d5450b2394\\package\\hidmaestro.cat",
+      "Staging\\2.4.2-9f0ce9d5450b2394\\package\\HIDMaestro.dll",
+      "Staging\\2.4.2-9f0ce9d5450b2394\\package\\hidmaestro_xusb.cat",
+      "Staging\\2.4.2-9f0ce9d5450b2394\\package\\HMXInput.dll"
+    ],
+    "driverStore": [
+      "hidmaestro.inf_amd64_77fff1ca1437d1c0",
+      "hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930"
+    ],
+    "registry": [
+      {
+        "key": "HKLM\\SOFTWARE\\HIDMaestro",
+        "values": {
+          "InstalledManifestSha256": "9f0ce9d5450b23946f4c925696e1fa99ac1a98a123a392fe0083b10c33a0f745"
+        }
+      }
+    ],
+    "gameInputSvc": "not-installed"
+  },
+  "poc": {
+    "status": "PASS",
+    "exitCode": 0,
+    "summary": {
+      "passed": 30,
+      "failed": 0,
+      "info": 0
+    },
+    "padTransportIndex": "backend=Umdf2; identityKey=link-poc-pad; transportIndex=0",
+    "keyboard": "backend=Umdf2; identityKey=link-poc-kbd; transportIndex=1",
+    "mouse": "backend=Umdf2; identityKey=link-poc-mouse; transportIndex=2",
+    "observerDuring": 1,
+    "pnpDuring": {
+      "hidmaestro": 1,
+      "xbox360_045E_028E": 2,
+      "keychron_3434_0160": 0,
+      "g502_046D_C08B": 0
+    },
+    "afterDispose": 0
+  },
+  "hold": {
+    "status": "PASS",
+    "controllers": [
+      {
+        "kind": "pad",
+        "identityKey": "link-poc-pad",
+        "transportIndex": 0,
+        "backend": "Umdf2"
+      },
+      {
+        "kind": "keyboard",
+        "identityKey": "link-poc-kbd",
+        "transportIndex": 1,
+        "backend": "Umdf2"
+      },
+      {
+        "kind": "mouse",
+        "identityKey": "link-poc-mouse",
+        "transportIndex": 2,
+        "backend": "Umdf2"
+      }
+    ],
+    "observerDuring": {
+      "xinputConnectedCount": 1,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": true,
+          "subtype": 1
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 65,
+        "matches": {
+          "hidmaestro": 1,
+          "xbox360_045E_028E": 2,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    },
+    "observerAfter": {
+      "xinputConnectedCount": 0,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 58,
+        "matches": {
+          "hidmaestro": 0,
+          "xbox360_045E_028E": 0,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    }
+  },
+  "session1": {
+    "whileHold": {
+      "xinput": "0:true,1:false,2:false,3:false",
+      "pnp": {
+        "hidmaestro": 1,
+        "xbox360_045E_028E": 2,
+        "keychron_3434_0160": 0,
+        "g502_046D_C08B": 0
+      },
+      "rawCounts": {
+        "keyboard": 2,
+        "mouse": 2,
+        "gamepad": 1,
+        "joystick": 0,
+        "multiAxis": 0,
+        "otherHid": 0,
+        "unknown": 0
+      },
+      "rawTotal": 5,
+      "rawDevices": [
+        {
+          "type": "mouse",
+          "kind": "mouse",
+          "usagePage": "0x01",
+          "usage": "0x02"
+        },
+        {
+          "type": "keyboard",
+          "kind": "keyboard",
+          "usagePage": "0x01",
+          "usage": "0x06"
+        },
+        {
+          "type": "hid",
+          "kind": "gamepad",
+          "usagePage": "0x01",
+          "usage": "0x05",
+          "vid": "0x045E",
+          "pid": "0x028E"
+        },
+        {
+          "type": "keyboard",
+          "kind": "keyboard",
+          "usagePage": "0x01",
+          "usage": "0x06"
+        },
+        {
+          "type": "mouse",
+          "kind": "mouse",
+          "usagePage": "0x01",
+          "usage": "0x02"
+        }
+      ]
+    },
+    "afterHold": {
+      "rawCounts": {
+        "keyboard": 1,
+        "mouse": 1,
+        "gamepad": 0,
+        "joystick": 0,
+        "multiAxis": 0,
+        "otherHid": 0,
+        "unknown": 0
+      },
+      "rawTotal": 2
+    },
+    "watchDuringStress": {
+      "rawInput": {
+        "registered": true,
+        "registerError": 0,
+        "keyboardEvents": 200,
+        "keyDownEvents": 100,
+        "keyUpEvents": 100,
+        "mouseButtonEvents": 400,
+        "mouseWheelEvents": 200,
+        "mouseMoveEvents": 196,
+        "hidEvents": 0,
+        "skippedEvents": 0,
+        "perDeviceKind": {
+          "keyboard": 200,
+          "mouse": 698
+        }
+      },
+      "xinput0": {
+        "index": 0,
+        "connectedObserved": true,
+        "connectionChanges": 2,
+        "buttonChanges": 0,
+        "axisChanges": 0,
+        "neutralSamples": 164
+      }
+    }
+  },
+  "stress": {
+    "status": "PASS",
+    "iterations": 100,
+    "submitted": 1100,
+    "expected": 1100,
+    "failures": 0,
+    "observerDuringPnp": {
+      "hidmaestro": 1,
+      "xbox360_045E_028E": 2,
+      "keychron_3434_0160": 0,
+      "g502_046D_C08B": 0
+    },
+    "afterXinput": 0
+  },
+  "capacity": {
+    "status": "PASS",
+    "requested": 5,
+    "created": 5,
+    "records": [
+      {
+        "attempt": 1,
+        "created": true,
+        "transportIndex": 0,
+        "xinputConnected": 1,
+        "pnpXbox360": 2
+      },
+      {
+        "attempt": 2,
+        "created": true,
+        "transportIndex": 1,
+        "xinputConnected": 2,
+        "pnpXbox360": 4
+      },
+      {
+        "attempt": 3,
+        "created": true,
+        "transportIndex": 2,
+        "xinputConnected": 3,
+        "pnpXbox360": 6
+      },
+      {
+        "attempt": 4,
+        "created": true,
+        "transportIndex": 3,
+        "xinputConnected": 4,
+        "pnpXbox360": 8
+      },
+      {
+        "attempt": 5,
+        "created": true,
+        "transportIndex": 4,
+        "xinputConnected": 4,
+        "pnpXbox360": 10
+      }
+    ]
+  },
+  "cycles": {
+    "pad50": {
+      "status": "PASS",
+      "completed": 50,
+      "failures": 0,
+      "identityStable": true,
+      "durationMs": 60812
+    },
+    "keyboard10": {
+      "status": "PASS",
+      "completed": 10,
+      "failures": 0,
+      "identityStable": true
+    },
+    "mouse10": {
+      "status": "PASS",
+      "completed": 10,
+      "failures": 0,
+      "identityStable": true
+    }
+  },
+  "crash": {
+    "finding": "force-kill leaves virtual devices present in RuntimeOnly until next create with same identity key reclaims the index",
+    "afterKill": {
+      "xinput": "0:true,1:false,2:false,3:false",
+      "pnp": {
+        "hidmaestro": 1,
+        "xbox360_045E_028E": 2,
+        "keychron_3434_0160": 0,
+        "g502_046D_C08B": 0
+      }
+    },
+    "reclaim": {
+      "status": "PASS",
+      "baselineXinput": 1,
+      "duringXinput": 1,
+      "afterXinput": 0
+    }
+  },
+  "afterReboot": {
+    "probe": "READY",
+    "poc": "PASS",
+    "pocPassed": 30
+  },
+  "reinstall": {
+    "status": "PASS",
+    "outcome": "AlreadyCurrent",
+    "snapshotDiff": 0
+  },
+  "offline": {
+    "probe": "READY",
+    "poc": "PASS",
+    "internetUnreachable": true
+  },
+  "final": {
+    "probe": "READY",
+    "installedDriverVersion": "2.4.2.2005"
+  },
+  "rollback": {
+    "applied": "clean-os",
+    "probe": "NEEDS_INSTALL",
+    "installed": false,
+    "signatureStatus": "NotSigned",
+    "snapshotByteIdenticalToBefore": true
+  },
+  "verdicts": {
+    "HM01": "PASS (harness/installer; LINK integration NOT TESTED)",
+    "HM02": "PASS (harness consent refusal + install)",
+    "HM03": "PASS (test package; production signing BLOCKED)",
+    "HM04": "PASS (API+observer)",
+    "HM05": "PASS (session-1 Raw Input + watch)",
+    "HM06": "PARTIAL (XInput ceiling 4 verified, 5th at transport 4; no physical pad/hotplug)",
+    "HM07": "PARTIAL (50 pad + 10 kbd + 10 mouse cycles PASS; offer expiry/profile switch RP-01B L0 only)",
+    "HM08": "PASS (100 iterations, 1100 submits, watch counts match)",
+    "HM09": "NOT TESTED",
+    "HM10": "PARTIAL (install, AlreadyCurrent reinstall, reboot PASS; upgrade/rollback driver NOT TESTED)",
+    "HM11": "NOT TESTED",
+    "HM12": "NOT TESTED (120 min soak not run)",
+    "HM13": "PASS (offline probe+poc)",
+    "HM14": "NOT TESTED (RP-03)",
+    "HM15": "PASS (install diff + clean-os rollback identical)",
+    "A01": "PARTIAL (package/cat signatures Valid by CN=HIDMaestroTestCert; production chain BLOCKED)",
+    "A02": "PASS for L1; L2 NOT RUN",
+    "A03": "PASS",
+    "A04": "BLOCKED",
+    "A05": "PASS (API-level); visual Device Manager/joy.cpl NOT TESTED",
+    "A06": "PASS (harness-level counts); byte-level game/independent API NOT TESTED",
+    "A07": "NOT TESTED (L3)",
+    "A08": "PARTIAL",
+    "A09": "PARTIAL",
+    "A10": "PARTIAL / FINDING (ghost device after force-kill, reclaimed by next same-key create)",
+    "A11": "NOT TESTED (RP-03)",
+    "A12": "NOT TESTED (RP-03)",
+    "A13": "NOT TESTED",
+    "A14": "NOT TESTED (GameInputSvc not present on L1; 120 min not run)",
+    "A15": "NOT TESTED (L3/L4)",
+    "A16": "PASS (VM snapshot rollback)",
+    "A17": "FAIL (inherited nondeterministic build)"
+  }
+}

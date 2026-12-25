@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "sessionId": "ed156b4b-5206-485f-9a1c-bf89790ec30a",
+  "correlationId": "d80b2d38d9a25405",
+  "status": "ready",
+  "complete": true,
+  "partial": false,
+  "recovered": false,
+  "stopReason": "user",
+  "createdAt": "2025-12-23T14:26:40.000Z",
+  "app": {
+    "version": "0.9.1",
+    "platform": "win32",
+    "arch": "x64",
+    "osBuild": 19045,
+    "electron": "45.2.3",
+    "node": "24.0.0"
+  },
+  "exporterApp": {
+    "version": "0.9.1",
+    "platform": "win32",
+    "arch": "x64",
+    "osBuild": 19045,
+    "electron": "45.2.3",
+    "node": "24.0.0"
+  },
+  "categories": [
+    "app",
+    "ui",
+    "auth/room",
+    "network",
+    "voice/audio",
+    "stream/video",
+    "play/session",
+    "play/input",
+    "play/backend",
+    "chat/files",
+    "game-lan",
+    "library",
+    "storage/update",
+    "resources"
+  ],
+  "fileSchemaVersion": 1,
+  "redactionVersion": 1,
+  "clock": {
+    "localUtc": true,
+    "monotonicAnchor": "process-start",
+    "crossPcSynchronized": false
+  },
+  "limits": {
+    "maxSessionBytes": 104857600,
+    "segmentBytes": 10485760,
+    "queueEvents": 4096,
+    "metricsIntervalMs": 1000,
+    "retentionDays": 7,
+    "maxCompletedSessions": 10
+  },
+  "files": [
+    {
+      "path": "README_RU.txt",
+      "bytes": 2553,
+      "sha256": "9874a17b53228b7d1036b686d5ca39bc1f988dfc39eae8b8991a7d724fb8367a"
+    },
+    {
+      "path": "SUMMARY_RU.md",
+      "bytes": 1952,
+      "sha256": "39abe94e84caeba1b9fb59c9474c41c8a8935ecf425d5d29ea1ab318afb40ffb"
+    },
+    {
+      "path": "events/events-0001.jsonl",
+      "bytes": 3272,
+      "sha256": "dfa9afc434c6ac0d2d3ae91f9b131fa72d87253d7b6146909b924f9fe7add780"
+    },
+    {
+      "path": "markers.jsonl",
+      "bytes": 225,
+      "sha256": "fcfc203d6804322bde97ebc288b1b0ffd965a77d6b23e9489159f2cc5fb64a63"
+    },
+    {
+      "path": "metrics/metrics.jsonl",
+      "bytes": 284,
+      "sha256": "692075e5430eec4f65e913075a6aaa61c318abc1a8b52344579804ab2ab68909"
+    },
+    {
+      "path": "snapshots/end.json",
+      "bytes": 809,
+      "sha256": "2ee253dc0c5f73ad20ea698d234dd750768a1f407a56403ed54b0096c0ef4655"
+    },
+    {
+      "path": "snapshots/start.json",
+      "bytes": 809,
+      "sha256": "2ee253dc0c5f73ad20ea698d234dd750768a1f407a56403ed54b0096c0ef4655"
+    },
+    {
+      "path": "summary.json",
+      "bytes": 2556,
+      "sha256": "7e96c7203b83db6d6486d95ee883fe4f976cfc94ede28d8928916bceb8a6928b"
+    }
+  ],
+  "checksums": {
+    "algorithm": "sha256",
+    "file": "checksums.sha256",
+    "covers": "all files listed above"
+  },
+  "summary": "summary.json",
+  "counts": {
+    "events": 8,
+    "errors": 0,
+    "markers": 1,
+    "droppedEvents": 0,
+    "rejectedEvents": 0,
+    "metricsSamples": 1,
+    "byCategory": {
+      "app": 3,
+      "auth/room": 1,
+      "play/session": 3,
+      "ui": 1
+    },
+    "bySeverity": {
+      "info": 8
+    }
+  },
+  "truncated": false
+}

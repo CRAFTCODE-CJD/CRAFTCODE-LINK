@@ -94,8 +94,9 @@ test('mixed library builds report missing renderer, changed importer and missing
   assert.deepEqual(await f.verify(),{status:'ok',issues:[]});
 });
 
-test('play permissions, helper and receiver modules are mandatory in the installed payload',()=>{
-  for(const name of ['bin/link-play.exe','bin/link-wgc.node','src/game-capture.cjs','src/renderer/game-capture.mjs','src/play/device.cjs','src/play/session.cjs','src/play/ipc.cjs','src/play/protocol.cjs',
+test('overlay helper and cutover play modules are mandatory in the installed payload; legacy gamepad receiver is gone',()=>{
+  assert.equal(integrityComponentNames.some(name=>/link-play\.exe$/i.test(name)),false,'legacy input helper must not be in the inventory');
+  for(const name of ['bin/link-overlay.exe','bin/link-wgc.node','src/game-capture.cjs','src/renderer/game-capture.mjs','src/play/device.cjs','src/play/session.cjs','src/play/ipc.cjs','src/play/protocol.cjs',
      'src/window-sources.cjs','src/renderer/play-input.mjs','src/renderer/play-controller.mjs','src/renderer/play-wire.mjs','src/renderer/play-panel.mjs',
      'src/renderer/game-latency.mjs','src/renderer/link-quality.mjs','src/renderer/stream-codec.mjs','src/renderer/video-stats.mjs']){
     assert.ok(integrityComponentNames.includes('resources/app/'+name),name);

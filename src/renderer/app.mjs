@@ -12,6 +12,7 @@ import {bindProfileWelcome} from './profile-welcome.mjs';
 import {bindHelpCenter} from './help-center.mjs';
 import {bindSettingsNavigation} from './settings-navigation.mjs';
 import {bindStorageControls} from './storage-controls.mjs';
+import {bindDiagnosticsControls} from './diagnostics-controls.mjs';
 import {roomPortraits} from './room-portraits.mjs';
 import {participantMix} from './participant-mix.mjs';
 import {participantSoundMenu} from './participant-sound-menu.mjs';
@@ -80,6 +81,8 @@ let micRequest = null;
 let captureOwner = null;
 const together=playPanel({$,state,api,toast,choose:()=>openSources('game').catch(errorToast),
   view:selectStage,visible:roomViewing,invite:()=>workspace.invite(),
+  createRoom:()=>{if(state.session)return;if(direct?.active())openRoomDialog('host');else direct?.open('host');},
+  joinRoom:()=>{if(state.session)return;if(direct?.active())openRoomDialog('guest');else direct?.open('home');},
   gameView:peer=>{state.media?.gameView(peer);if(state.session)renderStage();}});
 function endPlaySource(park=false){
   const token=state.playToken;
@@ -88,7 +91,7 @@ function endPlaySource(park=false){
 }
 async function libraryTogether(){
   workspace.navigate('room');
-  if(state.session?.direct&&state.session.role==='host'&&!state.session.groupVoice)return together.show();
+  if(state.session?.direct&&!state.session.groupVoice)return together.show('session');
   if(state.session||state.starting||!direct.active()){
     toast(tr('Создайте свою комнату с профилем LINK, чтобы пригласить друзей в игру.'));return;
   }
@@ -335,6 +338,7 @@ async function prepareMedia(info){
     const media=state.media = new RoomMedia({
       screenSubscriptions:true,
       playTurn:(peer,channel)=>state.media===media&&state.session===info?together.playing(peer,channel):null,
+      playCommand:api.play?options=>api.play(options):null,
       playEvent:api.play?event=>{if(state.media===media&&state.session===info)together.wire(event);}:null,
       codecOptimization:graphics?.applied!==false,
       screenOutputDelay:id=>mixer.screenOutputDelay(id),
@@ -468,8 +472,8 @@ async function connectRoom(friend) {
     renderAll();
     for (const event of state.queuedEvents.splice(0)) enqueueEvent(event);
     await eventQueue;
-    if(state.playAfterRoom&&state.session===info&&info.direct&&info.role==='host'){
-      state.playAfterRoom=false;together.show();
+    if(state.playAfterRoom&&state.session===info&&info.direct){
+      state.playAfterRoom=false;together.show('session');
     }
     startSavedMic();
     if (!friend && state.session?.role === 'host') {
@@ -1430,7 +1434,7 @@ async function startCapture(source) {
     renderStage();
     if(play&&state.playToken){
       if(together.hasSeats())toast(tr('Места сохранены. Вернитесь в игру, чтобы продолжить.'));
-      else together.show();
+      else together.show('session');
     }
     if(play&&!state.playToken)toast(tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.'));
     if (!state.withSound && audioRequested) {
@@ -1660,7 +1664,7 @@ function setSendLevel(role, value) {
   if(role==='system'){renderPlayerVolume();renderControls();}
   saveSettings();
 }
-let storageControls;
+let storageControls, diagnosticsControls;
 function settingsPane(pane) {
   if(pane!=='voice' && micCheck)stopMicCheck();
   for(const button of document.querySelectorAll('.pref-nav button')){
@@ -1674,6 +1678,7 @@ function settingsPane(pane) {
   }
   document.querySelector('.pref-content').scrollTop=0;
   if(pane==='storage')storageControls?.refresh();
+  if(pane==='diagnostics')diagnosticsControls?.refresh();
 }
 const settingsHome=document.createComment('settings position');
 $('settingsDialog').before(settingsHome);
@@ -2108,6 +2113,7 @@ async function init() {
   bindUI();
   bindSettingsNavigation($);
   storageControls=bindStorageControls($,api);
+  diagnosticsControls=bindDiagnosticsControls($,api);
   const guide=bindHelpCenter({$,showDialog,closeDialog});
   action('supportUpdates',openUpdates);
   action('supportNetwork',()=>help(true));
@@ -2216,6 +2222,7 @@ async function init() {
     try{await api.direct({op:'policy',strict:!!settings.proxyOnly,dnd:settings.dnd});await direct.sync();}catch(e){errorToast(e);}
   });
   api.onEvent(event => {
+    if(event.type==='play-hotkey'){together.toggle();return;}
     if(event.type==='play-packet'){
       if(!state.media?.sendPlay(event))together.wire({op:'drop',peer:event.peer,channel:event.channel});
       return;
@@ -2275,6 +2282,7 @@ async function init() {
   $('captureBorderHint').textContent=tr(supported?'Цветная рамка отмечает окно, которое вы показываете. Windows управляет разрешением на захват без рамки. В этой версии LINK рамка может остаться включённой.':'Цветная рамка отмечает окно, которое вы показываете. Эта версия Windows сохраняет рамку на время показа.');
   action('borderSettings',()=>api.openBorderSettings());
   await refreshGraphics().catch(errorToast);
+  void together.init();
   renderAll();
 }
 

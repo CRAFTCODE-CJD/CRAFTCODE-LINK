@@ -1,64 +1,67 @@
 'use strict';
 
-// Only game actions cross the wire. No virtual keys, commands, device ids,
-// paths, window handles, text or host slot choices can arrive in input frames.
-const VERSION=1;
-const MODES=new Set(['pointer','actions','both','pad']);
+// RP-07 cutover: the v1 window-message remote input protocol and its eight
+// key frames are removed. This module only recognises legacy v1 frames and
+// builds an explicit typed refusal telling the peer to update Remote Play.
+// It never validates, decodes into state or encodes input.
+const LEGACY_VERSION=1;
+const SUPPORTED_VERSION=2;
+// Legacy data-channel labels are kept solely to receive an old peer's v1
+// controls and answer with a refusal. No v1 grant or input is ever created.
+const LEGACY_CONTROL_LANE='link-play-control-v1';
+const LEGACY_STATE_LANE='link-play-state-v1';
+const UPDATE_DETAIL='UPDATE_REQUIRED';
+const UPDATE_REASON='LEGACY_INPUT_REMOVED';
+const UPDATE_MESSAGE='REMOTE_PLAY_UPDATE_REQUIRED';
+const SYSTEM_DETAIL='SYSTEM_INPUT_NOT_READY';
+const SYSTEM_MESSAGE='REMOTE_PLAY_SYSTEM_INPUT_UNAVAILABLE';
 const id=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
-const int=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
-const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&
-  Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
-function assignment(mode,slot){
-  return MODES.has(mode)&&int(slot,1,mode==='pad'?4:8);
-}
-function input(frame,mode){
-  // Masks are restricted to primary/secondary pointer and eight game actions.
-  // Gamepad buttons use the standard browser mapping, excluding Guide.
-  if(!Array.isArray(frame)||frame.length!==(mode==='pad'?7:3))return false;
-  const [mask,x,y]=frame;
-  if(mode==='pad')return int(mask,0,65535)&&int(x,-32767,32767)&&int(y,-32767,32767)&&
-    int(frame[3],-32767,32767)&&int(frame[4],-32767,32767)&&int(frame[5],0,255)&&int(frame[6],0,255);
-  if(!int(mask,0,1023)||!int(x,0,65535)||!int(y,0,65535))return false;
-  if(mode==='actions')return (mask&3)===0&&x===0&&y===0;
-  if(mode==='pointer')return mask<=3;
-  return mode==='both';
+
+function legacyLane(label){
+  return label===LEGACY_CONTROL_LANE||label===LEGACY_STATE_LANE;
 }
 
-const reasons=new Set(['emergency','focus','pad','input','device','timeout','sequence','rate','source','window','view','unsupported']);
-const base=['v','op','grant'],offer=[...base,'mode','slot'],frame=[...base,'seq','edge','state','tick'];
-function decode(data,fast=false){
-  if(typeof data!=='string'||data.length>256)return null;
-  let m;
-  try{m=JSON.parse(data);}catch{return null;}
-  if(m?.v!==VERSION||!id(m.grant))return null;
-  if(m.op==='state'||m.op==='edge'||m.op==='quick'){
-    if(fast!==(m.op!=='edge')||!exact(m,frame)||!int(m.seq,1,0x7fffffff)||!int(m.edge,0,m.seq)||
-      !int(m.tick,1,0x7fffffff)||!Array.isArray(m.state))return null;
-  }else if(m.op==='stall'){
-    if(fast||!exact(m,[...base,'round'])||!int(m.round,0,0x7fffffff))return null;
-  }else if(m.op==='beat'){
-    if(!fast||!exact(m,[...base,'round','tick','edge'])||!int(m.round,0,0x7fffffff)||
-       !int(m.tick,1,0x7fffffff)||!int(m.edge,0,0x7fffffff))return null;
-  }else if(fast)return null;
-  else if(m.op==='pause'||m.op==='back'){
-    if(!int(m.round,1,0x7fffffff))return null;
-    if(m.op==='pause'){
-      if(!exact(m,[...base,'round','cause'])||!['host','screen','guest','network'].includes(m.cause))return null;
-    }else if(!exact(m,[...base,'round']))return null;
-  }else if(m.op==='ended'){
-    if(!exact(m,[...base,'reason'])||!reasons.has(m.reason))return null;
-  }else if(m.op==='offer'){
-    if(!exact(m,offer)||!assignment(m.mode,m.slot))return null;
-  }else if(m.op==='pulse'){
-    if(!exact(m,[...base,'tick'])||!int(m.tick,1,0x7fffffff))return null;
-  }else if(!['accept','decline','start','stop','ready','retain','away','realtime','recover'].includes(m.op)||!exact(m,base))return null;
-  return m;
-}
-function encode(op,grant,fields={}){
-  return JSON.stringify({v:VERSION,op,grant,...fields});
+// Read-only detection of a legacy v1 frame. Unknown/malformed data is null.
+// The returned object is only used to identify refusal targets (offer/grant);
+// it is never applied as input.
+function parseLegacy(data){
+  if(typeof data!=='string'||!data.length||data.length>2048)return null;
+  let message;
+  try{message=JSON.parse(data);}catch{return null;}
+  if(!message||typeof message!=='object'||Array.isArray(message)||message.v!==LEGACY_VERSION)return null;
+  if(typeof message.op!=='string'||message.op.length>32)return null;
+  return message;
 }
 
-// Leaky bucket per authenticated endpoint, independent of other room traffic.
+function legacyUpdateRefusal(extra={}){
+  return Object.freeze({
+    ok:false,code:'UNSUPPORTED',detail:UPDATE_DETAIL,reason:UPDATE_REASON,
+    minVersion:SUPPORTED_VERSION,supported:Object.freeze([SUPPORTED_VERSION]),
+    message:UPDATE_MESSAGE,legacy:true,...extra,
+  });
+}
+
+// New system input is only available through Remote Play 2.0 transport v2 and
+// the HIDMaestro DeviceHost. Until that runtime is attached and the driver is
+// ready, the live app returns this typed refusal instead of any legacy path.
+function systemInputRefusal(extra={}){
+  return Object.freeze({
+    ok:false,code:'NEEDS_INSTALL',detail:SYSTEM_DETAIL,reason:'DRIVER_NOT_INSTALLED',
+    status:'NEEDS_INSTALL',message:SYSTEM_MESSAGE,...extra,
+  });
+}
+
+// Minimal v1-compatible refusal frames for an old host that offered a v1
+// grant. They can only end/stop that grant (reason `unsupported` exists in
+// the old decoder); they carry no input, no new grant and no capabilities.
+function legacyRefusalFrames(grant){
+  if(!id(grant))return [];
+  return [
+    JSON.stringify({v:LEGACY_VERSION,op:'ended',grant,reason:'unsupported'}),
+    JSON.stringify({v:LEGACY_VERSION,op:'stop',grant}),
+  ];
+}
+
 class Rate {
   constructor(perSecond,burst,now){
     this.perSecond=perSecond;this.burst=burst;this.tokens=burst;this.time=now;
@@ -70,4 +73,9 @@ class Rate {
     this.tokens--;return true;
   }
 }
-module.exports={assignment,decode,encode,input,Rate,knownReason:value=>reasons.has(value)};
+
+module.exports={
+  LEGACY_VERSION,SUPPORTED_VERSION,LEGACY_CONTROL_LANE,LEGACY_STATE_LANE,
+  UPDATE_DETAIL,UPDATE_REASON,UPDATE_MESSAGE,SYSTEM_DETAIL,SYSTEM_MESSAGE,
+  legacyLane,parseLegacy,legacyUpdateRefusal,systemInputRefusal,legacyRefusalFrames,Rate,
+};

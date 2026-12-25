@@ -398,26 +398,34 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       throw Error(tr('Некорректная команда.'));
     },
     playRoute:peer=>directRoom?service?.roomControlRoute(peer):null,
+    gameRoute:(peer,context)=>directRoom&&typeof service?.gameControlRoute==='function'?service.gameControlRoute(peer,context):null,
     playLobby(){
       const s=service,token=roomToken(),profile=s?.me?.id;
       function current(){
         const info=room();
-        return !!token&&token===roomToken()&&s===service&&profile&&profile===s?.me?.id&&directRoom&&
-          !locked&&!switching&&!strict&&!paused&&s.publishRoom&&info?.role==='host'&&info.invite&&!info.groupVoice;
+        if(!token||token!==roomToken()||s!==service||!profile||profile!==s?.me?.id||!directRoom||
+          locked||switching||strict||paused||!info||info.groupVoice)return false;
+        // RP-06: the overlay/lobby is separate from the selected source and
+        // available to any participant, not only the voice-room host. Guests
+        // receive a read-only roster and cannot invite friends into someone
+        // else's room; the backend still authorizes every action by route.
+        return (info.role==='host'&&!!info.invite&&s.publishRoom)||info.role==='guest';
       }
       if(!current())return null;
       function roster(){
         if(!current())return null;
+        const info=room(),host=info.role==='host';
         const joined=new Set(),names=new Map();
-        for(const peer of room().peers||[]){
+        for(const peer of info.peers||[]){
           const card=s.roomControlRoute(peer.id)?.link.card;
           if(card){joined.add(card.id);names.set(peer.id,s.contact(card.id)?.name||peer.name);}
         }
-        const friends=s.hidden?[]:s.profile.friends.filter(f=>f.state==='friend'&&!s.blocked(f.id)&&
-          !joined.has(f.id)&&s.linksTo(f.id).some(link=>link.contactStatus!=='offline')).map(f=>({id:f.id,name:f.name}));
-        return {names,friends,busy:!!(s.pending||s.out),invited:s.out?.peer};
+        const friends=host&&!s.hidden?s.profile.friends.filter(f=>f.state==='friend'&&!s.blocked(f.id)&&
+          !joined.has(f.id)&&s.linksTo(f.id).some(link=>link.contactStatus!=='offline')).map(f=>({id:f.id,name:f.name})):[];
+        return {names,friends,busy:host?!!(s.pending||s.out):false,invited:host?s.out?.peer:''};
       }
       return {roster,invite(id){
+        if(room()?.role!=='host')return false;
         const list=roster();
         if(!list||list.busy||!list.friends.some(f=>f.id===id))return false;
         s.call(id);return true;

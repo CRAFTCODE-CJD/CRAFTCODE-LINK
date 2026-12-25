@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>CraftCodeLink.DeviceHost</AssemblyName>
+    <RootNamespace>CraftCodeLink.DeviceHostApp</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseAppHost>true</UseAppHost>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Default: project reference to the pinned CRAFTCODE-LINK fork in the
+         repository layout. build.ps1 overrides it with a temporary staging
+         copy so no obj/bin/Resources are ever written into the repository. -->
+    <HIDMaestroCoreProject Condition="'$(HIDMaestroCoreProject)' == ''">$(MSBuildThisFileDirectory)..\..\..\third-party-sources\HIDMaestro\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj</HIDMaestroCoreProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(HIDMaestroCoreProject)" />
+  </ItemGroup>
+
+</Project>

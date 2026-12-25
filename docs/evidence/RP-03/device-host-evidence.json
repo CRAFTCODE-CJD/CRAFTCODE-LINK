@@ -1,0 +1,310 @@
+{
+  "schema": "rp03-devicehost-evidence-v1",
+  "stage": "RP-03",
+  "date": "2026-12-23",
+  "project": "CRAFTCODE-LINK Remote Play 2.0",
+  "workingDirectory": "E:\\Voice and mesdg\\CRAFTCODE-LINK-RemotePlay\\work\\CRAFTCODE-LINK",
+  "baselineCommit": "596d9914b96d5813d2e40c430827719444621323",
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64 (10.0.19045)",
+    "node": "v26.15.0",
+    "dotnetSdk": "10.0.405",
+    "dotnetPath": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\dotnet10\\dotnet.exe",
+    "elevated": false,
+    "backendDecision": "HIDMaestro 2.4.2 runtime-only fork (third-party-sources/HIDMaestro) selected by owner; no alternatives connected"
+  },
+  "status": {
+    "nativeDeviceHostBuild": "PASS",
+    "nativeSelfTest": "PASS (11/11)",
+    "nodeDeviceHostTests": "PASS (16/16)",
+    "focusedTests": "PASS (114/114)",
+    "fullTestSuite": "PASS (831 tests, 828 pass, 0 fail, 3 skipped, exit 0)",
+    "inventory": "PASS (126 files + BUILD-INFO = 127 <= 128)",
+    "watchdogMeasured": "PASS (max 441.04 ms <= 500 ms with default 400 ms lease; 218.71 ms max with 180 ms lease)",
+    "realHidMaestroRuntime": "NOT RUN / BLOCKED (no driver, not elevated, no VM consent; HMContext never created)",
+    "productionSigningAndPackaging": "NOT RUN (RP-07/08; binaries only in temp, not in resources/app/bin or install-integrity)"
+  },
+  "constraints": {
+    "driverInstalled": false,
+    "certificatesOrTrustStoreChanged": false,
+    "servicesOrGameInputSvcChanged": false,
+    "registryChanged": false,
+    "hmContextCreated": false,
+    "createControllerOrDriverCalled": false,
+    "hmswdExecuted": false,
+    "packageJsonOrLockChanged": false,
+    "nodeModulesChanged": false,
+    "thirdPartyHidMaestroChanged": false,
+    "commitOrPush": false,
+    "backgroundProcessesLeft": false,
+    "binariesInRepoOrResourcesAppBin": false
+  },
+  "changedFiles": {
+    "created": [
+      {
+        "path": "native/virtual-input/DeviceHost/CraftCodeLink.DeviceHost.csproj",
+        "bytes": 1177,
+        "sha256": "7282602522339a95ce1b9a21ca0c14ca27d668aa78e1ec879d682db5175dfd89"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/HostProtocol.cs",
+        "bytes": 16730,
+        "sha256": "2bb86f20249e8c3f5349b5b56b4b29f3657eee51659ec25948aa797bdc46bf12"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/Backends.cs",
+        "bytes": 24361,
+        "sha256": "ab1692a49a82774501b973402dc92f6761f580fc66993c803657333adbbb6bec"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/HostEngine.cs",
+        "bytes": 32985,
+        "sha256": "8b501f34bd9de125bd7c8ba918da13955e5e595b6e4a7b8701b92fdef6c955e9"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/Program.cs",
+        "bytes": 9328,
+        "sha256": "e89f44d4413ba20a4ae3ff17ec248ba298cc81e1688c0d75875b7ec2627e82f6"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/SelfTest.cs",
+        "bytes": 41337,
+        "sha256": "cf7119c58bbece7b536b7fffd87b8ddeab8cf49ff089bf22d21b1019037b77cc"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/build.ps1",
+        "bytes": 7842,
+        "sha256": "58661510641e7fc22bdeb985f9c4f1b33bfc9d1f13a59c1cf874da99c4e529e0"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/run.ps1",
+        "bytes": 1341,
+        "sha256": "f63c03ec94ba0dfef3a245ccf8798362229b9487ab1cfb451c31519fa49a8e38"
+      },
+      {
+        "path": "native/virtual-input/DeviceHost/README_RU.md",
+        "bytes": 4960,
+        "sha256": "5949082ed5cea955e2d21ae2aad36ddb8b0ffaf6d9580a5ff853bcc45657b458"
+      },
+      {
+        "path": "src/play/device-host.cjs",
+        "bytes": 71715,
+        "sha256": "ce9397e9babe07bf7bdd51fdbf99b095241791c11fcb6f22565e9fba6dead5ca"
+      },
+      {
+        "path": "tests/device-host.test.cjs",
+        "bytes": 54540,
+        "sha256": "eb70aa961db1bef2d3c86ce112e4d6b082533e4f1efebe582f3627ba27b44581"
+      },
+      {
+        "path": "docs/RP-03_DEVICE_HOST_RU.md"
+      },
+      {
+        "path": "docs/evidence/RP-03/device-host-evidence.json"
+      },
+      {
+        "path": "docs/evidence/RP-03/README_RU.md"
+      }
+    ],
+    "modified": [
+      {
+        "path": "src/play/model/devices.cjs",
+        "change": "+logicalSlot/ownerEpoch passed to backend createDevice/arm/applyInput (3 call sites); MockDeviceBackend ignores extra fields; all existing play/model tests pass"
+      },
+      {
+        "path": "src/install-integrity.cjs",
+        "change": "+1 entry resources/app/src/play/device-host.cjs (125 -> 126; with BUILD-INFO.json = 127 <= 128)"
+      }
+    ],
+    "notChanged": [
+      "src/play/session.cjs",
+      "src/play/ipc.cjs",
+      "src/play/device.cjs",
+      "src/play/protocol.cjs",
+      "src/play/input-hub.cjs",
+      "src/play/input-profiles.cjs",
+      "src/diag/*",
+      "renderer",
+      "src/main.cjs",
+      "src/preload.cjs",
+      "package.json",
+      "package-lock.json",
+      "node_modules",
+      "third-party-sources/HIDMaestro"
+    ]
+  },
+  "build": {
+    "script": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\DeviceHost\\build.ps1",
+    "result": "BUILD OK, exit code 0",
+    "dotnetSdk": "10.0.405",
+    "stageRoot": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-build",
+    "outDir": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-out",
+    "forkStageRoot": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\third-party-sources\\HIDMaestro",
+    "nativeBuildSkipped": true,
+    "leftoverCompilerProcessesStopped": [],
+    "artifacts": [
+      {
+        "name": "CraftCodeLink.DeviceHost.dll",
+        "bytes": 81408,
+        "sha256": "19e704f34afd8fb7ef64cf7021020e87536e2dffa0a1a027086b21fc369bb994"
+      },
+      {
+        "name": "CraftCodeLink.DeviceHost.exe",
+        "bytes": 162304,
+        "sha256": "ab3a87035af37d04574e3ff08880a0737e38b4deef7af97ab649a59fe44c49df"
+      },
+      {
+        "name": "HIDMaestro.Core.dll",
+        "bytes": 3259904,
+        "sha256": "0edc0eee6e2685b6ec5824845aa721eadc53facc80e06be8b96a0e3a5d40dd9d"
+      },
+      {
+        "name": "Microsoft.Windows.SDK.NET.dll",
+        "bytes": 26341408,
+        "sha256": "c633ab241cd09846c2aa409f0bee2026962610404a7bf132c75cbd66b0e5a9f4"
+      },
+      {
+        "name": "WinRT.Runtime.dll",
+        "bytes": 528944,
+        "sha256": "bcf3a14e8712a90837fc5c0d8c8a24696af2bd7f74e9767597ec81ededfb23db"
+      }
+    ],
+    "note": "Artifacts stay only in %TEMP%\\opencode; no binaries copied into the repository."
+  },
+  "csharpSelfTest": {
+    "command": "dotnet %TEMP%\\opencode\\devicehost-out\\CraftCodeLink.DeviceHost.dll --selftest",
+    "exitCode": 0,
+    "summary": "SUMMARY passed=11 failed=0 total=11",
+    "passed": [
+      "protocol_and_info",
+      "frame_validation",
+      "lifecycle_identity",
+      "fencing_token_session",
+      "report_validation",
+      "slots_profiles_capacity",
+      "watchdog_manual_clock",
+      "watchdog_real_timer_bounded",
+      "emergency_and_shutdown",
+      "backend_faults_typed",
+      "real_backend_gate_without_context"
+    ],
+    "realBackendGate": {
+      "allowRealFalseResult": "NOT_AUTHORIZED / REAL_BACKEND_NOT_ALLOWED",
+      "allowRealTrueProbeStatus": "NEEDS_INSTALL",
+      "allowRealTrueCreateResult": "NEEDS_INSTALL / DRIVER_NOT_READY",
+      "hmContextCreated": false
+    }
+  },
+  "probeOnly": {
+    "command": "dotnet %TEMP%\\opencode\\devicehost-out\\CraftCodeLink.DeviceHost.dll --probe-only",
+    "exitCode": 0,
+    "readOnly": true,
+    "hmContextCreated": false,
+    "output": {
+      "readOnly": true,
+      "mode": "real",
+      "backend": "hidmaestro",
+      "status": "NEEDS_INSTALL",
+      "hmContextCreated": false,
+      "allowedProfiles": ["xbox-360-wired", "keychron-q6", "logitech-g502-hero"],
+      "hmProbeRun": true,
+      "sdkVersion": "2.4.2.0",
+      "architecture": "X64",
+      "driverInstalled": false,
+      "installedDriverVersion": null,
+      "embeddedDriverVersion": "2.4.2.2005",
+      "driverOutdated": false,
+      "signatureStatus": "NotSigned",
+      "testCertificateInTrustedStores": false,
+      "canInstallDriver": true,
+      "elevated": false,
+      "reason": "The HIDMaestro UMDF2 driver package is not installed."
+    },
+    "outputSha256": "6a71030e0efd159e3ea1063d705a79c2d4bd5f036fd1f497e4dd28337d590ed2"
+  },
+  "nodeTests": {
+    "checkScript": "Syntax OK: 478 JavaScript files.",
+    "deviceHost": {
+      "command": "node --test tests/device-host.test.cjs",
+      "tests": 16,
+      "pass": 16,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 1110,
+      "includesNativeSelfTest": true,
+      "includesNativeSpawnMockIntegration": true,
+      "includesRawPipeOversizeAndEof": true,
+      "coverage": [
+        "mock lifecycle create neutral -> apply -> neutralize(identity) -> reapply -> destroy",
+        "protocol validation unknown op/field/malformed/oversize/token/session/epoch/generation/profile/report/reserved hotkey",
+        "watchdog manual clock event neutralObserved/timing and lease replay rejection",
+        "emergencyStop latch/clear and shutdown(EOF) neutralization",
+        "backend faults typed + neutralization/fault recovery",
+        "slots 1..8 + XInput capacity physical 0 + 3 virtual",
+        "DeviceHostModelBackend with PlayCoordinator/DeviceManager pause/resume/revoke/stale/close",
+        "model XInput ceiling NO_SLOT without eviction and keyboard without XInput",
+        "DeviceHostClient fake transport correlation/fragments/queue/one-writer",
+        "DeviceHostClient stale id/malformed/oversize/extra-field fail-closed",
+        "DeviceHostClient timeout/exit typed error + kill/cleanup + no fallback",
+        "HidMaestroBackend typed NEEDS_INSTALL/INCOMPATIBLE preservation",
+        "launchSpec fixed argv only",
+        "native C# --selftest 11/11",
+        "native C# --mock spawned lifecycle/capacity/watchdog<=500ms/emergency",
+        "native C# --mock raw pipes oversize/unknown field/EOF exit 0"
+      ]
+    },
+    "focused": {
+      "command": "node --test tests/device-host.test.cjs tests/play-state-machines.test.cjs tests/input-hub.test.cjs tests/play-session.test.cjs tests/play-ipc.test.cjs tests/play-controller.test.mjs tests/diagnostics.test.cjs tests/library-package.test.cjs tests/install-integrity.test.cjs",
+      "tests": 114,
+      "pass": 114,
+      "fail": 0,
+      "skipped": 0
+    },
+    "full": {
+      "command": "node --test --test-concurrency=2 tests/*.test.cjs tests/*.test.mjs",
+      "tests": 831,
+      "pass": 828,
+      "fail": 0,
+      "skipped": 3,
+      "exitCode": 0,
+      "durationMs": 118737,
+      "skippedNames": [
+        "optional local archive imports without modifying original",
+        "optional local archive publishes, installs, moves twice and uninstalls without running its executable",
+        "native bridge exposes only loopback credentials and revocation closes its listener"
+      ],
+      "baselineBeforeRp03": "RP-02: tests 815, pass 812, fail 0, skipped 3; +16 RP-03 tests = 831"
+    }
+  },
+  "watchdogMeasure": {
+    "schema": "rp03-watchdog-measure-v1",
+    "method": "CraftCodeLink.DeviceHost --mock spawned via private pipes; Node performance.now() from apply reply to watchdog event callback; 3 runs per lease",
+    "runs": [
+      {"leaseMs": 180, "elapsedMs": 218.71, "eventOverdueMs": 23, "eventNeutralObserved": true, "stateAfter": "neutral", "under500ms": true},
+      {"leaseMs": 180, "elapsedMs": 211.95, "eventOverdueMs": 16, "eventNeutralObserved": true, "stateAfter": "neutral", "under500ms": true},
+      {"leaseMs": 180, "elapsedMs": 218.49, "eventOverdueMs": 25, "eventNeutralObserved": true, "stateAfter": "neutral", "under500ms": true},
+      {"leaseMs": 400, "elapsedMs": 437.87, "eventOverdueMs": 23, "eventNeutralObserved": true, "stateAfter": "neutral", "under500ms": true},
+      {"leaseMs": 400, "elapsedMs": 441.04, "eventOverdueMs": 26, "eventNeutralObserved": true, "stateAfter": "neutral", "under500ms": true},
+      {"leaseMs": 400, "elapsedMs": 437.5, "eventOverdueMs": 22, "eventNeutralObserved": true, "stateAfter": "neutral", "under500ms": true}
+    ],
+    "maxElapsedMs": 441.04,
+    "allUnder500ms": true,
+    "allNeutral": true
+  },
+  "inventory": {
+    "entries": 126,
+    "withBuildInfo": 127,
+    "limit": 128,
+    "added": ["resources/app/src/play/device-host.cjs"]
+  },
+  "blockedOrNotRun": [
+    "Real HIDMaestro driver runtime: HMContext construction, CreateController, SubmitState/SubmitKeyboard/SubmitMouse, OS enumeration, real neutral/identity, K+M Raw Input (only READY path; requires owner-approved disposable VM and driver install)",
+    "HM01-HM15 and A01-A17 VM/physical checks",
+    "Production signing (A04) and real distribution packaging of DeviceHost/HIDMaestro.Core",
+    "TerminateProcess hard-kill fail-safe proof (external lease or driver-side fail-safe)",
+    "Async HidMaestroBackend wired into synchronous PlayCoordinator/Electron scheduler (RP-04/06)",
+    "OS XInput slot enumeration and physical controller occupancy mapping for the real backend",
+    "Global Ctrl+Shift+F9 native hotkey -> DeviceHost emergencyStop wiring (RP-06)",
+    "Real backend fault injection (mock/fake only)"
+  ]
+}

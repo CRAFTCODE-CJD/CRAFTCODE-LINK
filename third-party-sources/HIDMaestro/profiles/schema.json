@@ -1,0 +1,755 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HIDMaestro Controller Profile",
+  "description": "Defines the identity and HID characteristics of a game controller for virtual device emulation.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "vendor",
+    "vid",
+    "pid",
+    "productString",
+    "type",
+    "connection"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Unique identifier slug (e.g. 'xbox-360-wired')"
+    },
+    "name": {
+      "type": "string",
+      "description": "Human-readable display name"
+    },
+    "vendor": {
+      "type": "string",
+      "description": "Manufacturer name"
+    },
+    "vid": {
+      "type": "string",
+      "description": "USB Vendor ID as hex string (e.g. '0x045E')"
+    },
+    "pid": {
+      "type": "string",
+      "description": "USB Product ID as hex string (e.g. '0x028E')"
+    },
+    "productString": {
+      "type": "string",
+      "description": "String returned by IOCTL_HID_GET_STRING (iProduct). This is what joy.cpl and games see."
+    },
+    "manufacturerString": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "String returned for manufacturer query (iManufacturer). Null if unknown."
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "gamepad",
+        "wheel",
+        "joystick",
+        "flightstick",
+        "hotas",
+        "arcadestick",
+        "pedals",
+        "mouse",
+        "keyboard",
+        "other"
+      ],
+      "description": "Device category. A mouse or keyboard profile delivers every input report in order, where a game controller sends the latest state, and gets no joy.cpl entry."
+    },
+    "connection": {
+      "type": "string",
+      "enum": [
+        "usb",
+        "bluetooth",
+        "wireless-adapter"
+      ],
+      "description": "Connection type this profile represents"
+    },
+    "bluetoothTransport": {
+      "enum": [ "classic", "le", null ],
+      "description": "v2.0.0, for connection 'bluetooth': the transport a real device of this kind uses, classic (BR/EDR, BTHENUM) or le (HID over GATT, BTHLEDevice). The devnode carries the hardware and compatible IDs a real device of that transport carries. Default classic."
+    },
+    "bluetoothVendorIdSource": {
+      "enum": [ "usb", "bluetooth", null ],
+      "description": "v2.0.0, for connection 'bluetooth': who assigned the VID, the USB-IF (usb, the default) or the Bluetooth SIG (bluetooth). It is the 0002 or 02 in front of the VID in the hardware IDs, 0001 or 01 for the SIG."
+    },
+    "descriptor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "HID report descriptor as a hex string (e.g. '05010905A101...'). Null if not yet captured."
+    },
+    "inputReportSize": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Length on the wire of the input report a data-only frame fills, in bytes, the report ID's byte included. The driver sends that report at this length. Null: the report's own length in the descriptor."
+    },
+    "dataReportId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^0x[0-9A-Fa-f]{2}$",
+      "description": "The input report a data-only frame (SubmitRawReport, and SubmitState's legacy path) fills and the driver sends it as, for a device where the SDK's own choice is wrong. The SDK lays out the first input report with gamepad fields, and for a keyboard or mouse the descriptor's first input report. Must name an input report the descriptor declares. Null: the SDK's choice."
+    },
+    "deviceDescription": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Device Manager display name of the device node (from vendor INF or Windows HID class). Null means use productString. This is what FriendlyName gets set to on the device node: on UMDF2 the root devnode, the xinputhid path's SWD parent and the XUSB companion. hidDeviceDescription and joystickName default to it."
+    },
+    "hidDeviceDescription": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The name the SDK gives the HID device node, the HID child under the device node and every node under it, which Windows.Gaming.Input reports for a UMDF2 controller. A profile whose real device's Windows.Gaming.Input name differs from its HID node's Device Manager name sets the Windows.Gaming.Input name. On USB/IP Windows names the HID node from its own INF. Null means deviceDescription, then productString."
+    },
+    "joystickName": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The name Game Controllers (joy.cpl) shows for the device. On both backends the SDK writes it as OEMName under HKLM\\SYSTEM\\CurrentControlSet\\Control\\MediaProperties\\PrivateProperties\\Joystick\\OEM\\VID_xxxx&PID_xxxx, the HID device's VID and PID (hidPid, else pid), while the virtual lives, where Windows writes the name of a real device of the identity, and puts back the value it found when the last virtual of the identity goes. Ignored for a keyboard, mouse or digitizer. Null means deviceDescription, then productString."
+    },
+    "replacesJoystickNames": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "The Game Controllers names earlier HIDMaestro releases wrote for this VID and PID. Windows copies the HKLM OEMName into the user's HKCU Joystick\\OEM\\VID_xxxx&PID_xxxx key the first time Game Controllers shows a device the user's key names nothing for, keeps the copy and reads it ahead of HKLM. A create of this profile, on either backend, deletes the user's OEMName for the VID and PID when it is exactly one of these names, the value alone, so Windows copies the current name again. A value that differs from every one, or one an active HMOemNameOverride holds, stays, and nothing is put back later. Ignored for a keyboard, mouse or digitizer. Null or empty means none."
+    },
+    "notes": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Implementation notes, caveats, or special behavior."
+    },
+    "nativeDescriptor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Record-keeping only: the descriptor read from the real device, kept verbatim beside the one the profile presents when the two differ. The loader reads it and no code uses it."
+    },
+    "layout": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Physical layout for consumer mapping/binding UIs: sticks, triggers, dpad, faceButtons, shoulderButtons, systemButtons, imu, haptics, etc. Bound to HMLayout (camelCase keys, case-insensitive)."
+    },
+    "buttonMap": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "integer"
+      },
+      "description": "Maps HMButton bit positions (array index) to descriptor button indices (value). Null = identity (Xbox layout). Sony profiles remap so A lands on Cross, X on Square, etc. -1 = this profile does not carry that button (the bit is dropped instead of falling through to identity). Values at or past the declared button count address the contiguous 1-bit vendor-page run that continues the button array, when the descriptor has one: the DualSense family declares 15 buttons then a 13x1-bit vendor field, and the Edge back paddles / Fn buttons live in its bits (value 16 = FnL 0x10 ... 19 = RB 0x80), matching where real firmware puts them without widening the descriptor."
+    },
+    "triggerButtons": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "integer"
+      },
+      "description": "Button indices that represent digital trigger clicks (LT/RT as buttons)."
+    },
+    "axisMap": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Maps HID usage (hex-string key) to a role name (e.g. 'leftTrigger'), overriding descriptor-derived axis roles. The names are leftStickX, leftStickY, rightStickX, rightStickY, leftTrigger and rightTrigger, in any case, each usage is named once and each name given to one usage: a key in another spelling of a usage already named, a name another usage has, or any other name, is refused."
+    },
+    "axisCenters": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "The wire value a descriptor-path axis carries at 0.5, by axis name (X, Y, Z, Rz and the other HMAxis names), for a device whose hosts read its sticks at rest somewhere other than the field's midpoint. Each value lies inside its field's logical range. The field runs from its logical minimum at 0 through the center at 0.5 to its logical maximum at 1, each half on its own slope, rounded once as a distance from the center. The two Luna profiles set it, because SDL reads a Luna stick byte of exactly 0x7F as zero."
+    },
+    "sdlMapping": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "SDL gamepad mapping body, everything after the GUID and name, trailing comma included. For pads SDL enumerates through DirectInput and has no database entry for, so it would otherwise expose them as roleless joysticks. Consumers prepend the runtime GUID and the profile name and call SDL_AddGamepadMapping."
+    },
+    "triggerMode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Descriptor trigger encoding hint (e.g. 'combined', 'separate'). Describes wire encoding, not DirectInput presentation."
+    },
+    "driverMode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "'xinputhid' binds Microsoft's xinputhid above the HID child. An alias for xinput.via 'xinputhid'."
+    },
+    "xinput": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "v2.0.0: how the device reaches XInput and what its XUSB companion answers. Absent, the presentation comes from driverMode or the identity defaults (profiles/models/identity-defaults.json). An empty object means no XInput.",
+      "properties": {
+        "via": {
+          "enum": [ "xusbCompanion", "xinputhid" ],
+          "description": "xusbCompanion: an XUSB companion devnode beside the HID device, as xusb22 presents a wired Xbox 360 pad. xinputhid: Microsoft's xinputhid binds above the HID child. Absent: no XInput."
+        },
+        "subType": {
+          "type": "string",
+          "description": "XINPUT_DEVSUBTYPE: gamepad (default), wheel, arcadeStick, flightStick, dancePad, guitar, guitarAlternate, drumKit, guitarBass, arcadePad, unknown, or a number 0 to 255 (decimal or 0x hex)."
+        },
+        "flags": {
+          "type": "array",
+          "items": { "enum": [ "ffb", "wireless", "voice", "pmd", "noNavigation" ] },
+          "description": "The 36-byte GET_CAPABILITIES flags. Default voice and pmd. Give them here or in capabilities.flags."
+        },
+        "battery": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": [ "disconnected", "wired", "alkaline", "nimh", "unknown" ] },
+            "level": { "enum": [ "empty", "low", "medium", "full" ] }
+          },
+          "description": "What GET_BATTERY_INFORMATION reports. Default wired, full."
+        },
+        "information": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [ "vid", "pid" ],
+          "properties": {
+            "vid": { "type": "string" },
+            "pid": { "type": "string" }
+          },
+          "description": "The IDs GET_INFORMATION and GET_INFORMATION_EX carry and the companion's hardware ID takes, when they differ from the HID child's."
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vid": { "type": "string" },
+            "pid": { "type": "string" },
+            "flags": {
+              "type": "array",
+              "items": { "enum": [ "ffb", "wireless", "voice", "pmd", "noNavigation" ] }
+            }
+          },
+          "description": "The IDs and flags of the 36-byte GET_CAPABILITIES reply, when they differ from the HID child's and the block's."
+        }
+      }
+    },
+    "driverPid": {
+      "type": [
+        "string",
+        "integer",
+        "null"
+      ],
+      "description": "Override PID reported to the driver/companion when it must differ from the HID-attribute PID."
+    },
+    "hidPid": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The PID the device's HID device reports in its attributes, hex as pid, when the HID device carries another PID than the device. Windows' GIP driver makes the HID device of every wired Xbox One and Series pad as 045E:02FF, whatever the pad's own PID, and XInput, DirectInput, hidapi and SDL read that PID. On UMDF2 the driver reports it. On both backends the joystickName and the GameInput table are written under it. The device node's hardware ID keeps pid or driverPid, and xinputhid binds there. Windows.Gaming.Input reads the HID device's IDs on UMDF2 and reports this PID there, where on USB/IP it reports the GIP device's, the pad's own. Null means pid."
+    },
+    "hidVersionNumber": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 65535,
+      "description": "The version the HID device reports in its attributes with hidPid, 0 for the HID device Windows' GIP driver makes. The UMDF2 driver reports it. On USB/IP Windows' own drivers make the HID device and give it its version, so the key does nothing there. Null means versionNumber."
+    },
+    "hidProductString": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "description": "The product string the HID device reports with hidPid. Windows names the HID device of every wired Xbox One and Series pad \"Controller (Xbox One For Windows)\". The UMDF2 driver reports it. On USB/IP Windows' own drivers make the HID device and name it, so the key does nothing there. Null means productString."
+    },
+    "versionNumber": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "HidD_GetAttributes VersionNumber override. Sony DS4 BT ships 0 so Chromium selects the BT report layout."
+    },
+    "sixaxisCompatible": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "v1.10.0: if true, the persona is a DualShock 3 presented the way Sony's sixaxis.sys and DsHidMini's SXS mode present one, which is what PCSX2 and RPCS3 read on Windows. Since v2.0.0 dualshock-3-full carries that form as data: its state block is the native 49-byte report, a layout builds the 12-byte joystick input report, a live feature report the report 0 reply, and its protocol folds report 0 output commands into the native output report that extendedOutputReport decodes. A profile outside the catalog with this key takes them from dualshock-3-full through its identity default. See profiles/sony/dualshock-3-full.json."
+    },
+    "inputDefaults": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Fixed on-wire byte overlays applied after report build (e.g. DS5 Edge activeProfile status byte). Each entry is { byte, value }."
+    },
+    "extendedReport": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Data-driven vendor-blob INPUT spec (Sony BT Report 0x31/0x11, Switch 2 Pro Report 0x09, DualShock 3 Report 0x01): { reportId, size, armOn, alwaysArmed, idleFrameIntervalMs, send, fields[] }. Drives VendorBlobCodec.EncodeInput. armOn lists the host reads or writes that switch the pad into this report. With alwaysArmed set the report goes out from the first frame, for firmware that streams it from power-on.",
+      "properties": {
+        "send": {
+          "type": "string",
+          "enum": [
+            "submit",
+            "clock"
+          ],
+          "description": "Issue #72: when the report goes out. submit, the default, sends each frame as the consumer submits it and repeats the last one every idleFrameIntervalMs while the consumer is quiet. clock sends one report every idleFrameIntervalMs on the device's own clock, carrying the consumer's latest frame, as a device with a firmware frame clock reports: a submit only replaces what the next report carries, and reaches the wire up to one period later. clock needs idleFrameIntervalMs and is refused beside stream, ports, a state block, protocol.input and on a keyboard or mouse."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/extendedField"
+          }
+        }
+      }
+    },
+    "extendedOutputReport": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Data-driven vendor-blob OUTPUT spec (rumble/lightbar/triggers): { reportId, size, fields[] }. Drives VendorBlobCodec.EncodeOutput/Decode.",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/extendedField"
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "string",
+      "enum": [
+        "umdf2",
+        "usbip"
+      ],
+      "description": "Issue #39: the device's default backend. Absent or 'umdf2': both backends present the device, and HIDMaestro's UMDF2 driver is the default where Windows installs it, the USB/IP backend elsewhere. 'usbip': the device has interfaces or a report path only the USB/IP backend presents, such as a composite USB persona's USB Audio Class interfaces, and it runs on the USB/IP backend on every machine. That transport is bundled inside HIDMaestro.Core.dll and deploys itself on first use, so a usbip profile needs nothing installed by hand. A property of the device, never a mode toggle on an existing profile: a program picks the backend of any other profile per create (HMBackend)."
+    },
+    "gip": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "type": "string",
+          "description": "A key of gipFunction.identities in profiles/models/gip-gamepad.json."
+        }
+      },
+      "required": ["identity"],
+      "description": "The identity of the GIP model (profiles/models/gip-gamepad.json) a profile presents on the USB/IP backend when it reaches XInput through xinputhid. On that backend the device is the GIP function: a gamepad that speaks the Gaming Input Protocol on one vendor interface, class FF/47/D0, which Windows gives its own GIP stack (dc1-controller.sys with xboxgip.sys above it), and whose HID child xinputhid.sys gives an XInput slot. The model holds the device, its start sequence and its messages, and the identity names the real pad whose Hello bytes, metadata and input report the device takes, with this profile's VID and PID. The UMDF2 backend does not read it. Valid only on a profile whose xinput presentation is xinputhid, and with no usbConfiguration."
+    },
+    "bluetoothHid": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "descriptor": {
+          "type": "string",
+          "description": "The pad's own HID report descriptor over Bluetooth as a hex string, as Windows' HID parser takes it."
+        },
+        "buttonMap": {
+          "type": ["array", "null"],
+          "items": { "type": "integer" },
+          "description": "Where each HMButton bit sits among this descriptor's buttons, as buttonMap says it for the profile's descriptor. Null for the buttons in order."
+        },
+        "axisMap": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "string" },
+          "description": "Which control each of this descriptor's axes is where the SDK's own reading of the usages is wrong, as axisMap says it for the profile's descriptor."
+        },
+        "versionNumber": {
+          "type": ["integer", "null"],
+          "description": "The device version the pad reports over Bluetooth, the revision in its hardware IDs. Null for the profile's versionNumber."
+        },
+        "productString": {
+          "type": ["string", "null"],
+          "description": "The product string the pad's HID device serves over Bluetooth. Null for the profile's productString."
+        }
+      },
+      "required": ["descriptor"],
+      "description": "For a Bluetooth pad that reaches XInput through xinputhid: the HID device the pad is over the air. Windows installs xinputhid for such a pad on the pad's transport node, above the HID driver (xinputhid.inf, sections Bth_Bus and Btle_Bus), and the pad's game controller collection sits below it as a plain HID device whose path carries &IG_. On the USB/IP backend the profile presents that arrangement: one HID interface with this descriptor and the profile's VID and PID, and xinputhid on the device's own transport node. XInput, Windows.Gaming.Input and SDL then read the profile's pad, wireless, by its own VID and PID. The UMDF2 backend does not read the block: there the profile's descriptor is the layout Windows' GIP driver gives xinputhid, and xinputhid binds the HID child."
+    },
+    "usbConfiguration": {
+      "type": "object",
+      "description": "Issue #39: the USB device this profile presents on the USB/IP backend, on any profile. With 'deviceDescriptor' and 'configurationDescriptor' it is authored: interfaces with alternate settings, isochronous endpoints, audio stream formats and channel roles. Without them it is a set of pins over the one HID interface the SDK derives from the profile's own descriptor and identity: 'busSpeed', 'attributes', 'maxPowerMilliamps', 'configurationValue', 'sharedSerial', 'microsoftOs', 'device' (bcdUsb, maxPacketSize0, bcdDevice), 'hid' (interfaceNumber, subClass, protocol, bcdHid, countryCode), 'inEndpoint' and 'outEndpoint' (address, maxPacketSize, interval), with 'outEndpoint': null for a device that has none. A pin that contradicts USB 2.0, HID 1.11 or the bus speed is refused at load at its JSON path. A profile with no usbConfiguration takes the derived device whole. A pin is a value read from a real device, with its source in notes. Shaped after the standard descriptor set so it can be authored from a real device's descriptor dump; see sdk/HIDMaestro.Core/Internal/UsbConfigurationSpec.cs for the field-level contract and profiles/sony/dualsense-composite.json for the authored example. Carries the wire truth verbatim: 'deviceDescriptor' (18-byte hex), 'configurationDescriptor' (full config blob hex, served byte-for-byte and cross-checked against the structured interfaces at create time), 'otherSpeedConfigurationDescriptor' (dual-speed devices only; its absence makes the backend stall Device_Qualifier and Other_Speed exactly as a single-speed real pad does), 'busSpeed' ('high' or 'full', the speed reported in the USB/IP import), and 'audioControls' (per feature unit: unitId, controlInterface, function, muteCur, and volumeMin/Max/Res/CurRaw as UAC1 s16 1/256-dB wire values, captured from a real pad's GET_MIN/MAX/RES/CUR exchanges, never invented). Issue #66: an interface of function 'vendor' may declare 'bulk' endpoints, which the backend serves for the persona that has a responder behind them (the Switch 2 Pro Controller) and stalls for any other. 'microsoftOs' carries the Microsoft OS 1.0 descriptors a device answers Windows with, as hex: 'string' (the 18 bytes read at string index 0xEE), 'extendedCompatId' and 'extendedProperties' (the feature descriptors a vendor request with wIndex 4 and 5 returns). With them Windows binds WinUSB to the interface they name with no driver install. A profile without the block stalls all three. An interface of function 'xusb' marks a device with no HID interface: its reports travel on an XUSB game controller interface, class 0xFF and subclass 0x5D ([MS-XUSBI] 2.2.4.3), which Windows gives its inbox XUSB driver, and the profile carries no 'descriptor': its extendedReport, with alwaysArmed, is the report the device sends. That interface's interrupt IN endpoint sends it and its interrupt OUT endpoint takes the output reports. The device answers GET_REPORT(Input) and SET_REPORT(Output), stalls the HID class's other requests, and may leave 'extendedProperties' out, a request it then stalls. The usbFunction of profiles/models/xusb-companion.json is a worked example: it is the device every profile whose xinput.via is 'xusbCompanion' presents on this backend, and a usbConfiguration of pins on such a profile is refused, as the function has no derived HID interface to pin. An interface of function 'gip' marks a device with no HID interface whose messages travel on a GIP data interface, class 0xFF, subclass 0x47, protocol 0xD0 (Microsoft's GIP specification H001419, table 36), which Windows gives its inbox GIP driver. The profile carries no 'descriptor' and builds every message it sends from its stateBlock, inputReports and protocol. The interface stalls every class request, and the device may leave 'extendedProperties' out. profiles/microsoft/xbox-one-s-full.json is the authored example. Every profile that names no interface 'xusb' or 'gip' needs a HID interface and a 'descriptor'."
+    },
+    "deviceModelFrom": {
+      "type": ["string", "null"],
+      "description": "v2.0.0: the device model the profile takes, by name, for the groups its own keys leave empty: the answers (featureStubs, valueSources), the protocol and the presentation (driverPid). It names a model the SDK carries (profiles/models), a model in the models folder of a directory a program loads, or a catalog profile. A name nothing holds, a named profile with no model, or a model that does not fit the profile's descriptor leaves the model the profile's identity gives it, and HMProfile.DeviceModelProblem says why."
+    },
+    "deviceModel": {
+      "type": ["string", "null"],
+      "description": "v2.0.0: \"none\" takes no model by name or by the profile's identity, by the author's choice. The profile's own keys still apply. Refused beside deviceModelFrom, and the one value it takes is \"none\"."
+    },
+    "featureStubs": {
+      "type": "object",
+      "description": "v2.0.0: the answers the device gives to GET_REPORT(Feature), one entry each in 'reports', on either backend. An entry is { id, size, data, patch, comment } and these keys: message { onReport, at, value } makes it answer only while the last SET on report onReport carried value (hex) at byte at, counted with the report ID byte. A param { at, value } narrows a message entry to one parameter byte, and an entry with an exact param is tried before one without. A pages list gives the answers a message entry gives in turn, the last repeating until a SET on onReport starts them again. A sizes list gives the lengths an answer comes in, served at the largest that fits the request. A minLength stalls a request shorter than it. An echo of true answers a message entry with the bytes of the SET it follows. A replyHead of 'requestReportId' puts the request's report ID in byte 0. A crc32 { seed } ends the answer with a CRC-32 over the seed and the answer's other bytes. A notify of true publishes the read to the program. Without notify an answer publishes on the usbip backend, as every answered GET did through v1.12.0, and does not on UMDF2. A GET is answered by a message entry whose message and param match, then one whose message matches, then a plain entry for its report ID, and else it stalls, as real hardware does for a request it does not implement. On a descriptor without report IDs every GET and SET is report 0. patch lists per-controller bytes, each { at, length, encoding, source, key, add }, where encoding is uint8, uint16-le, uint32-le, ascii or ascii-decimal and source is index, serial, instanceSerial or a valueSources name. instanceSerial (v2.0.2) is the answer's own captured text, printable ASCII ending in a digit run, kept for serial variant 0 (a keyless controller at index 0) and varied by any other variant as a captured USB serial is, also on a profile whose sharedSerial keeps its USB serial unvaried. Its encoding is ascii, with no add or key. A model the profile takes by name or identity can carry the table instead (deviceModelFrom). The table-level match and messageByte of v1.x still load and expand to message entries. The steamFirmwareStamp key of v1.9.1 to v1.12.0 is refused: its stamp is a patch from a keyedHexFile value source. Limits: 64 entries, 64 bytes an answer, 16 pages, 4 reports carrying messages. See sdk/HIDMaestro.Core/Internal/Usbip/FeatureStubTable.cs, the Valve composites and profiles/models."
+    },
+    "protocol": {
+      "type": "object",
+      "description": "The device's protocol (docs/design/data-driven-devices.md, mechanism 3): registers (state), counters, memory images, the input endpoint and its clock, the commands and their rules, replies, decoders, halt, setProtocol, getStatus, getReport and the command log. A usbip device runs it on its endpoints. On a UMDF2 device the SDK runs it behind the HID driver: its commands are the output reports the driver hands on (source outputReport), its reports and replies are input reports the HID descriptor declares, each at its declared length, and an endpoint, bulk replies, halt, setProtocol, getStatus and getReport are refused. A value the load refuses is named by its JSON path."
+    },
+    "stateBlock": {
+      "type": "object",
+      "description": "The state a device that builds its own reports takes at SubmitState (mechanism 2): its size in bytes and its fields, in extendedReport's field vocabulary. A raw submit on such a device is a state block of this size.",
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "fields": {
+          "type": "array"
+        }
+      }
+    },
+    "inputReports": {
+      "type": "array",
+      "description": "The reports a device builds from its state block (mechanism 2), each a layout: name, reportId, size, a while condition on the protocol's registers, send (clock, change or submit) and a program of ops (const, copy, bits, xor, swap16, field, lookup, hat8, pack12, counter, when). Two layouts may share a report ID only when their conditions cannot hold together."
+    },
+    "liveFeatureReports": {
+      "type": "array",
+      "description": "Feature reports a device builds from its state block when the host reads them (mechanism 2): reportId, size and a program."
+    },
+    "stream": {
+      "type": "object",
+      "description": "The idle repeat: the consumer's last frame sent again one period after the last frame went out, as the real device reports at rest. Replaces extendedReport.idleFrameIntervalMs, which still loads as a stream of that whole-millisecond period. A profile sets one of the two.",
+      "required": [
+        "periodMs"
+      ],
+      "properties": {
+        "periodMs": {
+          "type": "number",
+          "minimum": 0.125,
+          "maximum": 60000,
+          "description": "The period in milliseconds, fractions allowed (1.25 for a DualSense over Bluetooth)."
+        },
+        "periodRegister": {
+          "type": "object",
+          "description": "A protocol register the host sets the period through, times unitMs. While it holds 0 the period is periodMs.",
+          "required": [
+            "name",
+            "unitMs"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "unitMs": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "while": {
+          "description": "A condition on the protocol's registers the repeat runs under, in the condition grammar: a string, or a list of terms that must all hold.",
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "timestamps": {
+          "enum": [
+            "hold",
+            "advance"
+          ],
+          "description": "hold, the default, repeats the frame's sensor timestamp. advance moves it on by the time since the frame, as the real device's clock does."
+        }
+      }
+    },
+    "valueSources": {
+      "type": "object",
+      "description": "v2.0.0: named per-controller values the patches of featureStubs read, beside the built-in index (the transport index) and serial (the serial the device serves). Each is { kind, roots, path }. The one kind, keyedHexFile, reads a KEY:HEX line of the file at path under the first of roots whose folder exists: a root is { registry: 'HKCU\\\\...' or 'HKLM\\\\...', value } naming a folder, or { knownFolder, path }. The key matches a whole line's key, an optional 0x and one to eight hex digits follow, and zero or an absent key leaves the captured bytes. The file is read when an answer is asked for, through a cache keyed on its last write time and length. Only valid with backend 'usbip': on UMDF2 the driver serves the answers without calling the SDK. steam-controller-2's steamUpdater source is Steam's hardwareupdater.cfg."
+    }
+  },
+  "$defs": {
+    "extendedField": {
+      "type": "object",
+      "description": "One field of a vendor-blob report, the codec's vocabulary (sdk/HIDMaestro.Core/Internal/VendorBlobProgram.cs). Every normalized value is written as min + RoundHalfEven(v' x (max - min)) in double, v' the clamped input or 1 minus it with invert. A key a type ignores is refused when a create compiles the profile.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "uint8",
+            "uint8-axis",
+            "uint8-trigger",
+            "uint8-rolling",
+            "uint8-pressure",
+            "uint8-battery",
+            "uint8-level-map",
+            "int16-le",
+            "int16-axis",
+            "int16-pad",
+            "int16-pad-or-stick",
+            "uint16-le",
+            "uint16-trigger",
+            "uint16-pressure",
+            "uint10-be",
+            "uint32-le",
+            "uint32-rolling",
+            "touchpad-finger",
+            "bitfield",
+            "hat-octant",
+            "button-mask",
+            "rgb24",
+            "bytes-passthrough",
+            "bytes-zero",
+            "crc32-le",
+            "stick12-pair",
+            "packed-uint"
+          ],
+          "description": "The field's wire form. In an output report, OutputDecoded carries a decoded field boxed as its type says: uint8, uint8-rolling, hat-octant and packed-uint box byte, uint8-axis and uint8-trigger box float, button-mask boxes List<string> of the pressed names, rgb24 boxes byte[3] and bytes-passthrough byte[]. No other type is decoded. packed-uint is an output type only. ds3-battery is refused: write uint8-level-map with its table."
+        },
+        "byte": {
+          "type": "integer",
+          "description": "The byte the field is written at, the report ID's byte 0 included."
+        },
+        "bytes": {
+          "type": "string",
+          "description": "A byte range such as \"3-8\", for rgb24, bytes-passthrough, bytes-zero and crc32-le."
+        },
+        "bits": {
+          "type": "string",
+          "description": "A bit range such as \"0-3\" inside the byte, for bitfield, uint8-battery, hat-octant and button-mask."
+        },
+        "semantic": {
+          "type": "string",
+          "description": "The SDK value an input field reads, or the name an output field is reported under."
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "One name per bit: an HMButton name, \"#n\" for HMButton bit n, LT_DIGITAL, RT_DIGITAL, DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, LEFTPAD_TOUCH, RIGHTPAD_TOUCH, or \"_\" for an unused bit. A bitfield names flags."
+        },
+        "center": {
+          "type": "integer",
+          "description": "uint8-axis: the wire value at rest, the range then running center - 127 to center + 127. uint10-be: the wire value at zero. int16-le: the wire value at zero, 0 to 65535, so 32768 writes offset binary."
+        },
+        "min": {
+          "type": "integer",
+          "description": "The wire value at the SDK's 0 for uint8-axis, uint8-trigger, stick12-pair, int16-axis, int16-pad-or-stick's stick and uint16-trigger, and of uint16-pressure at pressure 0. Defaults to 0, or -32767 for the signed axes. Input reports only: an output field refuses it."
+        },
+        "max": {
+          "type": "integer",
+          "description": "The wire value at the SDK's 1, and of uint16-pressure at pressure 1, which a contact at pressure 0 also sends. Defaults to 255, 4095 or 32767 by the type's width. Required on uint16-trigger and uint16-pressure, where v1 wrote 32767 without it: give 32767 for v1's bytes or 65535 for the full width. Input reports only: an output field refuses it."
+        },
+        "invert": {
+          "type": "boolean",
+          "description": "The wire axis grows the other way from the SDK's, which runs 0 at the left and the top: on every axis and trigger type, the Y half of stick12-pair, and uint10-be. Required on an int16-axis, int16-pad or int16-pad-or-stick field of a Y semantic, which v1 negated without it: give true for v1's bytes. An output field takes it on uint8-axis only."
+        },
+        "scale": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ],
+          "description": "int16-le of a calibrated source (accelGX to gyroDpsZ): counts per g or per degree per second, a number or an exact ratio [13371, 936]. In a packed-uint part, the value's factor."
+        },
+        "negate": {
+          "type": "boolean",
+          "description": "With scale: the calibrated value negated before it is scaled."
+        },
+        "repeat": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "With scale: [count, stride], the field written count times, stride bytes apart."
+        },
+        "dpad": {
+          "type": "string",
+          "enum": [
+            "resolved"
+          ],
+          "description": "button-mask with DPAD_* names, hat-octant: the d-pad from HatDegrees, then HatHundredths, then HatRaw, then Hat. Input reports only."
+        },
+        "triggerThreshold": {
+          "type": "object",
+          "properties": {
+            "max": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "The counts of a full pull."
+            },
+            "at": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The count at which the bit sets, 1 to max."
+            }
+          },
+          "required": [
+            "max",
+            "at"
+          ],
+          "additionalProperties": false,
+          "description": "button-mask with LT_DIGITAL or RT_DIGITAL: each trigger bit is set while the trigger's value on a scale of max counts, RoundHalfEven(c x max) with c clamped to 0..1 and a NaN read as 0, is at least at. Without it a bit sets at the first count of an 8-bit trigger, max 255 and at 1. The bit keeps no state from one report to the next. Input reports only."
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 11,
+          "maxItems": 11,
+          "description": "uint8-level-map: the byte for each battery level from 0 to 10."
+        },
+        "chargingValue": {
+          "type": "integer",
+          "description": "uint8-level-map: the byte while charging."
+        },
+        "fullValue": {
+          "type": "integer",
+          "description": "uint8-battery: the level bits while full. uint8-level-map: the byte while full, ahead of chargingValue."
+        },
+        "parts": {
+          "type": "array",
+          "description": "packed-uint: the parts. Each part's value is assembled from its pieces, lowest first, in each frame, and the largest frame's value, plus offset, maps to 0 outside range and otherwise to itself times scale, rounded down or to nearest and clamped to 0..255. The field is the largest part's value, boxed as byte.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pieces": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "count": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "description": "Bit groups: a bit offset from the report's first byte, its ID included, and a width. At most 32 bits in all."
+              },
+              "frames": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "[count, stride]: the pieces read in count frames, stride bytes apart."
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "range": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "scale": {
+                "oneOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                ]
+              },
+              "round": {
+                "type": "string",
+                "enum": [
+                  "down",
+                  "nearest"
+                ]
+              }
+            }
+          }
+        },
+        "scope": {
+          "type": "object",
+          "description": "crc32-le: the prefix bytes and the report bytes from and to the CRC covers."
+        },
+        "initial": {
+          "type": "integer"
+        },
+        "stride": {
+          "type": "integer"
+        },
+        "neutralValue": {
+          "type": "integer"
+        },
+        "divisor": {
+          "type": "integer"
+        },
+        "clock": {
+          "type": "string",
+          "enum": [
+            "accumulate"
+          ],
+          "description": "uint16-le, uint32-le sensorTimestamp: the field carries the codec's accumulator over divisor, modulo its width. The accumulator counts the controller's clock in 1/3 microsecond ticks until the first nonzero consumer stamp and the consumer's stamps from then on, adds the report's idleFrameIntervalMs for a stamp that restarted or ran backward, and the clock's time for a stamp of 0. It needs idleFrameIntervalMs."
+        },
+        "resolution": {
+          "type": "integer"
+        },
+        "sourceResolution": {
+          "type": "integer"
+        },
+        "comment": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

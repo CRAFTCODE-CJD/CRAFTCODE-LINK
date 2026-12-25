@@ -1,0 +1,134 @@
+{
+  "mode": "stress",
+  "status": "PASS",
+  "exitCode": 0,
+  "fixture": "synthetic-test-fixture",
+  "iterations": 100,
+  "expectedSubmits": 1100,
+  "submitted": 1100,
+  "submitFailures": 0,
+  "steps": [
+    {
+      "name": "stress.submits",
+      "status": "PASS",
+      "detail": "iterations=100; submits=1100; failed=0"
+    },
+    {
+      "name": "stress.neutral_final",
+      "status": "PASS",
+      "detail": "neutral gamepad/keyboard/mouse after the stress loop"
+    }
+  ],
+  "observer": {
+    "baseline": {
+      "xinputConnectedCount": 0,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 58,
+        "matches": {
+          "hidmaestro": 0,
+          "xbox360_045E_028E": 0,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    },
+    "during": {
+      "xinputConnectedCount": 1,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": true,
+          "subtype": 1
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 65,
+        "matches": {
+          "hidmaestro": 1,
+          "xbox360_045E_028E": 2,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    },
+    "afterDispose": {
+      "xinputConnectedCount": 0,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 58,
+        "matches": {
+          "hidmaestro": 0,
+          "xbox360_045E_028E": 0,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    }
+  },
+  "rawReportOrDescriptorSubmitted": false,
+  "keyCodesOrCoordinatesLogged": false
+}

@@ -1,0 +1,291 @@
+{
+  "mode": "poc",
+  "status": "PASS",
+  "fixture": "synthetic-test-fixture",
+  "consent": "operator approved disposable VM via --vm-poc-approved and HM_POC_VM=1",
+  "exitCode": 0,
+  "gates": {
+    "vmPocApprovedFlag": true,
+    "hmPocVmEnv": true,
+    "probeChecked": true,
+    "probeStatus": "READY",
+    "probing": "HMReadOnlyProbe.GetInfo()",
+    "hmContextCreated": true,
+    "deviceCreationAttempted": true
+  },
+  "profileIds": [
+    "xbox-360-wired",
+    "keychron-q6",
+    "logitech-g502-hero"
+  ],
+  "syntheticSequences": "A/B/X/Y, shoulders, sticks/triggers extrema/center, d-pad 8 ways + None, short press/release, keyboard keys/modifiers, mouse 5 buttons/wheel/pan/deltas, neutral, repeated neutral",
+  "rawReportOrDescriptorSubmitted": false,
+  "keyCodesOrCoordinatesLogged": false,
+  "steps": [
+    {
+      "name": "context.runtime_only_default",
+      "status": "PASS",
+      "detail": "HMContext(HMBackend.Umdf2) defaults to RuntimeOnly; no prewarm, staging, claim or service change"
+    },
+    {
+      "name": "profiles.load_allowlist_only",
+      "status": "PASS",
+      "detail": "LoadDefaultProfiles() loads exactly the three allowlisted profiles"
+    },
+    {
+      "name": "profiles.lookup_pad_keyboard_mouse",
+      "status": "PASS",
+      "detail": "xbox-360-wired, keychron-q6, logitech-g502-hero"
+    },
+    {
+      "name": "resolve_backend.umdf2",
+      "status": "PASS",
+      "detail": "ResolveBackend(profile, HMBackend.Umdf2) == Umdf2 for all three"
+    },
+    {
+      "name": "create.pad",
+      "status": "PASS",
+      "detail": "backend=Umdf2; identityKey=link-poc-pad; transportIndex=0"
+    },
+    {
+      "name": "create.keyboard",
+      "status": "PASS",
+      "detail": "backend=Umdf2; identityKey=link-poc-kbd; transportIndex=1"
+    },
+    {
+      "name": "create.mouse",
+      "status": "PASS",
+      "detail": "backend=Umdf2; identityKey=link-poc-mouse; transportIndex=2"
+    },
+    {
+      "name": "pad.neutral.initial",
+      "status": "PASS",
+      "detail": "synthetic neutral: sticks centered, triggers released, no buttons, hat None"
+    },
+    {
+      "name": "pad.buttons.a_b_x_y",
+      "status": "PASS",
+      "detail": "A, B, X, Y individually and together, then release"
+    },
+    {
+      "name": "pad.shoulders",
+      "status": "PASS",
+      "detail": "left/right shoulder buttons, then release"
+    },
+    {
+      "name": "pad.sticks.extrema_center",
+      "status": "PASS",
+      "detail": "left/right stick extrema and center (0.0 / 0.5 / 1.0)"
+    },
+    {
+      "name": "pad.triggers.extrema_center",
+      "status": "PASS",
+      "detail": "left/right triggers full, released, half"
+    },
+    {
+      "name": "pad.dpad.all_directions",
+      "status": "PASS",
+      "detail": "all 8 hat directions, then None"
+    },
+    {
+      "name": "pad.short_press_release",
+      "status": "PASS",
+      "detail": "synthetic fixture timing: A held 120 ms, then released"
+    },
+    {
+      "name": "pad.neutral.final",
+      "status": "PASS",
+      "detail": "neutral snapshot"
+    },
+    {
+      "name": "kbd.single_key",
+      "status": "PASS",
+      "detail": "one synthetic key press, then release (key code not logged)"
+    },
+    {
+      "name": "kbd.modifier_and_keys",
+      "status": "PASS",
+      "detail": "shift modifier + two synthetic keys, then release"
+    },
+    {
+      "name": "kbd.modifiers_ctrl_alt",
+      "status": "PASS",
+      "detail": "two left modifiers + one synthetic key, then release"
+    },
+    {
+      "name": "kbd.rollover_six_keys",
+      "status": "PASS",
+      "detail": "6-key report capacity + modifier, then release"
+    },
+    {
+      "name": "kbd.neutral",
+      "status": "PASS",
+      "detail": "empty keys and no modifiers"
+    },
+    {
+      "name": "mouse.buttons.five",
+      "status": "PASS",
+      "detail": "five standard buttons one by one, together, then released"
+    },
+    {
+      "name": "mouse.wheel.positive_negative",
+      "status": "PASS",
+      "detail": "wheel +1 and -1 detents, then zero"
+    },
+    {
+      "name": "mouse.pan.positive_negative",
+      "status": "PASS",
+      "detail": "bounded Pan +1/-1 (logitech-g502-hero descriptor declares no AC Pan field; the SDK ignores Pan for that profile)"
+    },
+    {
+      "name": "mouse.delta.positive_negative",
+      "status": "PASS",
+      "detail": "relative X/Y deltas of both signs (values not logged), then zero"
+    },
+    {
+      "name": "mouse.neutral",
+      "status": "PASS",
+      "detail": "all buttons released, X/Y/Wheel/Pan zero"
+    },
+    {
+      "name": "neutral.repeat_idempotent",
+      "status": "PASS",
+      "detail": "repeated neutral for gamepad/keyboard/mouse: no held input, zero motion/scroll"
+    },
+    {
+      "name": "identity.unchanged_after_neutral",
+      "status": "PASS",
+      "detail": "IdentityKey and Backend unchanged after all neutral submits"
+    },
+    {
+      "name": "controllers.dispose",
+      "status": "PASS",
+      "detail": "Dispose the gamepad, keyboard and mouse controllers (own devices only)"
+    },
+    {
+      "name": "identity.reissue_same_key",
+      "status": "PASS",
+      "detail": "dispose then create again with the same identityKey: same key and backend; neutral accepted"
+    },
+    {
+      "name": "context.dispose",
+      "status": "PASS",
+      "detail": "HMContext.Dispose after all own controllers were released"
+    }
+  ],
+  "summary": {
+    "passed": 30,
+    "failed": 0,
+    "info": 0
+  },
+  "observer": {
+    "baseline": {
+      "xinputConnectedCount": 0,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 58,
+        "matches": {
+          "hidmaestro": 0,
+          "xbox360_045E_028E": 0,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    },
+    "during": {
+      "xinputConnectedCount": 1,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": true,
+          "subtype": 1
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 65,
+        "matches": {
+          "hidmaestro": 1,
+          "xbox360_045E_028E": 2,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    },
+    "afterDispose": {
+      "xinputConnectedCount": 0,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "pnp": {
+        "available": true,
+        "presentTotal": 58,
+        "matches": {
+          "hidmaestro": 0,
+          "xbox360_045E_028E": 0,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "rawInputCounts": null
+    }
+  }
+}

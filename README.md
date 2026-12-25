@@ -74,15 +74,15 @@ Screen sharing adjusts quality to real network and encoder conditions; screen-au
 
 For a private playtest, invite friends to a LINK room. Select **Play together → Choose game**, pick the game window and decide whether to share game audio. Guests can watch without installing the game or receiving its files.
 
-Press **Shift + Backquote** (above Tab) in the selected game to invite a friend to the room. Offer a turn separately by choosing a friend, seat and controls. The guest accepts while watching. A green border indicates control. Press **F** to toggle full screen. In exclusive full screen, the panel may be unavailable. Use Play together in the room instead. The host can press **Ctrl + Shift + F9** to stop control. The guest can press **Esc** to give it back. Stop sharing and leave the call separately.
+Press **Shift + Backquote** (above Tab) in the selected game. The panel and in-game overlay let you invite a friend to the room and show the roster; **F** toggles full screen. In exclusive full screen, the panel may be unavailable; use Play together in the room instead. The host can press **Ctrl + Shift + F9** to stop system input. Stop sharing and leave the call separately.
 
-Minimizing the game releases inputs and keeps seats reserved until the host switches back. If sharing was stopped, choose **Resume sharing** and pick the same window again. Guests can press **P** to pause their own input and select **Resume** to return. Both sides need pause support. Switching games, revoking control or losing the connection requires a new invitation.
+Remote control in Remote Play 2.0 uses system input only: a controller, keyboard and mouse become ordinary Windows devices through HIDMaestro, and the game needs no modification or **SDK**. The old window method with eight keys and the LINK receiver were fully removed; legacy clients receive a refusal and must update Remote Play. While the system driver is not installed, the panel honestly shows **NEEDS_INSTALL** and grants no control.
 
-**Play together is in beta.** Under **Customize** you can create local game profiles, remap a button, tune stick dead zones and show a small live controller during your turn. The last selected profile is remembered. Choose the appropriate profile when you change games.
+**Play together is in beta.** Under **Customize** you can create local game profiles, remap a button and tune stick dead zones. The last selected profile is remembered. Choose the appropriate profile when you change games.
 
-Check the live controller diagram or the 104/105-key keyboard in **Settings → Stream → Test controls**. **Button layout** in an invitation opens the same local test. Changing the diagram does not remap inputs. Press Esc to return.
+Check the live controller diagram or the 104/105-key keyboard in **Settings → Stream → Test controls**. **Button layout** opens the same local test. Changing the diagram does not remap inputs. Press Esc to return.
 
-In games that accept window key events, guests can map a controller to the offered keys. Separate controller slots require [game integration](native/play/sdk/README.md). Before a call, guests can select **Settings → Stream → Restart for gaming** to request shorter buffering for all incoming video for one launch. Restart normally if video stutters or audio drifts. [Demo](src/renderer/assets/tutorials/play.mp4) · [Test coverage (Russian)](docs/REMOTE_PLAY_QA_RU.md).
+Before a call, guests can select **Settings → Stream → Restart for gaming** to request shorter buffering for all incoming video for one launch. Restart normally if video stutters or audio drifts. [Demo](src/renderer/assets/tutorials/play.mp4) · [Test coverage (history, Russian)](docs/REMOTE_PLAY_QA_RU.md) · [SDK removal, RP-07](docs/RP-07_SDK_REMOVAL_RU.md).
 
 ## Play together with Game LAN
 

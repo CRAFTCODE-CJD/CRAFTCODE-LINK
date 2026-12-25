@@ -1,0 +1,99 @@
+{
+  "started": true,
+  "ok": true,
+  "packaged": true,
+  "exe": "out/CRAFTCODE-LINK-0.9.1-win-x64-rp08/CRAFTCODE-LINK.exe",
+  "profile": "rp08-pkg-my0nnbwqpusb",
+  "startedAt": "2026-12-23T21:38:49.227Z",
+  "errors": [],
+  "steps": [
+    {
+      "check": "launched",
+      "version": "0.9.1"
+    },
+    {
+      "check": "tabs-present",
+      "playButton": {
+        "exists": true,
+        "text": "Играть вместе",
+        "hidden": true
+      },
+      "diagnosticsTab": {
+        "exists": true,
+        "text": "Диагностика"
+      }
+    },
+    {
+      "check": "play-panel-opened-from-event",
+      "tabs": [
+        "Игровая сессия",
+        "Мои устройства",
+        "Участники"
+      ],
+      "noRoomVisible": true
+    },
+    {
+      "check": "diagnostics-start-marker-stop-zip",
+      "entries": 10,
+      "events": 6,
+      "metrics": 2,
+      "redaction": {
+        "secretInZip": false,
+        "checked": true
+      }
+    }
+  ],
+  "ui": {
+    "playButton": {
+      "exists": true,
+      "text": "Играть вместе",
+      "hidden": true
+    },
+    "diagnosticsTab": {
+      "exists": true,
+      "text": "Диагностика"
+    },
+    "hotkeyStatus": "Активна: Shift + Ё. Открывает и закрывает панель и не запускает показ.",
+    "driverStatus": "HIDMaestro: Не установлен (NEEDS_INSTALL). Системный ввод Remote Play 2.0 не подключён в этой сборке; старый оконный ввод удалён.",
+    "playTabs": [
+      "Игровая сессия",
+      "Мои устройства",
+      "Участники"
+    ],
+    "playNoRoomVisible": true,
+    "state": "ready",
+    "feedback": "Запись остановлена. Отчёт готов.",
+    "reportInfo": "Последний отчёт: LINK_DIAG_20261223_213852_abcdef01.zip · 7,5 КиБ · SHA-256 177687eed309f577…",
+    "diagExportEnabled": true
+  },
+  "redaction": {
+    "secretInZip": false,
+    "checked": true
+  },
+  "cleanup": {
+    "appClosed": true,
+    "profileRemoved": true
+  },
+  "userDataBeforeCleanup": "%APPDATA%\\CRAFTCODE LINK\\profiles\\rp08-pkg-my0nnbwqpusb",
+  "version": "0.9.1",
+  "report": "LINK_DIAG_20261223_213852_abcdef01.zip",
+  "correlationId": "abcdef0123456789",
+  "partial": false,
+  "complete": true,
+  "entries": [
+    "README_RU.txt",
+    "SUMMARY_RU.md",
+    "checksums.sha256",
+    "events/events-0001.jsonl",
+    "manifest.json",
+    "markers.jsonl",
+    "metrics/metrics.jsonl",
+    "snapshots/end.json",
+    "snapshots/start.json",
+    "summary.json"
+  ],
+  "events": 6,
+  "metrics": 2,
+  "checksums": true,
+  "finishedAt": "2026-12-23T21:38:52.918Z"
+}

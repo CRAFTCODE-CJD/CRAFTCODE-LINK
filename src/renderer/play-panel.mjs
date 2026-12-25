@@ -1,23 +1,24 @@
 import {language} from './locale.mjs';
-import {armGameSurface} from './play-input.mjs';
 import {controllerPicker} from './play-controller.mjs';
-import {controllerFigure} from './input-diagrams.mjs';
 
 const t=(ru,en)=>language==='en'?en:ru;
-const title=t('Играть вместе','Play together');
 const labels={
-  pointer:t('Мышь · левая и правая кнопки','Mouse · left and right buttons'),
-  actions:t('Стрелки, пробел, Enter, Home и End','Arrows, Space, Enter, Home and End'),
-  both:t('Мышь и клавиши','Mouse and keys'),
-  pad:t('Геймпад','Controller')
+  pad:t('Геймпад','Controller'),
+  keyboard:t('Клавиатура','Keyboard'),
+  mouse:t('Мышь','Mouse')
 };
-const details={...labels,both:t('Обе кнопки мыши, стрелки, пробел, Enter, Home и End','Both mouse buttons, arrows, Space, Enter, Home and End')};
+const details={
+  pad:t('Системный геймпад HIDMaestro · игра не требует SDK.','HIDMaestro system controller · the game needs no SDK.'),
+  keyboard:t('Системная клавиатура (полный разрешённый ввод).','System keyboard (full permitted input).'),
+  mouse:t('Системная мышь (кнопки, движение и колесо).','System mouse (buttons, movement and wheel).')
+};
 const reasons={
   emergency:t('Управление остановлено ведущим.','The host stopped control.'),
   timeout:t('Ответа нет. Для нового хода нужно приглашение.','Timed out. A new invitation is needed.'),
   focus:t('Окно потеряло фокус. Управление остановлено.','Focus changed. Control stopped.'),
-  unsupported:t('Это окно не поддерживает игровой ввод LINK. Просмотр доступен.','This window does not support LINK game controls. You can still watch.'),
-  device:t('Игровой модуль недоступен. Проверьте установку LINK.','The game helper is unavailable. Check your LINK installation.'),
+  update:t('Обновите Remote Play (LINK) на обоих ПК: старый оконный способ управления удалён.','Update Remote Play (LINK) on both PCs: the old window control method was removed.'),
+  unsupported:t('Обновите Remote Play (LINK) на обоих ПК: старый оконный способ управления удалён.','Update Remote Play (LINK) on both PCs: the old window control method was removed.'),
+  device:t('Системный ввод HIDMaestro не установлен (NEEDS_INSTALL). Оконный ввод LINK удалён.','HIDMaestro system input is not installed (NEEDS_INSTALL). LINK window input was removed.'),
   declined:t('Приглашение отклонено.','Invitation declined.'),
   stopped:t('Управление остановлено.','Control stopped.'),
   disconnected:t('Связь прервалась. Управление отозвано.','Connection lost. Control revoked.'),
@@ -29,9 +30,59 @@ const reasons={
   source:t('Ведущий сменил источник трансляции.','The host changed the shared window.'),
   input:t('Игра перестала принимать ввод.','The game stopped responding to controls.')
 };
-export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView}){
+
+// ---- Pure helpers (also covered by Node tests without Electron) ----
+export const PLAY_HOTKEY_PRESETS=Object.freeze(['Shift+`','Control+Alt+P','Control+Alt+G','Control+Shift+F10']);
+export function hotkeyLabel(accelerator,en=false){
+  if(typeof accelerator!=='string'||!accelerator)return en?'Shift + `':'Shift + Ё';
+  return accelerator.split('+').map(part=>part==='Control'?'Ctrl':part==='`'?(en?'`':'Ё'):part).join(' + ');
+}
+export function hotkeyFromEvent(event){
+  if(!event||typeof event!=='object')return null;
+  const {code}=event;
+  if(typeof code!=='string'||event.metaKey)return null;
+  const mods=[];
+  if(event.ctrlKey)mods.push('Control');
+  if(event.altKey)mods.push('Alt');
+  if(event.shiftKey)mods.push('Shift');
+  if(!mods.length)return null;
+  let key='';
+  if(/^Key[A-Z]$/.test(code))key=code.slice(3);
+  else if(/^Digit[0-9]$/.test(code))key=code.slice(5);
+  else if(/^F([1-9]|1[0-9]|2[0-4])$/.test(code))key=code;
+  else{
+    const punctuation={Backquote:'`',Minus:'-',Equal:'=',BracketLeft:'[',BracketRight:']',Backslash:'\\',
+      Semicolon:';',Quote:"'",Comma:',',Period:'.',Slash:'/'};
+    key=punctuation[code]||'';
+  }
+  if(!key)return null;
+  const combo=[...mods,key].join('+');
+  if(combo==='Control+Shift+F9'||combo==='Alt+F4')return null;
+  return combo;
+}
+export function panelAccess({hasPlayApi=false,platform='',direct=false,groupVoice=false,controlLost=false}={}){
+  const base=!!hasPlayApi&&platform==='win32'&&!groupVoice&&!controlLost;
+  return {showable:base,button:base&&direct===true};
+}
+export function permissionChips(mode){
+  return [
+    {id:'pad',on:mode==='pad'},
+    {id:'keyboard',on:mode==='keyboard'},
+    {id:'mouse',on:mode==='mouse'},
+  ];
+}
+export function overlayFallbackKey(state){
+  if(state==='hotkey')return 'hotkey';
+  if(state==='unavailable')return 'unavailable';
+  return '';
+}
+
+export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView,createRoom,joinRoom}){
   let snapshot={peers:[],sharing:false},armed='',disarm=null,accepted='',controller=null,busy=false;
-  let padMask=null,seatToken='',capability='',rosterKey='';
+  let seatToken='',capability='',seatRefusal=null,rosterKey='';
+  let tab='session',askSentAt=0,askTimer=null,lastAskKey='',peopleKey='',hotkeyCapture=false;
+  let hotkey={accelerator:'Shift+`',registered:false,reason:'uninitialized',presets:[...PLAY_HOTKEY_PRESETS],default:'Shift+`'};
+  let backend={driver:'NEEDS_INSTALL',pad:'NEEDS_INSTALL',keyboard:'NEEDS_INSTALL',mouse:'NEEDS_INSTALL',helper:'UNAVAILABLE'};
   const btn=$('playBtn'),dialog=$('playDialog'),status=$('playStatus'),bar=$('playBar'),video=$('remoteVideo');
   const full=$('playFullscreen'),stage=$('streamStage'),ended=$('playEnded');
   let hideTimer,manual=false,returnView=false,resuming=false,checkQueued=false;
@@ -58,7 +109,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   resume.onclick=()=>{
     if(host()){choose();return;}
     manual=false;
-    if(!watching()){returnView=true;view(state.session.hostId);}
+    if(!watching()){returnView=true;view(state.session?.hostId);}
     stageChanged();
   };
   function showBar(){
@@ -66,30 +117,128 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
     if(armed)hideTimer=setTimeout(()=>bar.classList.add('play-quiet'),2700);
   }
   function fullscreenLabel(){
-    const large=document.fullscreenElement===stage;
-    full.querySelector('span').textContent=large?t('В окно','Windowed'):t('На весь экран','Full screen');
-    full.setAttribute('aria-pressed',String(large));
+    const largeView=document.fullscreenElement===stage;
+    full.querySelector('span').textContent=largeView?t('В окно','Windowed'):t('На весь экран','Full screen');
+    full.setAttribute('aria-pressed',String(largeView));
     full.title=full.querySelector('span').textContent+' (F)';
-    full.querySelector('path').setAttribute('d',large?'M8 3v5H3m18 0h-5V3M3 16h5v5m8 0v-5h5':'M8 3H3v5m13-5h5v5M3 16v5h5m13-5h5v-5');
+    full.querySelector('path').setAttribute('d',largeView?'M8 3v5H3m18 0h-5V3M3 16h5v5m8 0v-5h5':'M8 3H3v5m13-5h5v5M3 16v5h5m13-5h5v-5');
   }
   document.addEventListener('fullscreenchange',()=>{fullscreenLabel();showBar();});
   stage.addEventListener('pointermove',e=>{
     if(armed&&e.clientY-stage.getBoundingClientRect().top<40)showBar();
   });
   bar.addEventListener('pointerenter',showBar);
-  $('playAgain').onclick=()=>{ended.hidden=true;show();};
+  $('playAgain').onclick=()=>{ended.hidden=true;show('session');};
   $('playDismiss').onclick=()=>{ended.hidden=true;};
   fullscreenLabel();
-  const host=()=>state.session?.role==='host';
-  const enabled=()=>!!api.play&&state.environment?.platform==='win32'&&state.session?.direct&&!state.session.groupVoice&&!state.controlLost;
+  // The IPC snapshot carries the backend-resolved role. The UI only uses it
+  // to choose layout; every privileged action is authorized again in main.
+  const host=()=>{
+    const role=snapshot.role&&snapshot.role!=='none'?snapshot.role:'';
+    if(role)return role==='host';
+    return state.session?.role==='host';
+  };
+  const inRoom=()=>!!state.session?.direct&&!state.session?.groupVoice;
+  const access=()=>panelAccess({hasPlayApi:!!api.play,platform:state.environment?.platform||'',direct:inRoom(),
+    groupVoice:!!state.session?.groupVoice,controlLost:!!state.controlLost});
+  const enabled=()=>access().button;
+  const showable=()=>access().showable;
+  const roomView=()=>inRoom()||(!!snapshot.role&&snapshot.role!=='none'&&(snapshot.peers?.length||0)>0);
   const players=()=>snapshot.peers.filter(s=>state.peers.some(p=>p.id===s.peer));
   const person=id=>state.peers.find(p=>p.id===id)?.name||t('Участник','Participant');
   const active=()=>players().filter(s=>s.grant);
   const local=()=>!host()&&active().find(s=>s.peer===state.session?.hostId);
   const watching=()=>visible()&&state.selectedPeerId===state.session?.hostId&&!video.hidden&&video.videoWidth>0&&
     video.srcObject?.getVideoTracks().some(track=>track.readyState==='live'&&!track.muted)&&!video.paused&&!video.ended;
-  // Use the remaining time from this device's session. Reopening the dialog
-  // or switching to the stream must not restart the offer deadline.
+
+  // ---- Tabs: «Игровая сессия», «Мои устройства», «Участники» ----
+  const tabs=[['session','playTabSession','playSessionPane'],['devices','playTabDevices','playDevicesPane'],['people','playTabPeople','playPeoplePane']];
+  function setTab(name,focus=false){
+    if(!tabs.some(([id])=>id===name))name='session';
+    tab=name;
+    for(const [id,tabId,paneId] of tabs){
+      const on=id===tab,tb=$(tabId),pane=$(paneId);
+      tb.setAttribute('aria-selected',String(on));tb.tabIndex=on?0:-1;
+      pane.hidden=!on;
+    }
+    if(focus)$(tabs.find(([id])=>id===tab)[1]).focus();
+    if(tab==='devices'){try{picker.refreshDevices();}catch{}drawHotkey();updateDevicesStatus();}
+    if(tab==='people')refreshPeople();
+  }
+  tabs.forEach(([id,tabId],index)=>{
+    const el=$(tabId);
+    el.onclick=()=>setTab(id);
+    el.onkeydown=e=>{
+      if(!e.isTrusted)return;
+      let next=-1;
+      if(e.key==='ArrowRight')next=(index+1)%tabs.length;
+      else if(e.key==='ArrowLeft')next=(index-1+tabs.length)%tabs.length;
+      else if(e.key==='Home')next=0;
+      else if(e.key==='End')next=tabs.length-1;
+      if(next<0)return;
+      e.preventDefault();setTab(tabs[next][0],true);
+    };
+  });
+
+  const hotkeyText=(accelerator,en=language==='en')=>hotkeyLabel(accelerator,en);
+  const hotkeyState=()=>snapshot.hotkey||hotkey;
+  function drawHotkey(message=''){
+    const select=$('playHotkey'),statusEl=$('playHotkeyStatus'),capture=$('playHotkeyCapture');
+    if(!select||!statusEl)return;
+    const current=hotkey.accelerator;
+    const presets=[...(hotkey.presets||PLAY_HOTKEY_PRESETS)];
+    if(!presets.includes(current))presets.push(current);
+    const entries=presets.map(value=>[value,hotkeyText(value)]);
+    const same=select.options.length===entries.length&&entries.every(([value,label],i)=>select.options[i].value===value&&select.options[i].text===label);
+    if(!same){
+      const previous=select.value;
+      select.replaceChildren(...entries.map(([value,label])=>new Option(label,value)));
+      select.value=entries.some(([value])=>value===current)?current:(entries.some(([value])=>value===previous)?previous:entries[0][0]);
+    }
+    select.value=current;
+    select.disabled=hotkeyCapture;
+    if(capture){
+      capture.textContent=hotkeyCapture?t('Нажмите сочетание… (Esc — отмена)','Press a combination… (Esc cancels)'):t('Назначить сочетание','Assign combination');
+      capture.setAttribute('aria-pressed',String(hotkeyCapture));
+    }
+    if(message){statusEl.textContent=message;return;}
+    const label=hotkeyText(current);
+    let text;
+    if(hotkey.reason==='ok'||hotkey.registered){
+      text=t('Активна: '+label+'. Открывает и закрывает панель и не запускает показ.','Active: '+label+'. Opens and closes the panel and never starts sharing.');
+    }else if(hotkey.reason==='conflict'){
+      text=t('Сочетание '+label+' занято другой программой. Выберите другое сочетание.','The '+label+' shortcut is in use by another app. Choose another combination.');
+    }else if(hotkey.reason==='invalid'){
+      text=t('Это сочетание нельзя назначить. Нужны Ctrl, Alt или Shift и клавиша; Ctrl + Shift + F9 остаётся аварийной остановкой.','This combination cannot be assigned. Use Ctrl, Alt or Shift with a key; Ctrl + Shift + F9 stays reserved for emergency stop.');
+    }else if(hotkey.reason==='overlay'){
+      text=t('Пока открыт оверлей в игре, клавишей управляет он. Панель в LINK доступна кнопкой «Играть вместе».','While the in-game overlay is active it owns the shortcut. Use the Play together button for this panel.');
+    }else if(hotkey.reason==='unavailable'){
+      text=t('Глобальная клавиша недоступна в этой среде. Откройте панель кнопкой «Играть вместе».','The global shortcut is unavailable here. Open the panel with the Play together button.');
+    }else{
+      text=t('Клавиша ещё не зарегистрирована.','The shortcut has not been registered yet.');
+    }
+    if(statusEl.textContent!==text)statusEl.textContent=text;
+  }
+  async function applyHotkey(accelerator){
+    const result=await command({op:'hotkey',accelerator});
+    if(result&&typeof result==='object'){
+      hotkey={...hotkey,...result};
+      if(result.ok){try{localStorage.setItem('craftlink.play.hotkey.v1',hotkey.accelerator);}catch{}}
+    }
+    drawHotkey();
+  }
+  $('playHotkey').onchange=()=>{void applyHotkey($('playHotkey').value);};
+  $('playHotkeyCapture').onclick=()=>{hotkeyCapture=!hotkeyCapture;drawHotkey();};
+  document.addEventListener('keydown',e=>{
+    if(!hotkeyCapture)return;
+    if(!e.isTrusted)return;
+    e.preventDefault();e.stopPropagation();
+    if(e.code==='Escape'){hotkeyCapture=false;drawHotkey();return;}
+    const accelerator=hotkeyFromEvent(e);
+    if(!accelerator){drawHotkey(t('Нужно сочетание с Ctrl, Alt или Shift. Esc — отмена.','Use Ctrl, Alt or Shift with a key. Esc cancels.'));return;}
+    hotkeyCapture=false;void applyHotkey(accelerator);
+  },true);
+
   let clockTimer,recoveryTimer,recoveryDeadline=0;
   function recoveryClock(s){
     clearTimeout(recoveryTimer);
@@ -123,14 +272,14 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   function stop(s,op='stop',reason='stopped'){
     if(!s)return;
     if(s.grant===accepted)disarmSurface();
-    void command({op,peer:s.peer,grant:s.grant,reason});
+    void command({op,peer:s.peer,channel:s.channel,grant:s.grant,reason});
   }
   function disarmSurface(keep=false){
-    const active=!!armed||!!accepted;
+    const wasActive=!!armed||!!accepted;
     disarm?.();disarm=null;armed='';
     $('playMini').hidden=true;$('playMini').replaceChildren();
     if(!keep){accepted='';manual=returnView=false;controller=null;}
-    if(active){showBar();if(!keep)gameView(null);}
+    if(wasActive){showBar();if(!keep)gameView(null);}
   }
   function suspend(reason){
     const mine=local();
@@ -172,7 +321,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   }
   function viewSelected(id){
     if(!accepted)return;
-    if(id!==state.session.hostId){suspend('manual');return;}
+    if(id!==state.session?.hostId){suspend('manual');return;}
     if(!['network','await'].includes(local()?.cause))manual=false;
     returnView=false;stageChanged();
   }
@@ -190,21 +339,226 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   async function checkSeats(){
     const token=state.playToken;
     if(!token||!host())return;
-    if(seatToken!==token){padMask=null;capability='';}
+    if(seatToken!==token){capability='';seatRefusal=null;}
     seatToken=token;
+    // RP-07: no legacy helper seat probe. The backend always returns a typed
+    // system-input refusal (NEEDS_INSTALL or v2 runtime not connected).
     const value=await command({op:'seats',token});
     if(token!==state.playToken||!dialog.open)return;
-    padMask=Number.isInteger(value)&&value>=0&&value<=15?value:null;
-    capability=padMask!==null||value==='turn'?'yes':value==='unsupported'?'unsupported':'device';
+    seatRefusal=value&&typeof value==='object'&&value.ok===false?value:null;
+    capability=seatRefusal?'system':value==='turn'||Number.isInteger(value)?'yes':value==='unsupported'?'unsupported':'device';
     refresh();
   }
   const picker=controllerPicker($,t,selectOptions);
+
+  // ---- Personal devices / backend status (always available) ----
+  async function init(){
+    if(!api.play)return;
+    let stored='';
+    try{stored=localStorage.getItem('craftlink.play.hotkey.v1')||'';}catch{}
+    try{
+      let result=await api.play(stored?{op:'hotkey',accelerator:stored}:{op:'hotkey'});
+      if(result&&typeof result==='object'){
+        hotkey={...hotkey,...result};
+        if(stored&&result.reason==='invalid'){
+          try{localStorage.removeItem('craftlink.play.hotkey.v1');}catch{}
+          result=await api.play({op:'hotkey'});
+          if(result&&typeof result==='object')hotkey={...hotkey,...result};
+        }
+      }
+    }catch{}
+    await refreshStatus();
+  }
+  async function refreshStatus(){
+    try{
+      const value=await api.play({op:'status'});
+      if(value&&typeof value==='object'){
+        if(value.hotkey)hotkey={...hotkey,...value.hotkey};
+        if(value.backend)backend={...backend,...value.backend};
+      }
+    }catch{}
+    drawHotkey();updateDevicesStatus();refreshDevicesTab();
+  }
+  function stateText(value){
+    const map={AVAILABLE:t('Доступен','Available'),UNAVAILABLE:t('Недоступен (UNAVAILABLE)','Unavailable (UNAVAILABLE)'),
+      NEEDS_INSTALL:t('Не установлен (NEEDS_INSTALL)','Not installed (NEEDS_INSTALL)'),
+      INCOMPATIBLE:t('Несовместим (INCOMPATIBLE)','Incompatible (INCOMPATIBLE)'),DRIVER_SIGNATURE_INVALID:t('Подпись драйвера недействительна','Driver signature invalid'),
+      NOT_ELEVATED:t('Требуются права администратора','Elevation required'),MOCK:t('Тестовый режим (MOCK, не драйвер)','Test mode (MOCK, not a driver)')};
+    return map[value]||String(value||'—');
+  }
+  function updateDevicesStatus(){
+    let devices=null;
+    try{devices=picker.deviceSnapshot();}catch{}
+    const set=(id,text)=>{const el=$(id);if(el&&el.textContent!==text)el.textContent=text;};
+    const pads=devices?.pads?.length||0;
+    set('playPadStatus',t('Системный ввод: '+stateText(backend.pad)+' · '+(pads?t('найдено геймпадов: '+pads,'controllers found: '+pads):t('геймпад не найден','no controller found')),
+      'System input: '+stateText(backend.pad)+' · '+(pads?'controllers found: '+pads:'no controller found')));
+    set('playKeyboardStatus',t('Системный ввод: '+stateText(backend.keyboard)+' · локальная проверка — в «Проверке и настройке»',
+      'System input: '+stateText(backend.keyboard)+' · local test in Test and customize'));
+    set('playMouseStatus',t('Системный ввод: '+stateText(backend.mouse)+' · в игре — только по разрешению ведущего',
+      'System input: '+stateText(backend.mouse)+' · in game only with host permission'));
+    set('playDriverStatus',t('HIDMaestro: '+stateText(backend.driver)+'. Готовность системного ввода определяется DeviceHost и драйвером; старый оконный ввод удалён.',
+      'HIDMaestro: '+stateText(backend.driver)+'. System input readiness is reported by DeviceHost and the driver; legacy window input was removed.'));
+    set('playHelperStatus',backend.helper==='AVAILABLE'?t('Доступен (только оверлей и горячая клавиша)','Available (overlay and shortcut only)'):
+      t('Недоступен (Unavailable) — помощник оверлея LINK не найден','Unavailable — LINK overlay helper was not found'));
+    set('playDiagRole',host()?t('ведущий игры','game host'):roomView()?t('гость','guest'):t('вне комнаты','not in a room'));
+    set('playDiagPeers',String(snapshot.peers?.length||0));
+    set('playDiagLink',snapshot.peers?.length?t('каналов: '+snapshot.peers.length+' · с ходом: '+snapshot.peers.filter(s=>s.grant).length,
+      'channels: '+snapshot.peers.length+' · with a turn: '+snapshot.peers.filter(s=>s.grant).length):t('нет активного канала (до выбора игры)','no active channel yet (before choosing a game)'));
+    const overlayKey=overlayFallbackKey(snapshot.overlay);
+    set('playDiagOverlay',overlayKey==='unavailable'?t('недоступен','unavailable'):overlayKey==='hotkey'?t('клавиша занята','shortcut in use'):
+      snapshot.overlay==='ready'?t('готов','ready'):t('не открыт','not open'));
+    const overlay=$('playOverlayInfo');
+    if(overlay){
+      const selected=host()&&roomView()&&snapshot.sharing&&state.sharing&&state.playToken;
+      overlay.hidden=!selected;
+      overlay.querySelector('span').textContent=overlayKey==='hotkey'?t('Клавиша оверлея занята другой программой. Назначайте управление здесь.','The overlay shortcut is in use by another app. Assign controls here.'):
+        overlayKey==='unavailable'?t('Оверлей недоступен. Назначайте управление здесь.','Overlay unavailable. Assign controls here.'):
+        t('Оверлей в игре','In-game overlay');
+      const kbd=overlay.querySelector('kbd');
+      kbd.hidden=!!overlayKey;kbd.textContent=hotkeyText(hotkeyState().accelerator);
+    }
+  }
+  function refreshDevicesTab(){
+    try{if(tab==='devices')picker.refreshDevices();}catch{}
+  }
+
+  // ---- Participants tab ----
+  function refreshPeople(){
+    const listEl=$('playPeopleList');if(!listEl)return;
+    const isHost=host();
+    const hint=$('playPeopleHint');
+    const hintText=isHost?
+      t('Вы ведущий игры: назначайте игрока, место и права на вкладке «Игровая сессия». Участники не получают управление автоматически.','You are the game host: assign a player, seat and permissions in the Game session tab. Participants never get control automatically.'):
+      t('Управление выдаёт ведущий игры. Вы подтверждаете ход на вкладке «Игровая сессия». Права не даются автоматически.','The game host offers control. You confirm a turn in the Game session tab. Control is never granted automatically.');
+    if(hint&&hint.textContent!==hintText)hint.textContent=hintText;
+    const meId=state.session?.selfId;
+    const rows=state.peers.map(p=>{
+      const isMe=p.id===meId;
+      const s=snapshot.peers.find(entry=>entry.peer===p.id)||null;
+      const roomHost=state.session?.role==='host'&&isMe;
+      return {id:p.id,name:p.name||t('Участник','Participant'),isMe,roomHost,s,
+        phase:s&&s.grant?chip(s):'',perms:s&&s.grant?permissionChips(s.mode):[],asked:!!(s&&s.askMs>0),updateRequired:!!s?.updateRequired};
+    });
+    $('playPeopleEmpty').hidden=rows.length>0;
+    $('playPeopleEmpty').textContent=rows.length?'':t('В комнате пока только вы. Пригласите друга, чтобы предложить ход.','Only you are in the room. Invite a friend to offer a turn.');
+    const key=JSON.stringify([isHost,snapshot.sharing,rows.map(r=>[r.id,r.name,r.isMe,r.roomHost,r.s?.grant,r.phase,r.s?.slot,r.s?.mode,r.asked])]);
+    if(key===peopleKey)return;
+    peopleKey=key;
+    const focused=document.activeElement?.closest?.('#playPeopleList button');
+    const focusKey=focused?focused.dataset.action+'/'+focused.dataset.peer:null;
+    listEl.replaceChildren();
+    for(const r of rows){
+      const row=document.createElement('div');row.className='play-person';
+      const avatar=document.createElement('span');avatar.className='play-person-avatar';avatar.textContent=Array.from(r.name)[0]?.toUpperCase()||'•';avatar.setAttribute('aria-hidden','true');
+      const info=document.createElement('div');info.className='play-person-info';
+      const name=document.createElement('strong');name.textContent=r.name+(r.isMe?' '+t('(вы)','(you)'):'');name.dir='auto';
+      const sub=document.createElement('span');sub.className='play-person-sub';
+      const roleText=r.roomHost?t('Ведущий комнаты','Room host'):r.isMe?t('Вы','You'):t('Участник','Participant');
+      sub.textContent=roleText+(r.s&&r.s.grant&&r.s.slot?' · P'+r.s.slot:'')+(r.phase?' · '+r.phase:'');
+      info.append(name,sub);
+      row.append(avatar,info);
+      if(r.s&&r.s.grant){
+        const perms=document.createElement('div');perms.className='play-perms';
+        const names={pad:t('Геймпад','Controller'),keyboard:t('Клавиатура','Keyboard'),mouse:t('Мышь','Mouse')};
+        for(const permission of r.perms){
+          const chipEl=document.createElement('span');chipEl.className='play-perm';chipEl.dataset.on=String(permission.on);
+          chipEl.textContent=names[permission.id];perms.append(chipEl);
+        }
+        row.append(perms);
+      }
+      if(r.asked){
+        const ask=document.createElement('span');ask.className='play-perm play-ask-chip';ask.dataset.on='true';
+        ask.textContent=t('Предлагает себя','Offered self');row.append(ask);
+      }
+      if(r.updateRequired){
+        const warn=document.createElement('span');warn.className='play-perm play-ask-chip';warn.dataset.on='true';
+        warn.textContent=t('Нужно обновить Remote Play','Update Remote Play required');row.append(warn);
+      }
+      if(isHost&&r.s&&r.s.channel){
+        const action=document.createElement('button');action.type='button';action.className='button button-secondary play-person-action';
+        if(r.s.grant){
+          action.dataset.action='revoke';action.dataset.peer=r.id;action.textContent=t('Отозвать','Revoke');
+          action.onclick=()=>stop(r.s);
+        }else{
+          action.dataset.action='offer';action.dataset.peer=r.id;action.textContent=t('Предложить ход','Offer a turn');
+          action.disabled=!snapshot.sharing;
+          action.onclick=()=>{
+            setTab('session');
+            const select=$('playPeer');
+            if([...select.options].some(option=>option.value===r.s.channel)){select.value=r.s.channel;}
+            const target=$('playOfferBtn').disabled?$('playChoose'):$('playOfferBtn');
+            target.focus({preventScroll:true});
+          };
+        }
+        row.append(action);
+      }
+      listEl.append(row);
+    }
+    if(focusKey){
+      const restore=[...listEl.querySelectorAll('button')].find(button=>button.dataset.action+'/'+button.dataset.peer===focusKey);
+      if(restore)restore.focus({preventScroll:true});
+    }
+  }
+
+  // ---- Ask/self-offer (guest) ----
+  function askLeftMs(){
+    if(!askSentAt)return 0;
+    return Math.max(0,30000-(performance.now()-askSentAt));
+  }
+  function stopAskClock(){clearInterval(askTimer);askTimer=null;}
+  function startAskClock(){
+    stopAskClock();
+    askTimer=setInterval(()=>{
+      if(!askSentAt||askLeftMs()<=0){askSentAt=0;stopAskClock();}
+      if(dialog.open&&tab==='session'&&!host())refresh();
+      else if(!askSentAt)stopAskClock();
+    },500);
+  }
+  function drawGuestIdle(own){
+    const text=$('playGuestIdleText'),askStatus=$('playAskStatus'),ask=$('playAskBtn');
+    let message;
+    if(own){
+      message=own.phase==='paused'?t('Пауза · P'+own.slot+'. Закройте панель и вернитесь в игру, чтобы продолжить.','Paused · P'+own.slot+'. Close the panel and return to the game to resume.'):
+        own.phase==='active'?t('Управление у вас · P'+own.slot+'. Закройте панель и вернитесь в игру.','You have control · P'+own.slot+'. Close the panel and return to the game.'):
+        t('Подключение… P'+own.slot,'Connecting… P'+own.slot);
+    }else if(!snapshot.sharing){
+      message=t('Ведущий ещё не начал показ игры. Можно предложить себя — ведущий сам решит, когда и какое дать управление.','The host has not started sharing a game yet. You can offer yourself — the host decides when and what control to give.');
+    }else{
+      message=t('Сейчас вы только смотрите игру. Управление не передано. Можно предложить себя ведущему.','You are watching the game. Control is not granted. You can offer yourself to the host.');
+    }
+    if(text.textContent!==message)text.textContent=message;
+    ask.hidden=!!own;ask.disabled=!!own;
+    const left=askLeftMs();
+    if(own)askStatus.textContent='';
+    else if(askSentAt&&left>0){
+      const value=t('Вы предложили себя ведущему. Ждём ответа · '+Math.ceil(left/1000)+' с','You offered yourself to the host. Waiting · '+Math.ceil(left/1000)+'s');
+      if(askStatus.textContent!==value)askStatus.textContent=value;
+    }else if(askStatus.textContent&&!askStatus.dataset.keep)askStatus.textContent='';
+  }
+  $('playAskBtn').onclick=async()=>{
+    if(busy)return;
+    busy=true;
+    const ok=await command({op:'ask'});
+    busy=false;
+    askStatusClean();
+    if(ok){askSentAt=performance.now();startAskClock();}
+    refresh();
+    if(!ok){const el=$('playAskStatus');el.dataset.keep='1';el.textContent=t('Не удалось предложить себя. Ведущий ещё не готов или связь не установлена.','Could not offer yourself yet. The host is not ready or the connection is not open.');}
+  };
+  function askStatusClean(){const el=$('playAskStatus');if(el){el.textContent='';delete el.dataset.keep;}}
+  $('playGuestDevicesBtn').onclick=()=>setTab('devices',true);
+  $('playNoRoomDevices').onclick=()=>setTab('devices',true);
+  $('playCreateRoom').onclick=()=>{dialog.close();if(typeof createRoom==='function')createRoom();};
+  $('playJoinRoom').onclick=()=>{dialog.close();if(typeof joinRoom==='function')joinRoom();};
+
   function refresh(){
-    const list=players(),grants=active(),own=local(),isHost=host();
-    btn.hidden=!enabled()||(!isHost&&own?.phase!=='offered');
-    if(!enabled()||grants.length||(isHost?!snapshot.sharing:state.selectedPeerId!==state.session.hostId))ended.hidden=true;
+    const list=players(),grants=active(),own=local(),isHost=host(),room=roomView();
+    btn.hidden=!enabled();
+    if(!enabled()||grants.length||(isHost?!snapshot.sharing:state.selectedPeerId!==state.session?.hostId))ended.hidden=true;
     btn.disabled=!!state.captureBusy||!state.ready;
     btn.classList.toggle('has-play',!!grants.length);
+    btn.classList.toggle('has-ask',isHost&&snapshot.peers.some(s=>s.askMs>0));
     bar.hidden=!enabled()||!grants.length;
     bar.classList.toggle('is-playing',!!armed);
     full.hidden=!armed;
@@ -242,115 +596,152 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
       stopButton.setAttribute('aria-keyshortcuts',isHost?'Control+Shift+F9':'Escape');
     }
     stageChanged();
-    if(!enabled()){
+    if(!showable()){
       if(dialog.open)dialog.close();
       release();return;
     }
+    drawHotkey();
+    updateDevicesStatus();
+    refreshPeople();
     if(!dialog.open)return;
-    $('playHost').hidden=!isHost;$('playGuest').hidden=isHost;
-    if(!isHost){
-      if(!own||own.phase!=='offered'){dialog.close();return;}
-      const name=person(own.peer),ready=watching();
-      showPreview(ready);
-      $('playContext').textContent=ready?t('Приглашение на ход','Turn invitation'):t('Сначала откройте трансляцию','Open the stream first');
-      $('playInitial').textContent=Array.from(name)[0]?.toUpperCase()||'•';
-      $('playOffer').textContent=name;
-      $('playOffer').title=name;
-      $('playSeat').textContent='P'+own.slot;
-      $('playDevice').textContent=details[own.mode];
-      $('playConsent').textContent=ready?
-        t('Зелёная рамка покажет, когда управление у вас.','A green border shows when you have control.'):
-        t('Откройте показ, чтобы увидеть игру. Управление включится только с вашего согласия.','Open the stream to see the game. You decide whether to take control afterwards.');
-      $('playKeyPause').hidden=!own.retain;
-      $('playAccept').hidden=!ready;
-      const inputReady=picker.update(own,ready);
-      $('playAccept').disabled=busy||!ready||!inputReady;
-      $('playWatch').hidden=watching();
-      if(ready&&$('playWatch').disabled){
-        $('playWatch').disabled=false;status.textContent='';
-        if(!$('playStartLarge').hidden)large.focus({preventScroll:true});
-        else $('playDecline').focus({preventScroll:true});
-      }else if(!watching()&&state.selectedPeerId!==state.session.hostId)$('playWatch').disabled=false;
+    $('playNoRoom').hidden=room;
+    if(!room){
+      $('playHost').hidden=true;$('playGuest').hidden=true;$('playGuestIdle').hidden=true;
+      $('playNoRoomText').textContent=t('Вы не в комнате. Создайте свою комнату или присоединитесь по приглашению — настройки устройств доступны здесь всегда.','You are not in a room. Create your own room or join with an invitation — device settings are always available here.');
       return;
     }
-    const selected=snapshot.sharing&&state.sharing&&state.playToken;
-    const parkedSeats=!selected&&grants.length>0;
-    $('playContext').textContent=parkedSeats?t('Места игроков сохранены','Player seats reserved'):
-      !selected?t('Вы ведущий','You are hosting'):grants.length?t('Игроки и управление','Players and controls'):t('Выберите игрока и управление','Choose a player and controls');
-    $('playIntro').hidden=!!selected;
-    $('playIntro').textContent=parkedSeats?t('Выберите прежнее окно. При смене игры понадобится новое приглашение.','Select the same window. Switching games requires a new invitation.'):
-      t('Запустите игру на своём ПК и выберите её окно. Друзья в комнате смогут смотреть. Вы решаете, кому предложить ход.','Start the game on your PC and select its window. Everyone in the room can watch. You choose who gets a turn.');
-    $('playSourceLabel').textContent=selected?t('В эфире','Live'):t('Показ игры','Game sharing');
-    $('playTarget').textContent=selected?state.shareTitle:parkedSeats?t('Показ на паузе','Sharing paused'):t('Окно не выбрано','No window selected');
-    $('playTarget').title=$('playTarget').textContent;
-    $('playChoose').textContent=selected?t('Сменить игру','Change game'):parkedSeats?t('Возобновить показ','Resume sharing'):t('Выбрать игру','Choose game');
-    $('playChoose').classList.toggle('button-primary',!selected);
-    $('playChoose').classList.toggle('button-secondary',!!selected);
-    dialog.classList.toggle('game-selected',!!selected);
-    $('playShortcuts').hidden=!selected&&!grants.length;
-    const overlay=$('playOverlayInfo'),offline=snapshot.overlay==='unavailable';
-    overlay.hidden=!selected;
-    overlay.querySelector('span').textContent=offline?t('Оверлей недоступен. Назначайте управление здесь.','Overlay unavailable. Assign controls here.'):t('Оверлей в игре','In-game overlay');
-    overlay.querySelector('kbd').hidden=offline;
-    overlay.querySelector('kbd').textContent=t('Shift + Ё','Shift + `');
-    const rows=$('playGrants');
-    const order=JSON.stringify(grants.map(g=>[g.grant,g.phase,g.cause,person(g.peer)]));
-    if(rosterKey!==order){
-      rosterKey=order;
-      const focused=[...rows.querySelectorAll('button')].indexOf(document.activeElement);
-      rows.replaceChildren();
-      for(const g of grants){
-        const row=document.createElement('div'),seat=document.createElement('b'),name=document.createElement('strong');
-        const info=document.createElement('div'),phase=document.createElement('span'),end=document.createElement('button');
-        row.className='play-grant';row.dataset.phase=g.phase;
-        seat.textContent='P'+g.slot;
-        name.textContent=name.title=person(g.peer);name.dir='auto';
-        phase.textContent=chip(g)+' · '+labels[g.mode];info.append(name,phase);
-        end.textContent=t('Отозвать','Revoke');end.className='button button-secondary';
-        end.setAttribute('aria-label',end.textContent+' · '+person(g.peer));
-        end.onclick=()=>stop(g);row.append(seat,info,end);rows.append(row);
+    $('playHost').hidden=!isHost;
+    if(isHost){
+      $('playGuest').hidden=true;$('playGuestIdle').hidden=true;
+      const selected=snapshot.sharing&&state.sharing&&state.playToken;
+      const parkedSeats=!selected&&grants.length>0;
+      const asks=snapshot.peers.filter(s=>s.askMs>0);
+      const askNames=asks.map(s=>person(s.peer));
+      $('playAsks').hidden=!askNames.length;
+      $('playAsks').textContent=askNames.length?t('Предлагают себя: '+askNames.join(', ')+'. Выберите игрока ниже.','Offered themselves: '+askNames.join(', ')+'. Choose a player below.'):'';
+      $('playContext').textContent=parkedSeats?t('Места игроков сохранены','Player seats reserved'):
+        !selected?t('Вы ведущий','You are hosting'):grants.length?t('Игроки и управление','Players and controls'):t('Выберите игрока и управление','Choose a player and controls');
+      $('playIntro').hidden=!!selected;
+      $('playIntro').textContent=parkedSeats?t('Выберите прежнее окно. При смене игры понадобится новое приглашение.','Select the same window. Switching games requires a new invitation.'):
+        t('Запустите игру на своём ПК и выберите её окно. Друзья в комнате смогут смотреть. Вы решаете, кому предложить ход.','Start the game on your PC and select its window. Everyone in the room can watch. You choose who gets a turn.');
+      $('playSourceLabel').textContent=selected?t('В эфире','Live'):t('Показ игры','Game sharing');
+      $('playTarget').textContent=selected?state.shareTitle:parkedSeats?t('Показ на паузе','Sharing paused'):t('Окно не выбрано','No window selected');
+      $('playTarget').title=$('playTarget').textContent;
+      $('playChoose').textContent=selected?t('Сменить игру','Change game'):parkedSeats?t('Возобновить показ','Resume sharing'):t('Выбрать игру','Choose game');
+      $('playChoose').classList.toggle('button-primary',!selected);
+      $('playChoose').classList.toggle('button-secondary',!!selected);
+      dialog.classList.toggle('game-selected',!!selected);
+      $('playShortcuts').hidden=!selected&&!grants.length;
+      const rows=$('playGrants');
+      const order=JSON.stringify(grants.map(g=>[g.grant,g.phase,g.cause,person(g.peer)]));
+      if(rosterKey!==order){
+        rosterKey=order;
+        const focused=[...rows.querySelectorAll('button')].indexOf(document.activeElement);
+        rows.replaceChildren();
+        for(const g of grants){
+          const row=document.createElement('div'),seat=document.createElement('b'),name=document.createElement('strong');
+          const info=document.createElement('div'),phase=document.createElement('span'),end=document.createElement('button');
+          row.className='play-grant';row.dataset.phase=g.phase;
+          seat.textContent='P'+g.slot;
+          name.textContent=name.title=person(g.peer);name.dir='auto';
+          phase.textContent=chip(g)+' · '+labels[g.mode];info.append(name,phase);
+          end.textContent=t('Отозвать','Revoke');end.className='button button-secondary';
+          end.setAttribute('aria-label',end.textContent+' · '+person(g.peer));
+          end.onclick=()=>stop(g);row.append(seat,info,end);rows.append(row);
+        }
+        if(focused>=0)(rows.querySelectorAll('button')[focused]||$('playClose')).focus({preventScroll:true});
       }
-      if(focused>=0)(rows.querySelectorAll('button')[focused]||$('playClose')).focus({preventScroll:true});
+      for(const [i,g] of grants.entries()){
+        const line=rows.children[i]?.querySelector('span');
+        if(!line)continue;
+        const time=Number.isInteger(g.responseMs)?t(' · отклик '+g.responseMs+' мс',' · response '+g.responseMs+' ms'):'';
+        line.textContent=chip(g)+' · '+labels[g.mode]+time;
+      }
+      const eligible=list.filter(p=>!p.grant);
+      const verified=state.playToken===seatToken&&(capability==='yes'||capability==='system');
+      const systemText=capability==='system'?t('Системный ввод HIDMaestro: '+stateText(backend.driver)+'. Оконный ввод удалён; обновите Remote Play на обоих ПК.',
+        'HIDMaestro system input: '+stateText(backend.driver)+'. Window input was removed; update Remote Play on both PCs.'):null;
+      const reason=state.playToken===seatToken?(systemText||reasons[capability]):null;
+      $('playSupport').textContent=selected&&(capability==='system'||!verified)?(reason||t('Проверяем совместимость окна…','Checking window compatibility…')):'';
+      $('playSupport').hidden=!$('playSupport').textContent;
+      $('playGrant').hidden=!selected||!verified||!eligible.length;
+      $('playEmpty').hidden=!verified||!selected||!!eligible.length||!!grants.length;
+      const slotIds=new Set(grants.map(g=>g.slot));
+      const taken=grants.find(g=>g.mode==='keyboard'||g.mode==='mouse');
+      for(const input of modes){
+        input.parentElement.hidden=false;
+        input.disabled=!!taken&&taken.mode===input.value;
+      }
+      if(!mode()){
+        const available=modes.find(input=>!input.disabled);
+        if(available)available.checked=true;
+      }
+      const selectedMode=mode();
+      const slots=Array.from({length:8},(_,i)=>(i+1)%8+1).filter(slot=>!slotIds.has(slot));
+      selectOptions($('playPeer'),eligible.map(p=>[p.channel,person(p.peer)]));
+      if(asks.length){
+        const askedPlayer=eligible.find(p=>asks.some(s=>s.peer===p.peer));
+        if(askedPlayer&&![...$('playPeer').options].some(o=>o.value===$('playPeer').value&&eligible.some(p=>p.channel===$('playPeer').value&&asks.some(s=>s.peer===p.peer)))){
+          $('playPeer').value=askedPlayer.channel;
+        }
+      }
+      selectOptions($('playSlot'),slots.map(n=>[String(n),'P'+n]));
+      $('playSlot').disabled=!slots.length||!selectedMode;
+      $('playPadHint').textContent=!selectedMode?t('Выберите тип системного ввода.','Choose a system input type.'):
+        (details[selectedMode]||'')+t(' Управление идёт только через transport v2 и HIDMaestro; старый оконный ввод удалён.', ' Control uses transport v2 and HIDMaestro only; the old window input was removed.');
+      $('playOfferBtn').disabled=busy||!selected||!verified||!eligible.length||!slots.length||!selectedMode;
+      return;
     }
-    for(const [i,g] of grants.entries()){
-      const line=rows.children[i]?.querySelector('span');
-      if(!line)continue;
-      const time=Number.isInteger(g.responseMs)?t(' · отклик '+g.responseMs+' мс',' · response '+g.responseMs+' ms'):'';
-      line.textContent=chip(g)+' · '+labels[g.mode]+time;
+    // Guest: an invitation or an active v2 grant uses the consent card. Without
+    // either the panel stays open with a useful empty/self-offer state.
+    $('playHost').hidden=true;
+    const granted=!!own&&['offered','active','paused'].includes(own.phase);
+    if(!granted){
+      $('playGuest').hidden=true;$('playGuestIdle').hidden=false;
+      drawGuestIdle(own);
+      return;
     }
-    const eligible=list.filter(p=>!p.grant);
-    const verified=state.playToken===seatToken&&capability==='yes';
-    const reason=state.playToken===seatToken?reasons[capability]:null;
-    $('playSupport').textContent=selected&&!verified?(reason||t('Проверяем совместимость окна…','Checking window compatibility…')):'';
-    $('playSupport').hidden=!$('playSupport').textContent;
-    $('playGrant').hidden=!selected||!verified||!eligible.length;
-    $('playEmpty').hidden=!verified||!selected||!!eligible.length||!!grants.length;
-    const slotIds=new Set(grants.map(g=>g.slot));
-    const taken=grants.find(g=>g.mode!=='pad');
-    const hasPads=padMask!==null&&state.playToken===seatToken;
-    for(const input of modes){
-      const pad=input.value==='pad';
-      input.parentElement.hidden=pad&&!hasPads;
-      input.disabled=pad?!hasPads:!!taken;
-    }
-    if(!mode()){
-      const available=modes.find(input=>!input.disabled);
-      if(available)available.checked=true;
-    }
-    const selectedMode=mode(),pad=selectedMode==='pad';
-    const slots=Array.from({length:8},(_,i)=>(i+1)%8+1).filter(slot=>!slotIds.has(slot)&&(!pad||(padMask&(1<<(slot-1)))));
-    selectOptions($('playPeer'),eligible.map(p=>[p.channel,person(p.peer)]));
-    selectOptions($('playSlot'),slots.map(n=>[String(n),'P'+n]));
-    $('playSlot').disabled=!slots.length||!selectedMode;
-    $('playPadHint').textContent=!selectedMode?t('Мышь и клавиши заняты. Сначала отзовите ход у текущего игрока.','Mouse and keys are in use. Revoke the current turn first.'):
-      !pad?details[selectedMode]+(selectedMode==='pointer'?'':t('. Гость может нажимать клавиши геймпадом.','. The guest can use a controller for these keys.')):slots.length?t('Показаны только свободные места P1–P4.','Only free seats P1–P4 are shown.'):t('Все места для геймпадов заняты.','All controller slots are in use.');
-    $('playOfferBtn').disabled=busy||!selected||!verified||!eligible.length||!slots.length||!selectedMode;
+    $('playGuest').hidden=false;$('playGuestIdle').hidden=true;
+    const offered=own.phase==='offered';
+    const name=person(own.peer),ready=watching();
+    showPreview(ready);
+    $('playContext').textContent=offered
+      ?(ready?t('Приглашение на ход','Turn invitation'):t('Сначала откройте трансляцию','Open the stream first'))
+      :own.phase==='paused'?t('Управление на паузе','Control paused'):t('Управление предоставлено','Control granted');
+    $('playInitial').textContent=Array.from(name)[0]?.toUpperCase()||'•';
+    $('playOffer').textContent=name;
+    $('playOffer').title=name;
+    $('playSeat').textContent='P'+own.slot;
+    $('playDevice').textContent=details[own.mode]||t('Системный ввод Remote Play 2.0','Remote Play 2.0 system input');
+    $('playConsent').textContent=offered
+      ?t('Управление возможно только через системный ввод HIDMaestro и transport v2. Подтвердите приглашение, чтобы принять ход.',
+        'Control is available only through HIDMaestro system input and transport v2. Confirm the invitation to accept the turn.')
+      :t('Сеанс transport v2 активен. Используйте системный ввод HIDMaestro; «Вернуть ход» остановит управление.',
+        'The transport v2 session is active. Use HIDMaestro system input; Return turn stops control.');
+    $('playKeyPause').hidden=true;
+    const canAccept=snapshot.runtime==='v2'&&offered;
+    $('playAccept').hidden=!canAccept;
+    $('playAccept').disabled=!canAccept;
+    $('playDecline').textContent=offered?t('Отклонить','Decline'):t('Вернуть ход','Return turn');
+    $('playWatch').hidden=watching();
+    if(ready&&$('playWatch').disabled){
+      $('playWatch').disabled=false;status.textContent='';
+      if(!$('playStartLarge').hidden)large.focus({preventScroll:true});
+      else $('playDecline').focus({preventScroll:true});
+    }else if(!watching()&&state.selectedPeerId!==state.session?.hostId)$('playWatch').disabled=false;
   }
   function changed(s){
     const previous=local();
     const wasOffered=new Set(snapshot.peers.filter(g=>g.phase==='offered').map(g=>g.grant));
+    if(s.hotkey)hotkey={...hotkey,...s.hotkey};
+    if(s.backend)backend={...backend,...s.backend};
     snapshot=s;
     const mine=local();
+    if(!host()&&mine?.phase==='offered'&&(!previous||previous.grant!==mine.grant)){
+      askSentAt=0;stopAskClock();askStatusClean();
+      if(tab!=='session')setTab('session');
+    }
+    if(mine&&mine.phase!=='offered'){askSentAt=0;stopAskClock();}
     offerClock(mine?.phase==='offered'?mine:null);
     recoveryClock(mine);
     if(accepted&&accepted!==mine?.grant)disarmSurface();
@@ -361,26 +752,13 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
       if(armed)disarmSurface(true);
     }
     if(mine?.phase==='offered'&&dialog.open)status.textContent='';
-    if(mine?.phase==='active'&&armed!==mine.grant){
-      if(accepted!==mine.grant){stop(mine);return;}
-      if(manual||editing()||!watching()||!document.hasFocus()){
-        suspend(manual||editing()?'manual':!watching()?'view':'focus');return;
-      }
-      armed=mine.grant;
-      showBar();gameView(mine.peer);
-      const mini=$('playMini');
-      const draw=controller?.profile?.mini?controllerFigure(mini,controller.model):null;
-      let shown=-Infinity;
-      disarm=armGameSurface({element:$('playSurface'),video,mode:mine.mode,controller,
-        preview:draw?pad=>{
-          mini.hidden=!pad;
-          const now=performance.now();
-          if(pad&&now-shown>=16){shown=now;draw(pad);}
-        }:null,
-        live:watching,toggleFullscreen:()=>full.click(),stop:suspend,sample:sample=>void command({op:'sample',peer:mine.peer,grant:mine.grant,round:mine.round,state:sample})});
-
+    if(mine?.phase==='active'&&s.runtime!=='v2'){
+      // A legacy v1 active grant is never accepted or applied.
+      stop(mine);
+      if(dialog.open)status.textContent=reasons.update;else toast(reasons.update);
+      return;
     }
-    if(s.reason&&enabled()){
+    if(s.reason&&s.reason!=='ask'&&enabled()){
       const hostSide=host()!==!!s.remote;
       let message=reasons[s.reason]||t('Доступ к игре отозван.','Game control revoked.');
       if(s.reason==='focus')message=hostSide?t('Ведущий переключился с игры.','The host switched away from the game.'):t('Гость переключился с игры.','The guest switched away from the game.');
@@ -401,49 +779,50 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
     if(host()&&dialog.open&&active().some(g=>wasOffered.has(g.grant)&&(g.phase==='waiting'||g.phase==='paused'&&g.cause==='host'))){
       dialog.close();toast(t('Вернитесь в игру. Ctrl + Shift + F9 останавливает управление.','Switch back to the game. Ctrl + Shift + F9 stops control.'));
     }
+    const askKey=s.peers.filter(row=>row.askMs>0).map(row=>row.peer).sort().join(',');
+    if(host()&&askKey&&askKey!==lastAskKey&&!dialog.open){
+      const names=s.peers.filter(row=>row.askMs>0).map(row=>person(row.peer));
+      toast(t('Предлагают себя: '+names.join(', ')+'. Откройте «Играть вместе».','Offered themselves: '+names.join(', ')+'. Open Play together.'));
+    }
+    lastAskKey=askKey;
     refresh();
   }
-  function show(){
-    if(!enabled())return;
-    status.textContent='';if(!dialog.open){dialog.showModal();dialog.scrollTop=0;}refresh();
-    if(dialog.open){$('playClose').focus();void checkSeats();}
+  function show(requestedTab){
+    if(!showable())return;
+    status.textContent='';
+    if(!dialog.open){dialog.showModal();dialog.scrollTop=0;}
+    if(requestedTab)setTab(requestedTab);
+    refresh();
+    if(dialog.open){$('playClose').focus();void checkSeats();void refreshStatus();}
+  }
+  function toggle(){
+    if(dialog.open){dialog.close();return;}
+    if(hotkeyCapture){hotkeyCapture=false;drawHotkey();}
+    show('session');
   }
   $('playMode').onchange=refresh;
-  for(const name of ['gamepadconnected','gamepaddisconnected'])window.addEventListener(name,()=>{if(dialog.open)host()?void checkSeats():refresh();});
-  window.addEventListener('gamepaddisconnected',event=>{
-    if(event.gamepad?.index===controller?.index&&controller&&accepted)release('pad');
-  });
-  btn.onclick=$('playReview').onclick=show;
+  for(const name of ['gamepadconnected','gamepaddisconnected'])window.addEventListener(name,()=>{if(dialog.open){host()?void checkSeats():refresh();}});
+  btn.onclick=$('playReview').onclick=()=>show('session');
   $('playStop').onclick=()=>host()?void command({op:'emergency'}):release();
   $('playClose').onclick=()=>dialog.close();
   $('playChoose').onclick=()=>{dialog.close();choose();};
   $('playInvite').onclick=()=>{dialog.close();invite();};
   $('playWatch').onclick=()=>{
     if(!local()||busy)return;
-    view(state.session.hostId);
+    view(state.session?.hostId);
     $('playWatch').disabled=true;
     status.textContent=t('Ждём изображение игры…','Waiting for game video…');
     refresh();
   };
   $('playDecline').onclick=()=>{stop(local(),'decline');dialog.close();};
   $('playAccept').onclick=async()=>{
-    const s=local();
-    if(!s||!watching()||busy)return;
-    controller=picker.choice();
-    if((s.mode==='pad'||picker.required())&&!controller){refresh();return;}
-    const expand=large.checked&&!$('playStartLarge').hidden;
-    busy=true;manual=returnView=false;accepted=s.grant;dialog.close();
-    // Start draining a spectator buffer during the handshake. Gameplay
-    // still requires a live picture, host confirmation and local focus.
-    gameView(s.peer);
-    if(!await command({op:'accept',peer:s.peer,grant:s.grant})){
-      if(accepted===s.grant)disarmSurface();
-      toast(t('Приглашение недоступно. Запросите новый ход.','Invitation unavailable. Ask for another turn.'));
-    }else if(expand&&local()?.grant===s.grant&&accepted===s.grant&&watching()&&!document.fullscreenElement&&document.hasFocus()){
-      // The windowed turn stays available if the OS refuses full screen.
-      await stage.requestFullscreen().catch(()=>toast(t('Остались в окне. Для полного экрана нажмите F.','Still in windowed mode. Press F for full screen.')));
+    const mine=local();
+    if(!mine||mine.phase!=='offered'){refresh();return;}
+    const result=await command({op:'accept',peer:mine.peer,channel:mine.channel,grant:mine.grant});
+    if(result!==true&&dialog.open&&!accepted){
+      status.textContent=t('Не удалось принять приглашение. Проверьте соединение и повторите попытку.','Could not accept the invitation. Check the connection and try again.');
     }
-    busy=false;refresh();
+    refresh();
   };
   $('playOfferBtn').onclick=async()=>{
     const s=players().find(p=>p.channel===$('playPeer').value);
@@ -451,8 +830,21 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
     status.textContent='';busy=true;refresh();
     const result=await command({op:'offer',token:state.playToken,peer:s.peer,channel:s.channel,
       slot:Number($('playSlot').value),mode:mode()});
-    if(result!==true)status.textContent=result==='shortcut'?t('Сочетание Ctrl + Shift + F9 занято. Управление не выдано.','Ctrl + Shift + F9 is in use. Control was not granted.'):
-      t('Участник или место недоступны. Проверьте соединение.','Player or seat unavailable. Check the connection.');
+    const acceptedResult=result===true||!!(result&&typeof result==='object'&&result.ok===true);
+    if(!acceptedResult){
+      if(result&&typeof result==='object'&&result.detail==='UPDATE_REQUIRED')status.textContent=reasons.update;
+      else if(result&&typeof result==='object'&&(result.code==='NEEDS_INSTALL'||result.status==='NEEDS_INSTALL'))
+        status.textContent=t('Системный ввод HIDMaestro не установлен (NEEDS_INSTALL). Оконный ввод LINK удалён; обновите Remote Play на обоих ПК.',
+          'HIDMaestro system input is not installed (NEEDS_INSTALL). LINK window input was removed; update Remote Play on both PCs.');
+      else if(result&&typeof result==='object'&&result.detail==='SYSTEM_INPUT_NOT_READY')
+        status.textContent=t('Системный ввод HIDMaestro недоступен: '+stateText(result.status)+'. Проверьте драйвер и права DeviceHost.',
+          'HIDMaestro system input is unavailable: '+stateText(result.status)+'. Check the driver and DeviceHost privileges.');
+      else if(result&&typeof result==='object'&&result.detail==='V2_RUNTIME_NOT_CONNECTED')
+        status.textContent=t('Канал transport v2 ещё не подключён. Подождите завершения соединения с участником.',
+          'The transport v2 channel is not connected yet. Wait for the peer connection to finish.');
+      else status.textContent=result==='shortcut'?t('Сочетание Ctrl + Shift + F9 занято. Управление не выдано.','Ctrl + Shift + F9 is in use. Control was not granted.'):
+        t('Участник или место недоступны. Проверьте соединение.','Player or seat unavailable. Check the connection.');
+    }
     busy=false;refresh();
   };
   window.addEventListener('blur',()=>suspend('focus'));
@@ -460,7 +852,7 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend('focus');else stageChanged();});
   video.addEventListener('timeupdate',stageChanged);
   document.addEventListener('keydown',e=>{
-    if(!e.isTrusted||e.defaultPrevented||e.repeat||local()?.phase!=='paused'||!visible()||editing())return;
+    if(!e.isTrusted||e.defaultPrevented||e.repeat||hotkeyCapture||local()?.phase!=='paused'||!visible()||editing())return;
     if(e.code==='Escape'){e.preventDefault();release();return;}
     if(e.code==='KeyP'&&manual&&!resume.hidden&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&
        (e.target===document.body||stage.contains(e.target))){
@@ -469,18 +861,21 @@ export function playPanel({$,state,api,toast,choose,view,visible,invite,gameView
   });
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
+    hotkeyCapture=false;
     picker.stop();$('playWatch').disabled=false;large.checked=false;showPreview(false);
   });
   video.addEventListener('playing',refresh);
   video.addEventListener('resize',()=>{if(dialog.open&&!host())refresh();});
   function reset(){
-    picker.stop();release();padMask=controller=null;seatToken=capability='';snapshot={peers:[],sharing:false};state.playToken=null;
+    picker.stop();release();controller=null;seatToken=capability='';seatRefusal=null;snapshot={peers:[],sharing:false,role:'none'};
+    state.playToken=null;askSentAt=0;stopAskClock();askStatusClean();lastAskKey='';peopleKey='';hotkeyCapture=false;tab='session';setTab('session');
     if(dialog.open)dialog.close();
     offerClock(null);recoveryClock(null);showPreview(false);rosterKey='';$('playGrants').replaceChildren();
-    btn.hidden=bar.hidden=ended.hidden=true;clearTimeout(hideTimer);
+    $('playPeopleList')?.replaceChildren();
+    btn.hidden=bar.hidden=ended.hidden=true;btn.classList.remove('has-play','has-ask');clearTimeout(hideTimer);
   }
   const playing=(peer,channel)=>active().find(g=>g.peer===peer&&g.channel===channel&&g.phase==='active');
-  return {show,playing,hasSeats:()=>host()&&active().some(g=>g.retain&&g.phase!=='offered'),refresh,reset,release,changed,leaveView,viewSelected,stageChanged,wire(event){
+  return {show,toggle,init,playing,hasSeats:()=>host()&&active().some(g=>g.retain&&g.phase!=='offered'),refresh,reset,release,changed,leaveView,viewSelected,stageChanged,wire(event){
     void command(event);
   }};
 }

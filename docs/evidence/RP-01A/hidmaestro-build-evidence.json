@@ -1,0 +1,259 @@
+{
+  "schema": "rp01a-hidmaestro-build-evidence-v1",
+  "capturedAtUtc": "2026-12-23T17:17:19Z",
+  "result": "PASS",
+  "scope": "Best-effort upstream build from pinned source snapshot 17f87c8c9124943d4c3ca96e86848c240f4d2036 with HMSkipArm64=true and HMSkipUsbip=true, x64, in a temp copy; no driver/certificate/service installation; no produced EXE/DLL/installer executed.",
+  "host": {
+    "os": "Windows 10 Pro 22H2 10.0.19045.6456 (reported OS version 10.0.19045; build number 19045; 64-bit)",
+    "processElevated": false,
+    "shell": "Windows PowerShell 5.1.19041.6456 / cmd.exe",
+    "dateLocal": "2026-12-23, build runs approximately 20:09-20:15 +03:00 (local); exact UTC capture time in capturedAtUtc"
+  },
+  "toolchain": {
+    "visualStudio": "Visual Studio Community 2022 17.14.41 (installationPath C:/Program Files/Microsoft Visual Studio/2022/Community; vswhere instanceId ee27ae13)",
+    "msvc": "cl.exe 19.44.35229 for x64; link.exe 14.44.35229.0; MSVC tools version dir 14.44.35207",
+    "windowsSdk": "10.0.26100.0 installed at C:/Program Files (x86)/Windows Kits/10 (um/shared headers, um libs, rc.exe 10.0.10011.16384); signtool.exe present at bin/10.0.26100.0/x64/signtool.exe v10.0.26100.7705 (NOT invoked)",
+    "installedWdk": "ABSENT (no km/hidport.h, no Include/wdf, no WdfDriverStubUm.lib)",
+    "portableWdk": "Microsoft.Windows.WDK.x64 10.0.26100.6584 from NuGet flatcontainer, extracted to C:/Users/Admin/AppData/Local/Temp/opencode/wdk-nuget/microsoft.windows.wdk.x64.10.0.26100.6584/c; nupkg bytes 110872506, sha256 c393d03dfb640b5c92f546b32f6770ef68cd3aaf691956e7d66d8e2c28a1b55e; not installed; verified c/Include/10.0.26100.0/km/hidport.h, c/Include/wdf/umdf/2.15/wdf.h, c/Lib/wdf/umdf/x64/2.15/WdfDriverStubUm.lib",
+    "dotnet": "Portable .NET SDK 10.0.405 (runtime 10.0.16) installed to C:/Users/Admin/AppData/Local/Temp/opencode/dotnet10 via official https://dot.net/v1/dotnet-install.ps1 (sha256 e8b873e18a81e5c4cd8ab69d84dac8fead291d50b3c44633cd7fddad709a13d6) -Channel 10.0 -Quality GA -NoPath; zip https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip (303,609,984 bytes); no system PATH/registry changes; global.json requires 10.0.100 rollForward latestFeature -> resolved 10.0.405",
+    "nugetTemp": "C:/Users/Admin/AppData/Local/Temp/opencode/nuget-packages; DOTNET_CLI_HOME=C:/Users/Admin/AppData/Local/Temp/opencode/dotnet-home; resolved packages: Microsoft.NET.ILLink.Tasks 10.0.16, Microsoft.Windows.SDK.NET.Ref 10.0.26100.57, runtime packs for win-x64/win-arm64 10.0.16",
+    "git": "git 2.56.0.windows.4",
+    "python": "Python 3.12 used only for static verification/manifest generation, not for build"
+  },
+  "commands": [
+    "git clone --no-checkout --filter=blob:none https://github.com/hifihedgehog/HIDMaestro.git <temp>; git fetch --depth 1 origin 17f87c8c9124943d4c3ca96e86848c240f4d2036; git checkout --detach 17f87c8c9124943d4c3ca96e86848c240f4d2036",
+    "git -c core.autocrlf=false archive --format=tar -o <temp>/hidmaestro-242.tar 17f87c8c9124943d4c3ca96e86848c240f4d2036; tar.exe -xf <temp>/hidmaestro-242.tar -C <repo>/third-party-sources/HIDMaestro",
+    "Copy snapshot to temp build dir; set env HMSkipArm64=true, HMSkipUsbip=true, HM_WDK_ROOT=<temp wdk c>, HM_STAMP_TIME=2026-12-23T20:05, DOTNET_ROOT=<temp dotnet10>, PATH=<temp dotnet10>;%PATH%, DOTNET_CLI_HOME=<temp>, NUGET_PACKAGES=<temp>, DOTNET_CLI_TELEMETRY_OPTOUT=1, DOTNET_NOLOGO=1",
+    "cmd.exe /c scripts\\build_all.cmd (from temp build dir) -> exit code 0"
+  ],
+  "buildRuns": [
+    {
+      "run": "first exploratory build (CRLF checkout, no fixed HM_STAMP_TIME)",
+      "source": "temp clone working tree (CRLF)",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0,
+      "durationNote": "~1m53s cold restore",
+      "artifactLocation": "C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-build (temp, not used as primary inventory)"
+    },
+    {
+      "run": "primary build A (pinned LF snapshot, fixed stamp)",
+      "source": "byte-exact copy of third-party-sources/HIDMaestro",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0,
+      "durationNote": "~32s warm restore",
+      "log": "C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-build-lf.log",
+      "logSha256": "175c69263e8d0f3f5c66a95fdaca550ac08a3388f74f3f529d06b040ebfb3a16",
+      "buildDir": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-242-build-lf"
+    },
+    {
+      "run": "reproducibility build B (identical inputs/settings, separate dir)",
+      "source": "byte-exact copy of third-party-sources/HIDMaestro",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0,
+      "log": "C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-build-lf2.log",
+      "logSha256": "690dad577b33f38628a216b47228ac47c26787c6e2edd5b190dd1f334d1cf70b",
+      "buildDir": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-242-build-lf2"
+    }
+  ],
+  "buildOutputSummary": [
+    "BUILD SUCCEEDED: <build>/HIDMaestro.dll (UMDF2 x64)",
+    "BUILD SUCCEEDED: <build>/HMXInput.dll (companion copy)",
+    "BUILD SUCCEEDED: <build>/openvr/hidmaestro (HIDMaestro OpenVR driver; still built unconditionally by build_all.cmd)",
+    "HIDMaestro.KernelGen catalog: 353 files, 30 programs, 9 state programs, 15 layout sets",
+    "HIDMaestro.Core -> HIDMaestro.Core.dll; Build succeeded, 0 warnings, 0 errors",
+    "BUILD SUCCEEDED: x64 native payload only, universal HIDMaestro.Core.dll without the USB/IP transport"
+  ],
+  "artifacts": [
+    {
+      "pathInBuildDir": "build/HIDMaestro.dll",
+      "bytes": 136192,
+      "sha256": "1e008b43ba81ec9719ae84926d88927bce1cd1f6cf1b55d8283b2609cf0a9754",
+      "peMachine": "0x8664",
+      "authenticode": "NotSigned",
+      "fileVersion": "2.4.2.0",
+      "note": "UMDF2 HID minidriver; imports ntdll/kernel32/advapi32 only"
+    },
+    {
+      "pathInBuildDir": "build/HMXInput.dll",
+      "bytes": 120832,
+      "sha256": "1e8be63d0af9e37ce83bd6b5d79be65d4b73ebb8063f7a51bfe1a1aec23551c9",
+      "peMachine": "0x8664",
+      "authenticode": "NotSigned",
+      "fileVersion": "2.4.2.0",
+      "note": "XInput companion (copy of HIDMaestroCompanion.dll); imports ntdll/kernel32/advapi32 only"
+    },
+    {
+      "pathInBuildDir": "build/HIDMaestroCompanion.dll",
+      "bytes": 120832,
+      "sha256": "1e8be63d0af9e37ce83bd6b5d79be65d4b73ebb8063f7a51bfe1a1aec23551c9",
+      "peMachine": "0x8664",
+      "authenticode": "NotSigned",
+      "fileVersion": "2.4.2.0",
+      "note": "same SHA-256 as HMXInput.dll"
+    },
+    {
+      "pathInBuildDir": "build/hmswd.exe",
+      "bytes": 148480,
+      "sha256": "fc7ccae1b848a3f807a2cce4994d3a2e9656179cb0430dc44d31b213b3066744",
+      "peMachine": "0x8664",
+      "authenticode": "NotSigned",
+      "fileVersion": "2.4.2.0",
+      "note": "SWD helper; imports CFGMGR32/ole32/newdev/kernel32"
+    },
+    {
+      "pathInBuildDir": "build/hidmaestro.inf",
+      "bytes": 4816,
+      "sha256": "b53984af9ba508d3a8140ed51ca7d28c64cde5f24f352228eb525119d24081d4",
+      "note": "DriverVer = 12/23/2026,2.4.2.2005 (stamped with HM_STAMP_TIME=2026-12-23T20:05)"
+    },
+    {
+      "pathInBuildDir": "build/hidmaestro_xusb.inf",
+      "bytes": 5207,
+      "sha256": "f86a4c73a325b11942ac9d1bf18901484001e2cdc53fcd1c0b11ae2f4f39a797",
+      "note": "DriverVer = 12/23/2026,2.4.2.2005"
+    },
+    {
+      "pathInBuildDir": "build/openvr/hidmaestro/bin/win64/driver_hidmaestro.dll",
+      "bytes": 33792,
+      "sha256": "fd73401f2ac88ad0704584c4a359ebe3c4d337d1a6a46350e73985574990bd98",
+      "peMachine": "0x8664",
+      "authenticode": "NotSigned",
+      "note": "OpenVR driver; OUT OF APPROVED SCOPE; depends on MSVCP140/VCRUNTIME140; should be excluded from distribution"
+    },
+    {
+      "pathInBuildDir": "build/openvr/hidmaestro/driver.vrdrivermanifest",
+      "bytes": 119,
+      "sha256": "39afe3df1d902b6db5a3c54bafb26fcd2b35273d871f4e360f54914da9da9490",
+      "note": "OpenVR packaged resource; out of scope"
+    },
+    {
+      "pathInBuildDir": "build/openvr/hidmaestro/resources/input/hidmaestro_controller_profile.json",
+      "bytes": 996,
+      "sha256": "fd4f48cb23424bb7efe8fc6df1e6ad0b62d8b0a0b53c8e970f9aa6f98b14473a",
+      "note": "OpenVR packaged resource; out of scope"
+    },
+    {
+      "pathInBuildDir": "build/openvr/hidmaestro/resources/input/legacy_bindings_hidmaestro.json",
+      "bytes": 5155,
+      "sha256": "682ed56a3055c51178d195ca24a51fffaccc4cf1363b7645ccdf9f59ff79aecf",
+      "note": "OpenVR packaged resource; out of scope"
+    },
+    {
+      "pathInBuildDir": "build/openvr/hidmaestro/resources/settings/default.vrsettings",
+      "bytes": 98,
+      "sha256": "469f1ca2b324a239ceb3bd3ba4b06fe3a802e7f22e136eb22686c15891140994",
+      "note": "OpenVR packaged resource; out of scope"
+    },
+    {
+      "pathInBuildDir": "sdk/HIDMaestro.Core/bin/Release/net10.0-windows10.0.26100.0/HIDMaestro.Core.dll",
+      "bytes": 3956736,
+      "sha256": "0b4d9ee4f1776691f84e9baed6f45a4d358fbcc2c319fc774b805586e4cb9eb6",
+      "peMachine": "0x014C (AnyCPU IL)",
+      "authenticode": "NotSigned",
+      "fileVersion": "2.4.2.0",
+      "note": "AnyCPU .NET 10 assembly; embeds x64 payload + OpenVR + notice + 344 profiles + 9 models; no ARM64/USB/IP resources"
+    },
+    {
+      "pathInBuildDir": "sdk/HIDMaestro.Core/bin/Release/net10.0-windows10.0.26100.0/HIDMaestro.Core.deps.json",
+      "bytes": 1099,
+      "sha256": "01983293d84d37fc1e1ed07eab7e2b2463507c8fba50bdf098f41651c4256b7c",
+      "note": "declares runtimepack.Microsoft.Windows.SDK.NET.Ref/10.0.26100.57"
+    },
+    {
+      "pathInBuildDir": "sdk/HIDMaestro.Core/bin/Release/net10.0-windows10.0.26100.0/HIDMaestro.Core.pdb",
+      "bytes": 1095172,
+      "sha256": "850b1648ba023abf2b263fec04da4b13b5ce916a6790f3a1f6ebea92fb535bb2",
+      "note": "debug symbols; not for distribution"
+    }
+  ],
+  "hmBuildInfo": {
+    "method": "Small net10.0-windows10.0.26100.0 probe referencing built HIDMaestro.Core.dll, printing HMBuildInfo static properties (HMBuildInfo.Read only enumerates manifest resource names; no HMContext constructed, no driver/device calls).",
+    "DriverArchitectures": [
+      "X64"
+    ],
+    "UsbipArchitectures": [],
+    "HasOpenVrDriver": true,
+    "IsComplete": false,
+    "rawOutput": "DriverArchitectures=X64; UsbipArchitectures=; HasOpenVrDriver=True; IsComplete=False"
+  },
+  "embeddedResources": {
+    "total": 364,
+    "nativeX64": [
+      "HIDMaestro.Native.x64.HIDMaestro.dll",
+      "HIDMaestro.Native.x64.hidmaestro.inf",
+      "HIDMaestro.Native.x64.hidmaestro_xusb.inf",
+      "HIDMaestro.Native.x64.hmswd.exe",
+      "HIDMaestro.Native.x64.HMXInput.dll"
+    ],
+    "notices": [
+      "HIDMaestro.Resources.THIRD-PARTY-NOTICES.txt"
+    ],
+    "openvr": [
+      "HIDMaestro.VR.bin\\win64\\driver_hidmaestro.dll",
+      "HIDMaestro.VR.driver.vrdrivermanifest",
+      "HIDMaestro.VR.resources\\input\\hidmaestro_controller_profile.json",
+      "HIDMaestro.VR.resources\\input\\legacy_bindings_hidmaestro.json",
+      "HIDMaestro.VR.resources\\settings\\default.vrsettings"
+    ],
+    "profiles": 344,
+    "models": 9,
+    "arm64OrUsbipEntries": 0,
+    "note": "Counts verified by Assembly.LoadFile(dll).GetManifestResourceNames() in PowerShell (inspection only). Staged files under sdk/HIDMaestro.Core/Resources: 11 files (x64 payload 5, VR 5, notice 1); no ARM64, no usbip."
+  },
+  "reproducibility": {
+    "HM_STAMP_TIME": "2026-12-23T20:05 (both runs)",
+    "result": "NOT byte-reproducible with upstream scripts; INFs identical, native DLL/EXE/Core differ",
+    "identical": {
+      "build/hidmaestro.inf": "b53984af9ba508d3a8140ed51ca7d28c64cde5f24f352228eb525119d24081d4",
+      "build/hidmaestro_xusb.inf": "f86a4c73a325b11942ac9d1bf18901484001e2cdc53fcd1c0b11ae2f4f39a797"
+    },
+    "different": {
+      "build/HIDMaestro.dll": {
+        "A": "1e008b43ba81ec9719ae84926d88927bce1cd1f6cf1b55d8283b2609cf0a9754",
+        "B": "e15a7462d56f495f8bebf726e31aca52c816ed0756e705486059775bbc1f67b6"
+      },
+      "build/HMXInput.dll": {
+        "A": "1e8be63d0af9e37ce83bd6b5d79be65d4b73ebb8063f7a51bfe1a1aec23551c9",
+        "B": "ad1077875ecd8eb58e83ba6285cec25de2ad0904b1659d7cb770685b65d65b22"
+      },
+      "build/hmswd.exe": {
+        "A": "fc7ccae1b848a3f807a2cce4994d3a2e9656179cb0430dc44d31b213b3066744",
+        "B": "eff81e8c73438b841c068135fa9419ec24d73e9c48f37131d56d7223d8caa5bc"
+      },
+      "build/openvr/hidmaestro/bin/win64/driver_hidmaestro.dll": {
+        "A": "fd73401f2ac88ad0704584c4a359ebe3c4d337d1a6a46350e73985574990bd98",
+        "B": "2f5ec03e65a385c570057b3c06ff5f5f41d4a33aa12909a2b77f963651cc738f"
+      },
+      "sdk/HIDMaestro.Core/bin/Release/net10.0-windows10.0.26100.0/HIDMaestro.Core.dll": {
+        "A": "0b4d9ee4f1776691f84e9baed6f45a4d358fbcc2c319fc774b805586e4cb9eb6",
+        "B": "6fffe228203b1b4357062abd6fe258f3e9895720c9abb90c843014a37a80f1c5"
+      }
+    },
+    "rootCause": "NOT INVESTIGATED IN DEPTH; upstream native link steps do not pass /Brepro and binaries embed build-variant metadata/PDB paths; Core embeds those DLLs. Deterministic-build hardening is a follow-up if required.",
+    "note": "Even build A vs first exploratory CRLF build produced different hashes; primary inventory uses build A hashes."
+  },
+  "checksNotRun": [
+    "Driver/catalog signing (upstream SDK signs/catalogs at install time via self-signed cert): NOT RUN",
+    "signtool verify /kp /v: NOT RUN",
+    "Installing driver/package/service/certificate: NOT RUN (deliberately avoided)",
+    "Running built HIDMaestro.dll/HMXInput.dll/hmswd.exe/HIDMaestro.Core consumers/OpenVR driver or upstream installer: NOT RUN",
+    "Running upstream tests/regression battery (requires elevation/installation): NOT RUN",
+    "Windows 11 build/test: NOT RUN"
+  ],
+  "safetyNotes": [
+    "Read scripts/build_all.cmd, build.cmd, build_companion.cmd, build_openvr.cmd, native_env.cmd, stamp_inf.ps1, gen_version.ps1 before execution; build_all with HMSkipUsbip=true performs no download/unpack and invokes only cl/link/rc, PowerShell scripts gen_version/stamp_inf, and dotnet build.",
+    "Build occurred only in temp directories C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-build-lf and -lf2; repo snapshot not polluted; artifacts not committed.",
+    "No registry/trust store/PATH/Program Files changes; no driver/certificate/service installed; no admin used; VBCSCompiler background process from dotnet build was terminated after build.",
+    "dotnet restore contacted nuget.org and dotnet-install contacted official Microsoft endpoints; build itself performed no usbip download."
+  ],
+  "excludeFromDistribution": [
+    "OpenVR payload embedded in our build (HIDMaestro.VR.*) - out of approved scope and requires VC++ runtime",
+    "All profiles/models not in approved allowlist - includes 11 usbip-backend profiles and 26 profiles matching GPL-3.0/unknown scraped descriptors (see source manifest)",
+    "USB/IP payload (absent in our build; also ensure it stays absent if build flags change)",
+    "ARM64 payload (absent in our build)",
+    "PDB files and intermediate .obj/.lib/.exp/.res files"
+  ]
+}

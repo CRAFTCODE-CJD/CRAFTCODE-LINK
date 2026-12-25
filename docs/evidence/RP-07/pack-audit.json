@@ -1,0 +1,69 @@
+{
+  "timestamp": "2026-12-23T21:24:29.114Z",
+  "packageRoot": "CRAFTCODE-LINK-0.9.1-win-x64-rp07",
+  "packCommand": "npm run pack:win -- --arch x64 --output out/CRAFTCODE-LINK-0.9.1-win-x64-rp07",
+  "packExitCode": 0,
+  "electronRuntimeSHA256": "489cd061908e697394b004298bf5ffd345c935d10e8ca197ba819f019ab2dec0",
+  "packagedFilesScanned": 314,
+  "bin": [
+    "Peer-TURN-LICENSES.txt",
+    "Wintun-LICENSE.txt",
+    "link-audio.exe",
+    "link-game.exe",
+    "link-overlay.exe",
+    "link-peer-turn.exe",
+    "link-route-watch.exe",
+    "link-wgc.node",
+    "wintun.dll"
+  ],
+  "legacyHelperAbsent": true,
+  "overlayHelper": {
+    "file": "resources/app/bin/link-overlay.exe",
+    "bytes": 2770432,
+    "sha256": "a69d7659a724a62b86e2fe20a2561c123fcb5d89647b739f267f82a9f6815e63",
+    "markers": {
+      "WM_COPYDATA": false,
+      "SendMessageTimeoutW": false,
+      "CRAFTCODE.LINK.Pad.v1": false,
+      "padMagic": false,
+      "padProp": false,
+      "gameClass": false,
+      "XInputGetState": false,
+      "GetForegroundWindow": true,
+      "RegisterHotKey": true,
+      "overlay": true,
+      "toggle": true,
+      "active": true,
+      "busy": true,
+      "inactive": true
+    }
+  },
+  "sdkMarkersFound": [],
+  "forbiddenSdkMarkersAbsent": true,
+  "integrity": {
+    "entries": 127,
+    "withBuildInfo": 128,
+    "limit": 128,
+    "hasOverlay": true,
+    "hasLegacyLinkPlay": false,
+    "hasSdkPath": false
+  },
+  "catalogIntegrityManifestPresent": true,
+  "nativePlaySourcePackaged": false,
+  "packagedPlayFiles": [
+    "device.cjs",
+    "device-host.cjs",
+    "input-hub.cjs",
+    "input-profiles.cjs",
+    "ipc.cjs",
+    "model",
+    "overlay-preload.cjs",
+    "overlay.cjs",
+    "overlay.css",
+    "overlay.html",
+    "overlay.js",
+    "protocol.cjs",
+    "session.cjs",
+    "transport-v2.cjs"
+  ]
+}

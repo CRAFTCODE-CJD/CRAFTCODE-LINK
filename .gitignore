@@ -65,3 +65,15 @@ codex-clipboard-*
 .netrc
 _netrc
 *.key
+# Pinned upstream source snapshot (RP-01A.1): keep upstream profile data and test fixtures
+!third-party-sources/HIDMaestro/profiles/
+!third-party-sources/HIDMaestro/profiles/**
+!third-party-sources/HIDMaestro/test/probes/gip_persona_check/profiles/
+!third-party-sources/HIDMaestro/test/probes/gip_persona_check/profiles/**
+
+# Local Remote Play build artifacts, caches and night raw evidence dumps
+*.dll
+*.pdb
+*.exe
+obj/
+docs/evidence/night-2026-12-25/

@@ -1,0 +1,76 @@
+{
+  "mode": "plan",
+  "readOnly": true,
+  "hmContextCreated": false,
+  "machineChanges": "none",
+  "probe": {
+    "status": "NEEDS_INSTALL",
+    "driverInstalled": false,
+    "installedDriverVersion": null,
+    "embeddedDriverVersion": "2.4.2.2005",
+    "signatureStatus": "NotSigned",
+    "elevated": true,
+    "architecture": "X64",
+    "backend": "Umdf2",
+    "build": {
+      "hasUmdf2Driver": true,
+      "hasUsbipTransport": false,
+      "hasOpenVrDriver": false
+    },
+    "canInstallDriver": true,
+    "needsInstall": true,
+    "reason": "The HIDMaestro UMDF2 driver package is not installed."
+  },
+  "plannedSteps": [
+    "require --vm-install-approved, HM_INSTALL_VM=1, --consent-ref and elevation",
+    "new HMContext(new HMContextOptions { Backend = HMBackend.Umdf2, Mode = HMRuntimeMode.ExplicitInstall })",
+    "InstallDriverExplicit(new HMInstallRequest { Backend = HMBackend.Umdf2, ExplicitUserConsent = true, ConsentReference = <ref> })",
+    "verify probe READY/Trusted, snapshot before/after and GameInputSvc state"
+  ],
+  "knownSideEffects": [
+    "ExplicitInstall constructor prewarm runs upstream EnsureGameInputService: sc.exe config/start GameInputSvc and HKLM\\SOFTWARE\\HIDMaestroGameInputSvc\\Start record (expected deviation, recorded)",
+    "staging under %ProgramFiles%\\HIDMaestro\\Staging, self-signed CN=HIDMaestroTestCert in LocalMachine My/Root/TrustedPublisher, driver packages in DriverStore"
+  ],
+  "snapshot": {
+    "os": {
+      "productName": "Windows 10 Pro",
+      "displayVersion": "22H2",
+      "currentBuild": "19045",
+      "ubr": "2965",
+      "osDescription": "Microsoft Windows 10.0.19045",
+      "osArchitecture": "X64"
+    },
+    "programFilesHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "programDataHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "tempHidMaestro": {
+      "exists": false,
+      "entries": 0
+    },
+    "hklmHidMaestroKeys": [],
+    "hkcuHidMaestroKeys": [],
+    "gameInputSvcStartRecorded": null,
+    "driverStoreHidMaestro": [],
+    "certificates": {
+      "my": 0,
+      "root": 0,
+      "trustedPublisher": 0
+    },
+    "services": {
+      "ViGEmBus": "not-installed",
+      "FakerInput": "not-installed",
+      "GameInputSvc": "not-installed",
+      "HIDMaestro": "not-installed",
+      "hidmaestro": "not-installed",
+      "usbip2_ude": "not-installed",
+      "libvirtualhid": "not-installed",
+      "WUDFRd": "Stopped|Manual"
+    },
+    "processes": []
+  }
+}

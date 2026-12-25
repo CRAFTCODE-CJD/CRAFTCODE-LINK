@@ -1,0 +1,142 @@
+﻿{
+    "schema":  "rp01a3-harness-build-v1",
+    "startedAtUtc":  "2026-12-24T18:01:50Z",
+    "finishedAtUtc":  "2026-12-24T18:02:02Z",
+    "stageRoot":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build",
+    "outDir":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-out",
+    "configuration":  "Release",
+    "platform":  "x64",
+    "dotnetSdk":  "10.0.405",
+    "flags":  {
+                  "HMSkipArm64":  "true",
+                  "HMSkipUsbip":  "true",
+                  "HMSkipOpenVr":  "true",
+                  "HMRuntimeProfileAllowlist":  "true",
+                  "HM_WDK_ROOT":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\wdk-nuget\\microsoft.windows.wdk.x64.10.0.26100.6584\\c",
+                  "HM_STAMP_TIME":  "2026-12-23T20:05",
+                  "NuGetPackages":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\nuget-packages"
+              },
+    "nativeBuild":  {
+                        "exitCode":  0,
+                        "skipped":  true,
+                        "log":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\build_all.log"
+                    },
+    "harnessBuild":  {
+                         "exitCode":  0,
+                         "log":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\harness-build.log"
+                     },
+    "artifacts":  [
+                      {
+                          "name":  "CraftCodeLink.HIDMaestro.Poc.deps.json",
+                          "bytes":  1499,
+                          "sha256":  "1dfe329936206491510aae75e3f2a10eaafa0e5f2759f83a631568e48e958f2f"
+                      },
+                      {
+                          "name":  "CraftCodeLink.HIDMaestro.Poc.dll",
+                          "bytes":  98304,
+                          "sha256":  "b2a77d0d774ea391ce34bb349fb0337fee369678d9f3852cf2cb2d0bdd2ab090"
+                      },
+                      {
+                          "name":  "CraftCodeLink.HIDMaestro.Poc.exe",
+                          "bytes":  162816,
+                          "sha256":  "07a88900a5cb5fc1999f6f82bcc28f45c77e318cd56ea8d6599fc79e418708bf"
+                      },
+                      {
+                          "name":  "CraftCodeLink.HIDMaestro.Poc.pdb",
+                          "bytes":  31544,
+                          "sha256":  "a6490e96bb159482b7e8a1432afea033ed3340ef0cc428efa559f46d3f45e61c"
+                      },
+                      {
+                          "name":  "CraftCodeLink.HIDMaestro.Poc.runtimeconfig.json",
+                          "bytes":  506,
+                          "sha256":  "59a7facbb38ea932bc4ca560d45a71c44959f2f09c1437c5c4b2f82d63e13acb"
+                      },
+                      {
+                          "name":  "HIDMaestro.Core.deps.json",
+                          "bytes":  1099,
+                          "sha256":  "01983293d84d37fc1e1ed07eab7e2b2463507c8fba50bdf098f41651c4256b7c"
+                      },
+                      {
+                          "name":  "HIDMaestro.Core.dll",
+                          "bytes":  3259904,
+                          "sha256":  "0edc0eee6e2685b6ec5824845aa721eadc53facc80e06be8b96a0e3a5d40dd9d"
+                      },
+                      {
+                          "name":  "HIDMaestro.Core.pdb",
+                          "bytes":  1090888,
+                          "sha256":  "2f6fb13d7a96639f7282b82e23ac1dbde389b7f4012e891a18ddc869bbde7332"
+                      },
+                      {
+                          "name":  "Microsoft.Windows.SDK.NET.dll",
+                          "bytes":  26341408,
+                          "sha256":  "c633ab241cd09846c2aa409f0bee2026962610404a7bf132c75cbd66b0e5a9f4"
+                      },
+                      {
+                          "name":  "WinRT.Runtime.dll",
+                          "bytes":  528944,
+                          "sha256":  "bcf3a14e8712a90837fc5c0d8c8a24696af2bd7f74e9767597ec81ededfb23db"
+                      }
+                  ],
+    "installerBuild":  {
+                           "exitCode":  0,
+                           "outDir":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-installer-out",
+                           "log":  "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\installer-build.log",
+                           "executed":  true
+                       },
+    "installerArtifacts":  [
+                               {
+                                   "name":  "CraftCodeLink.HIDMaestro.Installer.deps.json",
+                                   "bytes":  1517,
+                                   "sha256":  "7d68329e9352f15abb4e011a71836fce09e8bf96849bd5685c5cb6488088e167"
+                               },
+                               {
+                                   "name":  "CraftCodeLink.HIDMaestro.Installer.dll",
+                                   "bytes":  33280,
+                                   "sha256":  "afac2679acabd461595b91d51dd12d35f4b296e90bb36b4f4b9ae5eb0ccda8dc"
+                               },
+                               {
+                                   "name":  "CraftCodeLink.HIDMaestro.Installer.exe",
+                                   "bytes":  162816,
+                                   "sha256":  "7a8a4848254b9dc7a7639f89d4f0e8506939a4031c5fe96ba13f7ed4c2473915"
+                               },
+                               {
+                                   "name":  "CraftCodeLink.HIDMaestro.Installer.pdb",
+                                   "bytes":  17112,
+                                   "sha256":  "fe530cc4e354a4ea0364bdb49c577b42b4567aa9f91242dca54f5a27bb061136"
+                               },
+                               {
+                                   "name":  "CraftCodeLink.HIDMaestro.Installer.runtimeconfig.json",
+                                   "bytes":  506,
+                                   "sha256":  "59a7facbb38ea932bc4ca560d45a71c44959f2f09c1437c5c4b2f82d63e13acb"
+                               },
+                               {
+                                   "name":  "HIDMaestro.Core.deps.json",
+                                   "bytes":  1099,
+                                   "sha256":  "01983293d84d37fc1e1ed07eab7e2b2463507c8fba50bdf098f41651c4256b7c"
+                               },
+                               {
+                                   "name":  "HIDMaestro.Core.dll",
+                                   "bytes":  3259904,
+                                   "sha256":  "0edc0eee6e2685b6ec5824845aa721eadc53facc80e06be8b96a0e3a5d40dd9d"
+                               },
+                               {
+                                   "name":  "HIDMaestro.Core.pdb",
+                                   "bytes":  1090888,
+                                   "sha256":  "2f6fb13d7a96639f7282b82e23ac1dbde389b7f4012e891a18ddc869bbde7332"
+                               },
+                               {
+                                   "name":  "Microsoft.Windows.SDK.NET.dll",
+                                   "bytes":  26341408,
+                                   "sha256":  "c633ab241cd09846c2aa409f0bee2026962610404a7bf132c75cbd66b0e5a9f4"
+                               },
+                               {
+                                   "name":  "WinRT.Runtime.dll",
+                                   "bytes":  528944,
+                                   "sha256":  "bcf3a14e8712a90837fc5c0d8c8a24696af2bd7f74e9767597ec81ededfb23db"
+                               }
+                           ],
+    "leftoverCompilerProcessesStopped":  [
+
+                                         ],
+    "note":  "Temp-only staging/build. No install, certificate, service, registry or trust-store change."
+}

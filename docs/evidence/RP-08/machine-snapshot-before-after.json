@@ -1,0 +1,178 @@
+{
+  "timestamp": "2026-12-23T21:40:14.897Z",
+  "readOnly": true,
+  "note": "Read-only local machine inventory before portable packaging/packaged smoke (after L0 tests and helper build) and after packaged smoke. No elevation, no writes to driver/trust/registry/service state. Existing installed CRAFTCODE-LINK.exe processes were present before and are not part of this stage; no leftover packaged-smoke process or temp profile remained.",
+  "capturedBefore": "2026-12-23T21:35:47.8305572Z",
+  "capturedAfter": "2026-12-23T21:39:13.0443092Z",
+  "before": {
+    "timestamp": "2026-12-23T21:35:47.8305572Z",
+    "os": {
+      "caption": "Windows 10 Pro",
+      "version": "10.0.19045",
+      "buildNumber": "19045",
+      "osArchitecture": "x64",
+      "productType": 1,
+      "lastBootUpTime": "2026-12-21T23:53:26.1988840+03:00"
+    },
+    "computer": {
+      "name": "DESKTOP-R1MIBGQ",
+      "domain": "WORKGROUP",
+      "totalPhysicalMemory": 17096232960
+    },
+    "elevated": false,
+    "paths": {
+      "programFilesHIDMaestro": false,
+      "programDataHIDMaestro": false,
+      "programFilesHIDMaestroListing": [],
+      "programDataHIDMaestroListing": []
+    },
+    "registryKeys": {
+      "HKLM_SOFTWARE": [],
+      "HKLM_SOFTWARE_WOW6432Node": []
+    },
+    "certificatesHIDMaestro": [],
+    "servicesHIDMaestro": [],
+    "gameInputSvc": {
+      "name": "GameInputSvc",
+      "status": "Stopped",
+      "startType": "Manual",
+      "registryStart": 3,
+      "imagePath": "C:\\Windows\\System32\\GameInputSvc.exe"
+    },
+    "driverStoreHIDMaestro": [],
+    "pnputilHIDMaestroLines": [],
+    "processes": [
+      {
+        "id": 2092,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:10.6132702+03:00"
+      },
+      {
+        "id": 4428,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:11.2323672+03:00"
+      },
+      {
+        "id": 5068,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:11.5930495+03:00"
+      },
+      {
+        "id": 6648,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:10.6161523+03:00"
+      },
+      {
+        "id": 10760,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:09.8012332+03:00"
+      },
+      {
+        "id": 13696,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:11.5928011+03:00"
+      }
+    ],
+    "securedSettingsReadOnly": {
+      "secureBoot": null,
+      "testSigning": false
+    }
+  },
+  "after": {
+    "timestamp": "2026-12-23T21:39:13.0443092Z",
+    "os": {
+      "caption": "Windows 10 Pro",
+      "version": "10.0.19045",
+      "buildNumber": "19045",
+      "osArchitecture": "x64",
+      "productType": 1,
+      "lastBootUpTime": "2026-12-21T23:53:26.1988840+03:00"
+    },
+    "computer": {
+      "name": "DESKTOP-R1MIBGQ",
+      "domain": "WORKGROUP",
+      "totalPhysicalMemory": 17096232960
+    },
+    "elevated": false,
+    "paths": {
+      "programFilesHIDMaestro": false,
+      "programDataHIDMaestro": false,
+      "programFilesHIDMaestroListing": [],
+      "programDataHIDMaestroListing": []
+    },
+    "registryKeys": {
+      "HKLM_SOFTWARE": [],
+      "HKLM_SOFTWARE_WOW6432Node": []
+    },
+    "certificatesHIDMaestro": [],
+    "servicesHIDMaestro": [],
+    "gameInputSvc": {
+      "name": "GameInputSvc",
+      "status": "Stopped",
+      "startType": "Manual",
+      "registryStart": 3,
+      "imagePath": "C:\\Windows\\System32\\GameInputSvc.exe"
+    },
+    "driverStoreHIDMaestro": [],
+    "pnputilHIDMaestroLines": [],
+    "processes": [
+      {
+        "id": 2092,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:10.6132702+03:00"
+      },
+      {
+        "id": 4428,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:11.2323672+03:00"
+      },
+      {
+        "id": 5068,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:11.5930495+03:00"
+      },
+      {
+        "id": 6648,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:10.6161523+03:00"
+      },
+      {
+        "id": 10760,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:09.8012332+03:00"
+      },
+      {
+        "id": 13696,
+        "name": "CRAFTCODE-LINK",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Programs\\CRAFTCODE LINK\\CRAFTCODE-LINK.exe",
+        "startTime": "2026-12-23T13:34:11.5928011+03:00"
+      }
+    ],
+    "securedSettingsReadOnly": {
+      "secureBoot": null,
+      "testSigning": false
+    }
+  },
+  "comparison": {
+    "changedFields": [],
+    "identical": true,
+    "noHidMaestroFiles": true,
+    "noHidMaestroRegistry": true,
+    "noHidMaestroCertificates": true,
+    "noHidMaestroServices": true,
+    "gameInputSvcUnchanged": true,
+    "processListUnchanged": true,
+    "elevated": false
+  }
+}

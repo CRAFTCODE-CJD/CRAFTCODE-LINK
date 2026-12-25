@@ -1,0 +1,24 @@
+{
+  "mode": "poc",
+  "status": "REFUSED",
+  "statusCode": "NEEDS_INSTALL",
+  "stage": "probe",
+  "detail": "The HIDMaestro UMDF2 driver package is not installed on this machine.",
+  "exitCode": 3,
+  "fixture": "synthetic-test-fixture",
+  "gates": {
+    "vmPocApprovedFlag": true,
+    "hmPocVmEnv": true,
+    "probeChecked": true,
+    "hmContextCreated": false,
+    "deviceCreated": false
+  },
+  "machineChanges": "none",
+  "probe": {
+    "status": "NEEDS_INSTALL",
+    "driverInstalled": false,
+    "signatureStatus": "NotSigned",
+    "elevated": true,
+    "backend": "Umdf2"
+  }
+}

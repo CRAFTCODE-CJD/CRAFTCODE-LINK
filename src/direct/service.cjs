@@ -213,6 +213,83 @@ class DirectService {
       !this.contact(link.card.id).devices.includes(link.card.device))return null;
     return {room:token,link,wire,role:room.role};
   }
+  // RP-05: игровой маршрут к GameHost не зависит от голосовой роли звонка
+  // (room.role==='host') и не пересылает управление произвольному peer.
+  // Получатель обязан совпадать с текущим hostId; сам маршрут привязан к
+  // аутентифицированным link/wire/device/identity и текущему hostEpoch, а
+  // явный authorize (GameHostDirectory/GameHostAuth) обязателен (default deny).
+  // Поддерживаются admitted tunnel, control-route гостя к voice-host, прямой
+  // аутентифицированный guest-to-guest link и ограниченный relay через хост.
+  gameControlRoute(peer,{sessionId,hostEpoch,hostId,fromParticipantId,authorize}={}){
+    const room=this.roomInfo(),token=this.roomToken();
+    if(this.strict||this.paused||!this.profile||!this.me||!token||!room||room.groupVoice||
+      typeof peer!=='string'||peer===room.selfId||!room.peers?.some(p=>p.id===peer))return null;
+    if(typeof sessionId!=='string'||!sessionId||!Number.isInteger(hostEpoch)||hostEpoch<1||
+      typeof hostId!=='string'||hostId!==peer)return null;
+    if(typeof authorize!=='function')return null;
+    const from=fromParticipantId===undefined?room.selfId:fromParticipantId;
+    if(typeof from!=='string'||from===peer||!room.peers.some(p=>p.id===from))return null;
+    const confirmed=id=>this.contact(id)?.state==='friend'&&!this.blocked(id);
+    const liveLink=link=>!!link&&!!link.card&&!link.socket.destroyed&&this.links.has(link)&&
+      confirmed(link.card.id)&&this.contact(link.card.id).devices.includes(link.card.device);
+    const liveWire=(link,wire)=>!!wire&&!wire.destroyed&&link.wire===wire&&
+      typeof wire.wireId==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(wire.wireId);
+    let candidate=null;
+    // 1) Admitted room tunnel (host/any role): exact tunnel grant + authenticated link.
+    if(room.invite){
+      const tunnel=[...this.tunnels.values()].find(t=>t.peer===peer&&t.invite===room.invite&&!t.raw.destroyed);
+      const grant=tunnel&&this.grants.get(tunnel.device);
+      if(tunnel&&grant?.joined&&grant.id===tunnel.id&&grant.invite===room.invite&&
+        grant.person===tunnel.person&&liveLink(tunnel.link)&&liveWire(tunnel.link,tunnel.wire)&&
+        tunnel.link.card.id===tunnel.person&&tunnel.link.card.device===tunnel.device&&
+        confirmed(tunnel.person)){
+        candidate={link:tunnel.link,wire:tunnel.wire,routeKey:tunnel.link.route,direction:'direct',
+          deviceId:tunnel.link.card.device,identityId:tunnel.link.card.id,relay:false,via:null};
+      }
+    }
+    // 2) Guest control route to the voice host (still requires game authorize()).
+    if(!candidate&&peer===room.hostId&&room.role==='guest'&&this.guestAppearance){
+      const scope=this.roomControlRoute(peer);
+      if(scope&&liveLink(scope.link)&&liveWire(scope.link,scope.wire)){
+        candidate={link:scope.link,wire:scope.wire,routeKey:scope.link.route,direction:'direct',
+          deviceId:scope.link.card.device,identityId:scope.link.card.id,relay:false,via:null};
+      }
+    }
+    // 3) Direct authenticated guest-to-guest link (room role is not consulted).
+    if(!candidate){
+      let contacts={};
+      try{contacts=this.roomContacts?.()||{};}catch{contacts={};}
+      const person=contacts[peer];
+      if(person&&confirmed(person)){
+        const link=this.linksTo(person).find(l=>liveLink(l)&&liveWire(l,l.wire));
+        if(link)candidate={link,wire:link.wire,routeKey:link.route,direction:'direct',
+          deviceId:link.card.device,identityId:link.card.id,relay:false,via:null};
+      }
+    }
+    // 4) Bounded relay through the authenticated room channel when no direct
+    //    link exists. Destination is still the exact GameHost participant and
+    //    authorize() must explicitly approve the relay scope.
+    if(!candidate&&room.role==='guest'&&this.guestAppearance&&room.hostId&&peer!==room.hostId){
+      const via=this.roomControlRoute(room.hostId);
+      if(via&&liveLink(via.link)&&liveWire(via.link,via.wire)){
+        candidate={link:via.link,wire:via.wire,routeKey:via.link.route,direction:'relay',
+          deviceId:null,identityId:null,relay:true,via:room.hostId};
+      }
+    }
+    if(!candidate)return null;
+    let approved=false;
+    try{
+      const res=authorize({sessionId,hostEpoch,fromParticipantId:from,toParticipantId:peer,peerId:peer,
+        hostId,routeKey:candidate.routeKey,channelId:candidate.wire.wireId,
+        deviceId:candidate.deviceId,identityId:candidate.identityId,
+        relay:candidate.relay,via:candidate.via});
+      approved=res===true||!!(res&&res.ok===true);
+    }catch{approved=false;}
+    if(!approved)return null;
+    return {room:token,link:candidate.link,wire:candidate.wire,peerId:peer,hostId,hostEpoch,sessionId,
+      fromParticipantId:from,routeKey:candidate.routeKey,channelId:candidate.wire.wireId,
+      deviceId:candidate.deviceId,identityId:candidate.identityId,relay:candidate.relay,via:candidate.via};
+  }
   mediaRoute(peer){
     if(!this.profile?.dht)return null;
     const scope=this.roomControlRoute(peer);

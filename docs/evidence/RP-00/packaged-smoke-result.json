@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "packaged": true,
+  "version": "0.9.1",
+  "profile": "diag-pkg-smoke-my086rfp",
+  "report": "LINK_DIAG_20261223_142608_12345678.zip",
+  "correlationId": "1234567890abcdef",
+  "partial": false,
+  "complete": true,
+  "entries": [
+    "README_RU.txt",
+    "SUMMARY_RU.md",
+    "checksums.sha256",
+    "events/events-0001.jsonl",
+    "manifest.json",
+    "markers.jsonl",
+    "metrics/metrics.jsonl",
+    "snapshots/end.json",
+    "snapshots/start.json",
+    "summary.json"
+  ],
+  "metrics": 2,
+  "events": 6,
+  "checksums": true,
+  "ui": {
+    "state": "ready",
+    "reportInfo": "Последний отчёт: LINK_DIAG_20261223_142608_12345678.zip · 7,5 КиБ · SHA-256 2947eee8af5d8a9e…",
+    "feedback": "Запись остановлена. Отчёт готов."
+  }
+}

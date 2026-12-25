@@ -1,0 +1,131 @@
+{
+  "schema": "craftcode-link-live-v2-and-infra-evidence",
+  "version": 1,
+  "timestampUtc": "2026-12-24T21:29:37Z",
+  "gitHead": "169383dc36c080012b52883a185d2fda18f66430",
+  "branch": "feature/remote-play",
+  "workingTreeDirty": true,
+  "scopeNote": "Uncommitted working tree (no commit/push by owner instruction). VM moved same-volume and not booted; L2 never booted. Live runtime tests use sync DeviceHostModelBackend and real temp C# DeviceHost --mock via DeviceHostSupervisor (no HIDMaestro driver, elevation, installer, VM or 2PC).",
+  "infrastructure": {
+    "oldVmRoot": "E:\\Voice and mesdg\\CRAFTCODE-LINK-RemotePlay\\vm",
+    "newVmRoot": "E:\\VirtualMachines\\CRAFTCODE-LINK-RemotePlay",
+    "privateVault": "E:\\Private\\CRAFTCODE-LINK\\vm-secrets",
+    "filesInVmBefore": 7253,
+    "filesInVmAfter": 7249,
+    "bytesBefore": 55232736459,
+    "sameVolumeRename": true,
+    "qemuProcessesAtMove": 0,
+    "backingFiles": { "l1": null, "l2": null },
+    "snapshots": {
+      "l1": ["clean-os (ID 1)", "after-poc-install (ID 2)"],
+      "l2": ["clean-os (ID 1)"]
+    },
+    "keyHashes": {
+      "l1DiskSha256": "1b1df21f14970e3518dd2807b64833d78c9250c34ffb25a104186357a2561eec",
+      "l2DiskSha256": "445b47028c7c0fbe1a56f2414d9565d4ec64b82c00bfdb6f8a042d1fb8250077",
+      "l2VarsSha256": "a860a4e59ed4c93860fe5da62f2ed0bf0a6fb17588c6bf2d4dc18612098e4b65",
+      "readmeSha256": "08d90021ebe0cf5112a7fbaedb5ac2ba82157a5d68d9fcdc011f9e57e72e9625",
+      "hostServerSha256": "1c3a77c1b1c874a99406f860779b64dbef9166020df8c8f80f781fde22e386f1",
+      "startVmSha256": "403979337aae30e36c17d8c1cd12870a802cddb7c7cb7829e56c336959b2a668",
+      "vmConfigSha256": "2b0955996e01605c1b5c5c1d26b6ea481001888a2ce9bdd31c6ba1aa64b94df6"
+    },
+    "criticalPreMoveFiles": 63,
+    "criticalHashesStillUnchanged": 60,
+    "intentionallyUpdatedAfterMove": ["README_RU.md", "scripts/start-vm.ps1", "scripts/host-server.cjs"],
+    "manifestsInVault": [
+      "E:\\Private\\CRAFTCODE-LINK\\vm-secrets\\manifests\\pre-move-hashes.json",
+      "E:\\Private\\CRAFTCODE-LINK\\vm-secrets\\manifests\\post-move-hashes.json",
+      "E:\\Private\\CRAFTCODE-LINK\\vm-secrets\\manifests\\pre-move-inventory.csv",
+      "E:\\Private\\CRAFTCODE-LINK\\vm-secrets\\manifests\\post-move-inventory.csv"
+    ],
+    "scriptConfig": "host-server.cjs reads repoRoot from CRAFTCODE_LINK_REPO or vm.config.json; start-vm.ps1 uses privateRoot (env CRAFTCODE_VM_PRIVATE_ROOT or vm.config.json) for answer ISO default; no project src/tests/package depend on old vm path.",
+    "notPerformed": ["VM start", "snapshot create/apply/delete/merge", "L2 boot", "driver/cert/service/registry changes", "delete old VM copies"]
+  },
+  "secrets": {
+    "vault": "E:\\Private\\CRAFTCODE-LINK\\vm-secrets",
+    "vaultAclPrincipals": ["NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators", "DESKTOP-R1MIBGQ\\Admin"],
+    "badAclEntries": 0,
+    "movedRepoFiles": [
+      { "path": "docs/evidence/RP-01A/vm-l1/steps/06-session1-probe.ps1", "sha256": "fc3c1b2ed62b0d31b70b2ee568e38c6beb2d862c6ae7c8d9f76c3e7ba150cad4" },
+      { "path": "docs/evidence/RP-01A/vm-l1/steps/07-s1-hold-watch.ps1", "sha256": "1fa25487931450423d8ad5d9cdf481a6b6537a2ae441aac7a7db9beec65057b2" },
+      { "path": "docs/evidence/RP-01A/vm-l1/steps/08-stress-watch.ps1", "sha256": "4222c835a851c8590c92dc59f548d186e8476c454016ad8f785b0aed255b1f94" }
+    ],
+    "movedVmPrivateAssets": [
+      "vm/answer/l1/autounattend.xml",
+      "vm/answer/l2/autounattend.xml",
+      "vm/iso/answer-l1.iso",
+      "vm/iso/answer-l2.iso",
+      "vm/keys/vm_ed25519"
+    ],
+    "vaultManifest": "E:\\Private\\CRAFTCODE-LINK\\vm-secrets\\manifest-sha256.txt",
+    "hashesVerifiedBeforeRemovingOriginals": true,
+    "secretHitsOutsideVaultAfterMove": 0,
+    "cloudSyncEvidence": "E:\\ is local fixed NTFS; OneDrive points to C:\\Users\\Admin\\OneDrive; no known sync processes; owner must confirm no external backups.",
+    "rotationPending": ["VM Administrator password reused by L1/L2/answer files", "SSH key passphrase policy / possible regeneration"],
+    "valuesNotIncluded": true
+  },
+  "integration": {
+    "changedTrackedFiles": [
+      "docs/TECH_DEBT_REGISTER_RU.md",
+      "src/main.cjs",
+      "src/play/device-host.cjs",
+      "src/play/ipc.cjs",
+      "src/play/transport-v2.cjs",
+      "src/renderer/app.mjs",
+      "src/renderer/peer.mjs",
+      "src/renderer/play-panel.mjs",
+      "src/renderer/play-wire.mjs",
+      "tests/device-host.test.cjs"
+    ],
+    "newTestFile": "tests/play-v2-live.test.cjs",
+    "newSrcFiles": 0,
+    "srcIntegrityNames": 127,
+    "withBuildInfo": 128,
+    "runtimeEntry": "playIPC V2Runtime: PlayCoordinator + per-peer TransportV2Host (host) / TransportV2Endpoint (guest), deterministic sessionId=hostId and hostEpoch=1, route re-checked from direct.playRoute on bind/offer, PlayWire v2 channelId=wireId, v1 compat wire/PlaySession alongside.",
+    "asyncBridge": "ShadowDeviceBackend + DeviceHostSupervisor: serialized #tail effects, flush before start/beat/ack, real applyInput awaited before ACK, fail-closed on errors/timeout/exit, bounded close. Safety fencing: emergency/stop-all increments a host fence and synchronously stops grants/sends stop; route replacement/stop invalidates entry revision and checks it after every await before real apply/ACK (H1/H2 fixed after independent QA).",
+    "honestBackend": "No DeviceHost launch configured -> UnavailableDeviceBackend and NEEDS_INSTALL. Dev-only env launch (CRAFTCODE_PLAY_DEVICEHOST_MODE=mock|real + DOTNET/DLL) is ignored in packaged builds; mock reports MOCK, never AVAILABLE.",
+    "v1Compatibility": "PlayWire v1 lanes, play-capable-v1, PlaySession legacy refusals/ask remain; new guest advertises both, old host ignores v2; v1-only offers still typed refusal.",
+    "tests": {
+      "syntaxCheck": "Syntax OK: 476 JavaScript files",
+      "deviceHostTests": { "tests": 39, "pass": 39, "fail": 0, "skipped": 0, "nativeCsharpMockExecuted": true },
+      "liveV2Tests": { "tests": 7, "pass": 7, "fail": 0, "skipped": 0, "covers": ["sync offer/accept/input/stop/close", "default NEEDS_INSTALL honesty", "reconnect/reset/cleanup", "safety H1 emergency fences queued input", "async C# --mock ACK after real apply", "safety H2 route replacement fences in-flight receive", "RoomMedia v2 capability/channelId wiring"] },
+      "targetedPlayUiIpcTests": { "tests": 37, "pass": 37, "fail": 0, "skipped": 0 },
+      "fullSuite": { "tests": 883, "pass": 880, "fail": 0, "skipped": 3, "skippedReason": "optional local archive env x2 and native bridge unavailable" },
+      "electronDesktopSmoke": "PASS play-ui-desktop; passed=true; errors=[]; no evidence overwritten",
+      "gitDiffCheck": "clean (exit 0)"
+    }
+  },
+  "independentReview": {
+    "reviewer": "Subagent-E",
+    "initialFindings": {
+      "high": ["H1 emergency/stop queued behind pending input frames", "H2 stale receive after route replacement could reach real apply"],
+      "medium": ["M1 async ACK test did not prove apply-before-ACK"],
+      "low": ["L1 stale skip count in registry", "L2 close timer/leaseMs API", "L3 v2 lane race before playV2 ready"]
+    },
+    "resolution": {
+      "H1": "host fence + entry revision, synchronous stop/stopAll/drop fencing and outbound stop; regression test added",
+      "H2": "post-await entry/revision/fence checks before real apply and ACK; regression test added",
+      "M1": "C# --mock supervisor spy with delayed apply proves no ACK until applyInput completes and appliedCount>=1",
+      "L1": "registry updated (6+1 skips)",
+      "L2": "close timer cleared; unused leaseMs constructor option removed",
+      "L3": "v2 channels close if playV2 is not ready",
+      "setSharing": "host share/target transitions also increment fence"
+    },
+    "reReview": "H1, H2, M1, L1, L3 confirmed; close timer confirmed; QA observed one transient C# selftest timeout on a loaded run, immediate/targeted/full reruns passed."
+  },
+  "debtStatus": {
+    "TD-A01": "PARTIAL_OFFLINE — live runtime/PlayWire/UI accept/status tested on mock/live IPC contour; real driver READY, guest input capture loop, GameHostAuth/host switch, packaged DeviceHost and real 2PC remain.",
+    "TD-A02": "PARTIAL_OFFLINE — async bridge tested with real C# DeviceHost --mock via pipes; real HIDMaestro/driver/elevated READY, packaging and C# lease-boundary risk remain.",
+    "B_C_debts": "not closed; owner decisions and real hardware/VM/2PC still required"
+  },
+  "notRun": [
+    "VM L1 execution (not started this pass)",
+    "VM L2 (excluded by owner)",
+    "real HIDMaestro driver install/load/READY",
+    "elevated operations/signing/legal/installer",
+    "2PC network/game/latency/host-switch/physical gamepad tests",
+    "packaged DeviceHost smoke",
+    "training video overwrite (prohibited by owner)"
+  ],
+  "secretsIncluded": false
+}

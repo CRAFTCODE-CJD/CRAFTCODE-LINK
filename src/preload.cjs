@@ -66,6 +66,7 @@ const api = {
   sendChat: (options) => invoke('send-chat', options),
   setPresence: (options) => invoke('set-presence', options),
   play: options=>invoke('play',options),
+  diagnostics: options=>invoke('diagnostics',options),
   streamAudio: (op,token) => invoke('stream-audio',{op,token}),
   sources: type => invoke('sources', type),
   selectSource: (options) => invoke('select-source', options),

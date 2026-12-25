@@ -1,0 +1,151 @@
+{
+    "schema":  "rp01a-vm-install-inventory-v1",
+    "collectedAtUtc":  "2026-12-24T21:10:55Z",
+    "pnputilHidmaestroBlocks":  [
+                                    "Published Name:     oem2.inf\nOriginal Name:      hidmaestro.inf\nProvider Name:      HIDMaestro\nClass Name:         Human Interface Devices\nClass GUID:         {745a17a0-74d3-11d0-b6fe-00a0c90f57da}\nDriver Version:     12/23/2026 2.4.2.2005\nSigner Name:        HIDMaestroTestCert",
+                                    "Published Name:     oem3.inf\nOriginal Name:      hidmaestro_xusb.inf\nProvider Name:      HIDMaestro\nClass Name:         System devices\nClass GUID:         {4d36e97d-e325-11ce-bfc1-08002be10318}\nDriver Version:     12/23/2026 2.4.2.2005\nSigner Name:        HIDMaestroTestCert"
+                                ],
+    "programFilesHidMaestro":  {
+                                   "exists":  true,
+                                   "fileCount":  11,
+                                   "files":  [
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\driver\\HIDMaestro.dll",
+                                                     "bytes":  136192,
+                                                     "sha256":  "eeafeac3b97d4798ff1f1a105ea9285d3455b495c9960036217ae5a35232180c",
+                                                     "signatureStatus":  "NotSigned",
+                                                     "signerSubject":  null,
+                                                     "signerThumbprint":  null
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\driver\\hidmaestro.inf",
+                                                     "bytes":  4816,
+                                                     "sha256":  "b53984af9ba508d3a8140ed51ca7d28c64cde5f24f352228eb525119d24081d4"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\driver\\hidmaestro_xusb.inf",
+                                                     "bytes":  5207,
+                                                     "sha256":  "f86a4c73a325b11942ac9d1bf18901484001e2cdc53fcd1c0b11ae2f4f39a797"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\driver\\HMXInput.dll",
+                                                     "bytes":  120832,
+                                                     "sha256":  "60ab2a50e1f364e4cd277be443ba19e3c432a925e7420be66ac5f2c005438a0c",
+                                                     "signatureStatus":  "NotSigned",
+                                                     "signerSubject":  null,
+                                                     "signerThumbprint":  null
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\package\\hidmaestro.cat",
+                                                     "bytes":  2747,
+                                                     "sha256":  "ddffa668ebca05ac1baf9be303849a2d1696ee8dcd3c1582fb27e2732f9c9115",
+                                                     "signatureStatus":  "Valid",
+                                                     "signerSubject":  "CN=HIDMaestroTestCert",
+                                                     "signerThumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\package\\HIDMaestro.dll",
+                                                     "bytes":  137584,
+                                                     "sha256":  "c44a3dbf70fa501d17c5967aff1532ef124d1a8d0cffeb3187044a0228420a21",
+                                                     "signatureStatus":  "Valid",
+                                                     "signerSubject":  "CN=HIDMaestroTestCert",
+                                                     "signerThumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\package\\hidmaestro.inf",
+                                                     "bytes":  4816,
+                                                     "sha256":  "b53984af9ba508d3a8140ed51ca7d28c64cde5f24f352228eb525119d24081d4"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\package\\hidmaestro_xusb.cat",
+                                                     "bytes":  2759,
+                                                     "sha256":  "729927a17cd20c856c860b357370772cf716cfcbfe05ecb9ac084bf5a4d4893b",
+                                                     "signatureStatus":  "Valid",
+                                                     "signerSubject":  "CN=HIDMaestroTestCert",
+                                                     "signerThumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\package\\hidmaestro_xusb.inf",
+                                                     "bytes":  5207,
+                                                     "sha256":  "f86a4c73a325b11942ac9d1bf18901484001e2cdc53fcd1c0b11ae2f4f39a797"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\package\\HMXInput.dll",
+                                                     "bytes":  122224,
+                                                     "sha256":  "97a5abc89575da168ed1e4d186dff31cbe641ce83cebb4bbfe6b758b8f6525be",
+                                                     "signatureStatus":  "Valid",
+                                                     "signerSubject":  "CN=HIDMaestroTestCert",
+                                                     "signerThumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F"
+                                                 },
+                                                 {
+                                                     "relativePath":  "Staging\\2.4.2-9f0ce9d5450b2394\\swd\\hmswd.exe",
+                                                     "bytes":  148480,
+                                                     "sha256":  "b2f68b0d519c140e94f81de08f29c24fe228bba00326862dc4791d9fbab3f674",
+                                                     "signatureStatus":  "NotSigned",
+                                                     "signerSubject":  null,
+                                                     "signerThumbprint":  null
+                                                 }
+                                             ]
+                               },
+    "testCertificates":  [
+                             {
+                                 "store":  "My",
+                                 "subject":  "CN=HIDMaestroTestCert",
+                                 "thumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F",
+                                 "notBefore":  "2026-12-23T20:46:25Z",
+                                 "notAfter":  "2036-12-24T20:46:25Z",
+                                 "hasPrivateKey":  true,
+                                 "keyExportable":  false
+                             },
+                             {
+                                 "store":  "Root",
+                                 "subject":  "CN=HIDMaestroTestCert",
+                                 "thumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F",
+                                 "notBefore":  "2026-12-23T20:46:25Z",
+                                 "notAfter":  "2036-12-24T20:46:25Z",
+                                 "hasPrivateKey":  true,
+                                 "keyExportable":  false
+                             },
+                             {
+                                 "store":  "TrustedPublisher",
+                                 "subject":  "CN=HIDMaestroTestCert",
+                                 "thumbprint":  "582C29115D4F9E1ABFB0DF96CCE518B7DEF49D8F",
+                                 "notBefore":  "2026-12-23T20:46:25Z",
+                                 "notAfter":  "2036-12-24T20:46:25Z",
+                                 "hasPrivateKey":  true,
+                                 "keyExportable":  false
+                             }
+                         ],
+    "registryHidMaestro":  [
+                               {
+                                   "key":  "HKLM\\SOFTWARE\\HIDMaestro",
+                                   "values":  {
+                                                  "InstalledManifestSha256":  "9f0ce9d5450b23946f4c925696e1fa99ac1a98a123a392fe0083b10c33a0f745"
+                                              }
+                               }
+                           ],
+    "services":  {
+                     "GameInputSvc":  "not-installed",
+                     "WUDFRd":  "Stopped|Manual",
+                     "hidmaestro":  "not-installed"
+                 },
+    "gameInputSvcStartRegistry":  null,
+    "driverStoreHidmaestro":  [
+                                  {
+                                      "name":  "hidmaestro.inf_amd64_77fff1ca1437d1c0",
+                                      "files":  [
+                                                    "hidmaestro.cat",
+                                                    "HIDMaestro.dll",
+                                                    "hidmaestro.inf"
+                                                ]
+                                  },
+                                  {
+                                      "name":  "hidmaestro_xusb.inf_amd64_7277ce1e6e1bc930",
+                                      "files":  [
+                                                    "hidmaestro_xusb.cat",
+                                                    "hidmaestro_xusb.inf",
+                                                    "HMXInput.dll"
+                                                ]
+                                  }
+                              ]
+}

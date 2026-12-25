@@ -1,0 +1,37 @@
+{
+  "mode": "probe",
+  "readOnly": true,
+  "hmContextCreated": false,
+  "backend": "Umdf2",
+  "sdkVersion": "2.4.2.0",
+  "architecture": "X64",
+  "architectureSupported": true,
+  "status": "NEEDS_INSTALL",
+  "driverStatus": "NeedsInstall",
+  "driverInstalled": false,
+  "installedDriverVersion": null,
+  "embeddedDriverVersion": "2.4.2.2005",
+  "driverOutdated": false,
+  "signatureStatus": "NotSigned",
+  "testCertificateInTrustedStores": false,
+  "canInstallDriver": true,
+  "needsInstall": true,
+  "elevated": true,
+  "build": {
+    "hasUmdf2Driver": true,
+    "hasUsbipTransport": false,
+    "hasOpenVrDriver": false
+  },
+  "allowlist": [
+    "xbox-360-wired",
+    "keychron-q6",
+    "logitech-g502-hero"
+  ],
+  "capabilities": {
+    "gamepad": true,
+    "keyboard": true,
+    "mouse": true
+  },
+  "reason": "The HIDMaestro UMDF2 driver package is not installed.",
+  "machineChanges": "none"
+}

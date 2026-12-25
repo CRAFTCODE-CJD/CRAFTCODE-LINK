@@ -1,0 +1,18 @@
+{
+  "mode": "install",
+  "status": "REFUSED",
+  "statusCode": "NOT_APPROVED",
+  "detail": "requires both --vm-install-approved and HM_INSTALL_VM=1",
+  "exitCode": 2,
+  "gates": {
+    "vmInstallApprovedFlag": false,
+    "hmInstallVmEnv": false,
+    "consentReferencePresent": true,
+    "consentDeclined": false,
+    "approved": false,
+    "state": "not-approved",
+    "detail": "requires both --vm-install-approved and HM_INSTALL_VM=1"
+  },
+  "hmContextCreated": false,
+  "machineChanges": "none"
+}

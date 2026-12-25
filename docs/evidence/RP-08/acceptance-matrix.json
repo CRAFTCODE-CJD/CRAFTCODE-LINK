@@ -1,0 +1,124 @@
+{
+  "stage": "RP-08",
+  "date": "2026-12-24",
+  "timezoneNote": "Local date 24.12.2026; machine-readable timestamps in evidence are UTC (2026-12-23T21:xxZ).",
+  "scope": "Release QA / acceptance matrix for CRAFTCODE-LINK Remote Play 2.0 on available L0/portable/Electron level; honest blockers report.",
+  "sourceMatrices": [
+    "05_ACCEPTANCE_MATRIX_RU.md",
+    "10_RP01A_BACKEND_VALIDATION_GATE_RU.md",
+    "12_HIDMAESTRO_QA_AND_RELEASE_RU.md",
+    "13_DEEPSEEK_STAGE_TRACKER_RU.md"
+  ],
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64 (10.0.19045)",
+    "elevated": false,
+    "node": "v26.15.0",
+    "go": "go1.27.5 windows/amd64 (portable tools/go)",
+    "electron": "45.2.3",
+    "gitHead": "596d9914b96d5813d2e40c430827719444621323",
+    "version": "0.9.1",
+    "backend": "HIDMaestro 2.4.2 pinned source only; not installed/started; no HMContext/CreateController/hmswd.exe/GameInputSvc/registry/certificate/service changes"
+  },
+  "verdict": {
+    "releaseReadyForPublic": false,
+    "portableBuildSuitableForLimitedTestingOrDemo": true,
+    "portableBuild": "out/CRAFTCODE-LINK-0.9.1-win-x64-rp08",
+    "statement": "Release NOT ready for public distribution. Portable build out/CRAFTCODE-LINK-0.9.1-win-x64-rp08 is suitable only for limited local testing/demo on this L0/portable scope. Real HIDMaestro runtime, production signing, clean Win10/11 install, two/three physical PCs, real networks/games, tutorial re-record and live v2 UI wiring are NOT RUN / BLOCKED.",
+    "passScope": [
+      "L0 Node/Go unit and mock tests (full suite 846 tests: 843 pass, 0 fail, 3 existing optional skips)",
+      "C01 SDK cleanup (repo + pack audit) and C02 legacy negotiation (L0)",
+      "Portable pack win x64 rp08: 988 files, 408796188 bytes, 127 entries + BUILD-INFO = 128 <= 128, all 127 hashes verified",
+      "Pack audit: sdkMarkersFound=[], link-overlay.exe overlay-only, no link-play.exe, no sdk/link_pads, required diag/model/device-host/transport-v2 present",
+      "Electron packaged smoke from rp08 with private named profile: launched 0.9.1, play panel + diagnostics tab, start/marker/stop diagnostics ZIP (10 entries, 6 events, 2 metrics, checksums, redaction), profile removed, app closed",
+      "Privacy/security focused tests (diagnostics 15/15, play-cutover 3/3, library-package 2/2, install-integrity 8/8, play-ui 8/8; 13-file profile 129/129)",
+      "Read-only machine snapshot before/after identical: no HIDMaestro paths/registry/certs/services; GameInputSvc Stopped/Manual unchanged; no leftover smoke process/profile"
+    ],
+    "blockedScope": [
+      "Real HIDMaestro runtime/HMContext/CreateController/hmswd.exe and HM01-HM15/A01-A17 on VM L1/L2: NOT RUN / BLOCKED (no owner consent for disposable VM/driver/test cert/trust-store change)",
+      "Production signing A04 and trusted package/catalog/installer: BLOCKED (no confirmed trusted free route; package signedByCRAFTCODE=false; self-signed test cert unacceptable for users)",
+      "MSI/EXE clean install/upgrade/uninstall/rollback L5 and V06: NOT RUN (installers not built/run)",
+      "Physical two PCs L3, three clients L4, LAN/WAN/relay/WebRTC real media, real 120 min N03: NOT RUN / BLOCKED",
+      "Real games K01-K03/A07 (Heroes III version/mode, XInput co-op, DirectInput/HID, UE/Godot), physical+virtual V01-V06: NOT RUN / BLOCKED",
+      "D05 overhead benchmark, D06 two-PC correlation, real OS disk-full/access-denied and real crash/reboot recovery: NOT RUN / BLOCKED",
+      "Real Windows focus/UAC/sensitive-screen S02, global emergency in game, real host switch H01-H03 on 3 PCs: NOT RUN / BLOCKED",
+      "Live wiring of transport-v2/DeviceHostClient/HIDMaestro into Electron UI/PlayWire: NOT DONE; live UI returns honest NEEDS_INSTALL / V2_RUNTIME_NOT_CONNECTED",
+      "Tutorial video play.mp4/vtt/jpg re-record: NOT RUN / DEFERRED",
+      "Legal decision on 3 allowlist profiles + xusb-companion and Microsoft.Windows.SDK.NET.Ref: NOT VERIFIED / owner decision required",
+      "Deterministic build A17: FAIL (inherited from RP-01A.1; not fixed in RP-08)"
+    ]
+  },
+  "items": [
+    {"id": "D01", "status": "PASS (L0 + локально один ПК)", "l0Status": "PASS", "realStatus": "NOT RUN (два ПК)", "evidence": ["tests/diagnostics.test.cjs", "docs/evidence/RP-08/electron-packaged-smoke.json", "docs/evidence/RP-00/packaged-smoke-result.json"], "note": "Start-marker-stop ZIP with manifest/summary/checksums/events/metrics; open-folder/export/delete covered by RP-00 diagnostics-desktop, not repeated in RP-08 packaged smoke."},
+    {"id": "D02", "status": "PASS (L0 unit) / NOT RUN (реальный crash/reboot)", "l0Status": "PASS (unit: idempotent start/stop, partial recovery)", "realStatus": "NOT RUN (real process kill/reboot through UI)", "evidence": ["tests/diagnostics.test.cjs", "docs/RP-00_DIAGNOSTICS_REPORT_RU.md"]},
+    {"id": "D03", "status": "PASS (L0 bounds) / NOT RUN (реальный disk full/access denied)", "l0Status": "PASS (queue bound 4096, size/rotation, write-error partial)", "realStatus": "NOT RUN (OS-level disk full/access denied)", "evidence": ["tests/diagnostics.test.cjs", "docs/RP-00_DIAGNOSTICS_REPORT_RU.md"]},
+    {"id": "D04", "status": "PASS (L0 + packaged smoke)", "l0Status": "PASS (privacy fixtures/redaction)", "realStatus": "NOT RUN (two-PC field logs)", "evidence": ["tests/diagnostics.test.cjs", "docs/evidence/RP-08/electron-packaged-smoke.json"], "note": "Secret note typed without opt-in was absent from packaged ZIP."},
+    {"id": "D05", "status": "NOT RUN", "l0Status": "NOT RUN", "realStatus": "NOT RUN (no p95/p99, CPU/RAM/FPS/queue off-vs-on benchmark)", "evidence": ["docs/RP-00_DIAGNOSTICS_REPORT_RU.md"]},
+    {"id": "D06", "status": "NOT RUN / BLOCKED", "l0Status": "NOT RUN", "realStatus": "NOT RUN / BLOCKED (needs two physical PCs and owner consent)", "evidence": ["docs/RP-00_DIAGNOSTICS_REPORT_RU.md", "docs/RP-00_DIAGNOSTICS_RU.md"]},
+
+    {"id": "V01", "status": "BLOCKED / NOT RUN (реальный runtime); L0 model PASS (не системный ввод)", "l0Status": "PASS (mock/API-probe fixture only)", "realStatus": "BLOCKED / NOT RUN (HIDMaestro driver, Windows XInput/Raw Input enumeration, joy.cpl/Device Manager, no SDK)", "evidence": ["docs/RP-01A_POC_RU.md", "docs/RP-03_DEVICE_HOST_RU.md", "tests/play-cutover.test.cjs", "docs/evidence/RP-07/pack-audit.json"]},
+    {"id": "V02", "status": "BLOCKED / NOT RUN (реальный runtime); L0 slot model PASS (mock)", "l0Status": "PASS (MockDeviceBackend: physical XInput 0 + virtual 1..3, XInput ceiling 4, NO_SLOT)", "realStatus": "BLOCKED / NOT RUN (physical controller + 2 virtual pads, hotplug)", "evidence": ["docs/RP-01B_STATE_MACHINE_RU.md", "docs/RP-03_DEVICE_HOST_RU.md", "tests/play-state-machines.test.cjs", "tests/device-host.test.cjs"]},
+    {"id": "V03", "status": "BLOCKED / NOT RUN (реальный runtime); L0 hotplug/profile PASS (mock)", "l0Status": "PASS (hotplug/remap/neutral/identity model tests)", "realStatus": "BLOCKED / NOT RUN (USB/BT disconnect/reconnect, real device profile, same-type identity)", "evidence": ["docs/RP-02_INPUT_HUB_RU.md", "tests/input-hub.test.cjs"]},
+    {"id": "V04", "status": "BLOCKED / NOT RUN (реальный runtime); L0 timer/focus/video/round PASS (mock)", "l0Status": "PASS (space/round/timer/pause/neutral model tests)", "realStatus": "BLOCKED / NOT RUN (real focus, lock, video stop/restart, game round)", "evidence": ["docs/RP-01B_STATE_MACHINE_RU.md", "docs/RP-04_TRANSPORT_RU.md", "tests/play-state-machines.test.cjs", "tests/play-transport-v2.test.cjs"]},
+    {"id": "V05", "status": "BLOCKED / NOT RUN (реальный runtime); L0 watchdog/neutral PASS (mock)", "l0Status": "PASS (mock watchdog measured max 441.04 ms at lease 400 ms; neutral/emergency tests)", "realStatus": "BLOCKED / NOT RUN (kill helper/host/guest, real driver stuck keys/buttons)", "evidence": ["docs/RP-03_DEVICE_HOST_RU.md", "docs/RP-01A_POC_RU.md"]},
+    {"id": "V06", "status": "NOT RUN / BLOCKED", "l0Status": "NOT RUN (no signed backend; unsigned portable pack only)", "realStatus": "NOT RUN / BLOCKED (Win10/11 clean install/upgrade/remove, signed backend, rollback)", "evidence": ["docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/evidence/RP-08/pack-audit.json"]},
+
+    {"id": "K01", "status": "NOT RUN / BLOCKED", "l0Status": "NOT RUN (no real game)", "realStatus": "NOT RUN / BLOCKED (Heroes III version/window mode not specified; mouse/clicks/wheel/keys in game)", "evidence": ["docs/RP-01A_POC_RU.md", "docs/RP-01A_DRIVER_SAFETY_RU.md", "12_HIDMAESTRO_QA_AND_RELEASE_RU.md"]},
+    {"id": "K02", "status": "BLOCKED / NOT RUN (реальный runtime); L0 relative mouse PASS (model)", "l0Status": "PASS (relative dx/dy/wheel snapshot validation, dedup/apply-once, no stale replay)", "realStatus": "BLOCKED / NOT RUN (FPS/relative mouse, absolute UI/DPI/letterbox)", "evidence": ["docs/RP-02_INPUT_HUB_RU.md", "docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+    {"id": "K03", "status": "BLOCKED / NOT RUN (реальный runtime); L0 keyboard PASS (model)", "l0Status": "PASS (keyboard snapshot/allowlist, modifiers, reserved hotkeys excluded, Space valid)", "realStatus": "BLOCKED / NOT RUN (in-game keyboard, allowed layout, key-up, no system commands)", "evidence": ["docs/RP-02_INPUT_HUB_RU.md", "tests/input-hub.test.cjs", "tests/play-ui.test.mjs"]},
+
+    {"id": "T01", "status": "PASS (L0) / NOT RUN (реальный 2 ПК)", "l0Status": "PASS (20 offer expiries, re-offer same participant, fake clock)", "realStatus": "NOT RUN (UI/overlay re-offer on live network)", "evidence": ["docs/RP-01B_STATE_MACHINE_RU.md", "tests/play-state-machines.test.cjs"]},
+    {"id": "T02", "status": "PASS (L0) / NOT RUN (реальный 2 ПК)", "l0Status": "PASS (50 regrant/turn cycles, unique ids/generation, stale rejected)", "realStatus": "NOT RUN (live network/device)", "evidence": ["docs/RP-01B_STATE_MACHINE_RU.md", "tests/play-state-machines.test.cjs"]},
+    {"id": "T03", "status": "PASS (L0) / NOT RUN (реальная игра)", "l0Status": "PASS (Space is game input, round transition, reason code, no unjustified revoke)", "realStatus": "NOT RUN (real game round/Space)", "evidence": ["docs/RP-01B_STATE_MACHINE_RU.md", "tests/play-state-machines.test.cjs", "tests/play-ui.test.mjs"]},
+    {"id": "T04", "status": "PASS (L0) / NOT RUN (реальное видео)", "l0Status": "PASS (virtual video pause/stop/restart fence, neutral/revoke, session/safe devices kept)", "realStatus": "NOT RUN (real WebRTC video stop/restart)", "evidence": ["docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+
+    {"id": "N01", "status": "PASS (L0) / NOT RUN (реальная сеть)", "l0Status": "PASS (reorder/duplicate/loss/jitter 1/5/10%, short press/release recovery, no stale apply)", "realStatus": "NOT RUN / BLOCKED (real WebRTC/network on two PCs)", "evidence": ["docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+    {"id": "N02", "status": "PASS (L0) / NOT RUN (реальная сеть)", "l0Status": "PASS (ICE transient/reconnect, route replace, reauth/remap/neutral, old rights do not revive)", "realStatus": "NOT RUN / BLOCKED (real RTCPeerConnection/ICE/relay)", "evidence": ["docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+    {"id": "N03", "status": "PASS (L0 fake clock 120 min) / NOT RUN (реальные 120 мин)", "l0Status": "PASS (7200 steps x 1 s fake clock; 59 pauses; 60 sessions x 3 cycles; no leak in model)", "realStatus": "NOT RUN / BLOCKED (two physical PCs Win10/11, real devices, 120 min)", "evidence": ["docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+    {"id": "N04", "status": "PASS (L0) / NOT RUN (реальная нагрузка)", "l0Status": "PASS (rate/buffer/queue bounds, repair limits, safe pause with reason)", "realStatus": "NOT RUN / BLOCKED (real bufferedAmount/network load)", "evidence": ["docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+
+    {"id": "H01", "status": "PASS (L0) / NOT RUN (реальные 3 ПК)", "l0Status": "PASS (A->B->C->A model + v2 fake transport; voice/chat/media/roomRef untouched)", "realStatus": "NOT RUN / BLOCKED (three clients, live room/media/game, live UI host switch not wired)", "evidence": ["docs/RP-05_HOST_SWITCH_RU.md", "tests/host-switch.test.cjs"]},
+    {"id": "H02", "status": "PASS (L0) / NOT RUN (реальные 3 ПК)", "l0Status": "PASS (20 sequential host changes, epoch fencing, no double host/stale/leak)", "realStatus": "NOT RUN / BLOCKED (20 real switches on physical network)", "evidence": ["docs/RP-05_HOST_SWITCH_RU.md", "tests/host-switch.test.cjs"]},
+    {"id": "H03", "status": "PASS (L0) / NOT RUN (реальные 3 ПК)", "l0Status": "PASS (timeout/reject/disconnect old/new/active mid-switch -> safe pause, no auto rights)", "realStatus": "NOT RUN / BLOCKED (real ICE/network/power/process failures, real driver watchdog)", "evidence": ["docs/RP-05_HOST_SWITCH_RU.md", "tests/host-switch.test.cjs"]},
+
+    {"id": "U01", "status": "PASS (L0/Electron smoke, локально) / NOT RUN (реальная комната 2 ПК)", "l0Status": "PASS (button available to all roles, empty states, personal profiles/lab without grant, backend permission-gated)", "realStatus": "NOT RUN (live host+guest room on two PCs; smoke injects play event)", "evidence": ["docs/RP-06_UI_RU.md", "docs/evidence/RP-06/electron-smoke.json", "docs/evidence/RP-08/electron-packaged-smoke.json"]},
+    {"id": "U02", "status": "PASS (L0/Electron hotkey+panel) / NOT RUN (нативный оверлей в игре)", "l0Status": "PASS (Shift+backquote registered in real Electron dev smoke; panel opens without room/show; capture/source flow existing; conflict/fallback tests)", "realStatus": "NOT RUN (native link-overlay.exe hotkey/overlay over real game/fullscreen; no game)", "evidence": ["docs/RP-06_UI_RU.md", "docs/RP-07_SDK_REMOVAL_RU.md", "docs/evidence/RP-08/electron-packaged-smoke.json"]},
+    {"id": "U03", "status": "PASS (L0/Electron 800x600 RU/EN) / NOT RUN (DPI 125-150%, видео)", "l0Status": "PASS (RU/EN, keyboard navigation, 800x600 no clipping/overflow, honest statuses)", "realStatus": "NOT RUN (125-150% DPI, live localized room on 2 PCs; tutorial video play.* re-record)", "evidence": ["docs/RP-06_UI_RU.md", "docs/evidence/RP-06/electron-smoke.json", "docs/RP-07_SDK_REMOVAL_RU.md"]},
+    {"id": "U04", "status": "PASS (L0 permissions/IPC) / BLOCKED (реальные pad/K/M)", "l0Status": "PASS (separate pad/keyboard/mouse modes, modePermissions, exclusivity, host-only IPC refusals, UI chips, honest NEEDS_INSTALL)", "realStatus": "BLOCKED / NOT RUN (real HIDMaestro pad/keyboard/mouse rights on device)", "evidence": ["docs/RP-06_UI_RU.md", "tests/play-ui.test.mjs", "tests/play-ipc.test.cjs", "tests/input-hub.test.cjs"]},
+
+    {"id": "S01", "status": "PASS (L0) / NOT RUN (реальный peer/identity)", "l0Status": "PASS (unauthenticated/junk/replay/stale peer/route/channel rejected; bounded validation)", "realStatus": "NOT RUN / BLOCKED (real peer identity/certificates/network)", "evidence": ["docs/RP-04_TRANSPORT_RU.md", "tests/play-transport-v2.test.cjs"]},
+    {"id": "S02", "status": "NOT RUN / BLOCKED (реальный runtime)", "l0Status": "NOT RUN (requires installed driver/real desktop; model does not claim focus/UAC protection)", "realStatus": "BLOCKED / NOT RUN (UAC/lock/secure desktop/foreground change; no bypass attempted)", "evidence": ["docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/RP-03_DEVICE_HOST_RU.md", "12_HIDMAESTRO_QA_AND_RELEASE_RU.md"]},
+    {"id": "S03", "status": "PASS (L0 regression) / NOT RUN (реальная игра)", "l0Status": "PASS (local emergency stop Ctrl+Shift+F9 in play-ipc/play-ui tests; reserved hotkey)", "realStatus": "NOT RUN / BLOCKED (real global key press in game with driver/helper)", "evidence": ["docs/RP-06_UI_RU.md", "tests/play-ipc.test.cjs", "tests/play-ui.test.mjs"]},
+    {"id": "S04", "status": "PASS (L0 + packaged local smoke)", "l0Status": "PASS (diagnostics IPC/manager does not create grants, devices or network send; start/stop/export rights-neutral; packaged smoke start/stop changed no machine state)", "realStatus": "N/A for system input (runtime not connected); local snapshot unchanged", "evidence": ["tests/diagnostics.test.cjs", "docs/evidence/RP-08/electron-packaged-smoke.json", "docs/evidence/RP-08/machine-snapshot-before-after.json"]},
+
+    {"id": "C01", "status": "PASS (L0 repo + pack audit)", "l0Status": "PASS (0 forbidden SDK markers; no sdk/link_pads/link_pads.hpp; no link-play.exe; legacy protocol exports absent; inventory 127+BUILD-INFO=128; helper overlay-only)", "realStatus": "N/A (cleanup verified in packaged artifact; runtime not installed)", "evidence": ["docs/evidence/RP-08/pack-audit.json", "tests/play-cutover.test.cjs", "tests/play-ui.test.mjs", "tests/install-integrity.test.cjs", "native/play/overlay_windows_test.go"]},
+    {"id": "C02", "status": "PASS (L0)", "l0Status": "PASS (v1 legacy offer/actions -> no grant/input, typed update-required refusal, v2 negotiation rejects v1, ordinary sharing/room preserved)", "realStatus": "NOT RUN (real legacy peer on second PC; behavior covered by L0 tests)", "evidence": ["tests/play-cutover.test.cjs", "tests/play-session.test.cjs", "tests/play-ipc.test.cjs", "tests/play-ui.test.mjs", "docs/RP-07_SDK_REMOVAL_RU.md"]},
+    {"id": "R01", "status": "PASS (L0 automated regression) / NOT RUN (реальное поле)", "l0Status": "PASS (full suite 846 tests: 843 pass, 0 fail, 3 existing optional skips; voice/media/direct/chat/files/LAN/library tests green)", "realStatus": "NOT RUN / BLOCKED (live calls/screen/camera/chat/files/Game LAN/library on two physical PCs)", "evidence": ["docs/evidence/RP-08/summary.json", "tests/peer-media.test.cjs", "tests/direct-*.test.cjs", "tests/game-*.test.cjs", "tests/library-*.test.cjs"]},
+
+    {"id": "HM01", "status": "PASS (только read-only harness-часть на хосте) / NOT RUN (ВМ/ETW trace)", "l0Status": "PASS (read-only probe NEEDS_INSTALL, snapshot identical, poc gates NOT_APPROVED/NEEDS_INSTALL before HMContext, watch 2 s smoke)", "realStatus": "NOT RUN / BLOCKED (new HMContext/ETW/procmon trace and ordinary LINK after integration on disposable VM)", "evidence": ["docs/RP-01A_POC_RU.md", "docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/evidence/RP-01A/hidmaestro-poc-evidence.json"]},
+    {"id": "HM02-HM15", "status": "NOT RUN / BLOCKED", "l0Status": "NOT RUN; static HM03 part PASS (x64 UMDF2 only, HasUsbipTransport=false, HasOpenVrDriver=false, hashes/inventory; runtime catalog signature not verified)", "realStatus": "NOT RUN / BLOCKED (disposable VM L1 Win10 22H2 + L2 Win11 x64, driver/test cert/trust-store only in VM with explicit owner consent; HM02-HM15 incl. 120 min, coexistence, rollback)", "evidence": ["docs/RP-01A_POC_RU.md", "docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/RP-01A_HIDMAESTRO_SOURCE_RU.md", "docs/RP-03_DEVICE_HOST_RU.md"]},
+    {"id": "A01", "status": "PASS (статика source pin) / NOT RUN (подписанный пакет)", "l0Status": "PASS (upstream tag v2.4.2, commit 17f87c8..., source/hash/license/SBOM static view)", "realStatus": "NOT RUN / BLOCKED (Windows/WDK signtool verify /kp /v on signed package/catalog)", "evidence": ["docs/RP-01A_HIDMAESTRO_SOURCE_RU.md", "docs/evidence/RP-01A/security-and-sources.json"]},
+    {"id": "A02", "status": "NOT RUN / BLOCKED", "l0Status": "NOT RUN", "realStatus": "NOT RUN / BLOCKED (clean Win10 22H2 x64 and Win11 x64 VMs; protection settings unchanged)", "evidence": ["docs/RP-01A_POC_RU.md"]},
+    {"id": "A03", "status": "PASS (статика) / NOT RUN (runtime)", "l0Status": "PASS (UMDF2 only allowlist; HMSkipArm64/Usbip/OpenVr; 0 USBIP/ARM64/VR payload)", "realStatus": "NOT RUN / BLOCKED (runtime install/use on VM)", "evidence": ["docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/evidence/RP-01A/hidmaestro-build-evidence.json"]},
+    {"id": "A04", "status": "BLOCKED", "l0Status": "BLOCKED (production signing route not confirmed; package signedByCRAFTCODE=false)", "realStatus": "BLOCKED (trusted publisher package/catalog without importing test root; self-signed CN=HIDMaestroTestCert not acceptable for users)", "evidence": ["docs/evidence/RP-08/pack-audit.json", "docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/RP-01A_HIDMAESTRO_SOURCE_RU.md"]},
+    {"id": "A05-A16", "status": "NOT RUN / BLOCKED", "l0Status": "NOT RUN (VM/physical gates; partially only static/mock model evidence, not runtime)", "realStatus": "NOT RUN / BLOCKED (device enumeration, input correctness, real games, physical+virtual, lifecycle, crash, no input escape, privileged IPC, coexistence, Health with GameInputSvc, latency, rollback/uninstall)", "evidence": ["docs/RP-01A_POC_RU.md", "docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/RP-03_DEVICE_HOST_RU.md"]},
+    {"id": "A17", "status": "FAIL (унаследовано)", "l0Status": "FAIL (documented in RP-01A.1/2: HIDMaestro.Core/native DLL/EXE non-byte-identical across runs; INF identical; needs deterministic build or accepted limitation)", "realStatus": "NOT RE-RUN in RP-08", "evidence": ["docs/RP-01A_HIDMAESTRO_SOURCE_RU.md", "docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/evidence/RP-01A/hidmaestro-build-evidence.json"]},
+    {"id": "LEGAL", "status": "NOT VERIFIED / требуется решение владельца", "l0Status": "NOT VERIFIED (3 allowlist profiles xbox-360-wired/keychron-q6/logitech-g502-hero + xusb-companion; Microsoft.Windows.SDK.NET.Ref/WinRT.Runtime redistribution terms)", "realStatus": "NOT VERIFIED", "evidence": ["docs/RP-01A_HIDMAESTRO_SOURCE_RU.md", "docs/RP-01A_DRIVER_SAFETY_RU.md", "docs/RP-01A_POC_RU.md"]}
+  ],
+  "lanes": {
+    "L0": "PASS for implemented Node/Go/mock/pack/packaged local smoke scope",
+    "L1": "NOT RUN / BLOCKED (disposable Win10 22H2 x64 VM, driver/test cert/trust-store change, HM01-HM15/A01-A17/POC)",
+    "L2": "NOT RUN / BLOCKED (disposable Win11 x64 VM)",
+    "L3": "NOT RUN / BLOCKED (two physical PCs Win10/Win11, LAN/WAN, real devices/games)",
+    "L4": "NOT RUN / BLOCKED (three physical clients, host switch, voice/stream)",
+    "L5": "NOT RUN / BLOCKED (clean Win10/11, signed installer/update/uninstall/rollback)"
+  },
+  "ownerDecisionsRequired": [
+    "a) Explicit consent for disposable VM L1 Win10 22H2 x64 + L2 Win11 x64 (snapshot, driver install, self-signed test cert/trust-store change only in VM, local input) for HM01-HM15/A01-A17 and poc.",
+    "b) Production signing route/budget (trusted package/catalog/helper, no runtime self-signed root, no test cert trust change for users) or an explicit decision to block release.",
+    "c) Legal decision on the 3 allowlist profiles + xusb-companion and redistribution of Microsoft.Windows.SDK.NET.Ref / WinRT.Runtime.",
+    "d) Deterministic build route for A17 (e.g. /Brepro/stable PDB paths) or documented acceptance of the limitation.",
+    "e) Physical test stands: two PCs Win10/Win11, three clients for host switch, real games (Heroes III with version/window mode, XInput, DirectInput/HID, Raw Input, UE/Godot), real LAN/WAN/relay network.",
+    "f) Re-record of tutorial video play.mp4/play.ru.vtt/play.en.vtt/play.jpg on demo profile.",
+    "g) Live integration of transport-v2/DeviceHostClient/HIDMaestro with Electron UI/PlayWire; current live UI honestly reports NEEDS_INSTALL / V2_RUNTIME_NOT_CONNECTED."
+  ]
+}

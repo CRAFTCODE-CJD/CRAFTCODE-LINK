@@ -1,0 +1,190 @@
+{
+  "schema": "craftcode-link-debt-fix-host-tests",
+  "version": 1,
+  "timestampUtc": "2026-12-24T19:40:37Z",
+  "gitHead": "e26037962186983e995bf01ee200d30deb0aca91",
+  "branch": "feature/remote-play",
+  "workingTreeDirty": true,
+  "scopeNote": "Host-safe checks only: syntax, temp-only C# DeviceHost build, read-only selftest, Node tests, Electron UI smoke. VM L1/L2, driver install/load, elevated operations and 2PC are NOT RUN. No secrets/passwords/tokens included.",
+  "initialState": {
+    "gitStatusSummary": {
+      "modifiedTracked": 20,
+      "untracked": 3,
+      "untrackedFiles": [
+        "docs/evidence/RP-01A/vm-l1/steps/06-session1-probe.ps1",
+        "docs/evidence/RP-01A/vm-l1/steps/07-s1-hold-watch.ps1",
+        "docs/evidence/RP-01A/vm-l1/steps/08-stress-watch.ps1"
+      ],
+      "untrackedStepFilesUntouched": true,
+      "contentRead": false,
+      "modifiedAreas": {
+        "docs": [
+          "docs/RP-03_DEVICE_HOST_RU.md",
+          "docs/RP-04_TRANSPORT_RU.md",
+          "docs/RP-08_RELEASE_QA_RU.md",
+          "docs/TECH_DEBT_REGISTER_RU.md"
+        ],
+        "native": [
+          "native/virtual-input/DeviceHost/Backends.cs",
+          "native/virtual-input/DeviceHost/HostProtocol.cs",
+          "native/virtual-input/DeviceHost/SelfTest.cs"
+        ],
+        "src": [
+          "src/play/device-host.cjs",
+          "src/play/ipc.cjs",
+          "src/play/model/coordinator.cjs",
+          "src/play/model/devices.cjs",
+          "src/play/model/grants.cjs",
+          "src/play/model/turns.cjs",
+          "src/play/transport-v2.cjs",
+          "src/renderer/peer.mjs",
+          "src/renderer/play-wire.mjs"
+        ],
+        "tests": [
+          "tests/device-host.test.cjs",
+          "tests/play-state-machines.test.cjs",
+          "tests/play-transport-v2.test.cjs",
+          "tests/play-ui.test.mjs"
+        ]
+      }
+    }
+  },
+  "commands": [
+    {
+      "id": "syntax-check",
+      "command": "node scripts/check.cjs",
+      "exitCode": 0,
+      "durationMs": 29007,
+      "keyOutput": "Syntax OK: 475 JavaScript files."
+    },
+    {
+      "id": "csharp-devicehost-build",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\DeviceHost\\build.ps1",
+      "exitCode": 0,
+      "durationMs": 9823,
+      "keyOutput": "BUILD OK: C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-out\\CraftCodeLink.DeviceHost.dll; dotnet=10.0.405; nativeBuildSkipped=true; leftoversStopped=0"
+    },
+    {
+      "id": "csharp-devicehost-selftest",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\DeviceHost\\run.ps1 --selftest",
+      "exitCode": 0,
+      "durationMs": 533,
+      "counts": {
+        "passed": 12,
+        "failed": 0,
+        "total": 12
+      },
+      "keyOutput": "PASS not_elevated_contract; SUMMARY passed=12 failed=0 total=12"
+    },
+    {
+      "id": "device-host-test",
+      "command": "node --test tests/device-host.test.cjs",
+      "exitCode": 0,
+      "durationMs": 1329,
+      "counts": {
+        "tests": 22,
+        "pass": 22,
+        "fail": 0,
+        "skipped": 0
+      },
+      "skippedNames": [],
+      "keyOutput": "NATIVE_DEVICEHOST: available dotnet=C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\dotnet10\\dotnet.exe dll=C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-out\\CraftCodeLink.DeviceHost.dll; 3 native tests executed: assembled C# DeviceHost --selftest; real DeviceHost --mock (spawn via pipes); real DeviceHost --mock (raw pipes); NO SKIP_NO_BINARY diagnostic."
+    },
+    {
+      "id": "profile-13-tests-tap",
+      "command": "node --test --test-reporter=tap tests/play-state-machines.test.cjs tests/play-session.test.cjs tests/play-ipc.test.cjs tests/play-controller.test.mjs tests/play-ui.test.mjs tests/play-transport-v2.test.cjs tests/host-switch.test.cjs tests/device-host.test.cjs tests/input-hub.test.cjs tests/diagnostics.test.cjs tests/install-integrity.test.cjs tests/library-package.test.cjs tests/play-cutover.test.cjs",
+      "exitCode": 0,
+      "durationMs": 3934,
+      "counts": {
+        "tests": 142,
+        "pass": 142,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "skippedNames": [],
+      "keyOutput": "1..142; # tests 142; # pass 142; # fail 0; # cancelled 0; # skipped 0; # todo 0; # duration_ms 3831.5594; includes NATIVE_DEVICEHOST: available diagnostic"
+    },
+    {
+      "id": "full-suite",
+      "command": "node --test --test-concurrency=2 tests/*.test.cjs tests/*.test.mjs",
+      "exitCode": 0,
+      "durationMs": 123243,
+      "counts": {
+        "tests": 859,
+        "pass": 856,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 3,
+        "todo": 0
+      },
+      "skippedNames": [
+        "optional local archive imports without modifying original (tests/library-import.test.cjs; requires LINK_QA_LOCAL_ARCHIVE)",
+        "optional local archive publishes, installs, moves twice and uninstalls without running its executable (tests/library-storage.test.cjs; optional local archive env)",
+        "native bridge exposes only loopback credentials and revocation closes its listener (tests/peer-turn.test.cjs; native bridge unavailable in this environment)"
+      ],
+      "keyOutput": "tests 859; pass 856; fail 0; cancelled 0; skipped 3; todo 0; duration_ms 123142.5818. No failures; 3 skips are optional/environment-gated, not related to debt-fix changes."
+    },
+    {
+      "id": "play-ui-desktop",
+      "command": "node tests/play-ui-desktop.cjs (NODE_PATH=%TEMP%\\opencode\\pw\\node_modules; RP06_EVIDENCE unset)",
+      "exitCode": 0,
+      "durationMs": 6420,
+      "keyOutput": "PASS play-ui-desktop; passed=true; errors=[]; RP06_EVIDENCE_SET=False (existing evidence not overwritten); steps include hotkey/panel/tabs, devices statuses, guest/host empty states, layout host/guest, viewport-800x600, english-ui."
+    },
+    {
+      "id": "git-diff-check",
+      "command": "git diff --check",
+      "exitCode": 0,
+      "durationMs": null,
+      "keyOutput": "No whitespace errors (only CRLF/LF normalization warnings from Git)."
+    }
+  ],
+  "skipNoBinary": {
+    "status": "not_skipped",
+    "nativeTempHostAvailable": true,
+    "nativeTestsExecuted": 3,
+    "deviceHostTestsSkipped": 0,
+    "diagnostic": "NATIVE_DEVICEHOST: available",
+    "note": "No SKIP_NO_BINARY path taken; temp-built C# DeviceHost DLL was present and exercised by 3 native tests."
+  },
+  "csharpBuild": {
+    "exitCode": 0,
+    "configuration": "Release",
+    "platform": "x64",
+    "dotnetSdk": "10.0.405",
+    "nativeBuildSkipped": true,
+    "stageRoot": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-build",
+    "outDir": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-out",
+    "buildInfoPath": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-build\\devicehost-build-info.json",
+    "buildLogPath": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-build\\devicehost-build.log",
+    "dll": {
+      "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\devicehost-out\\CraftCodeLink.DeviceHost.dll",
+      "exists": true,
+      "bytes": 82944,
+      "sha256": "8186ef4c8c3d7ccdafbb2108414b6e705c384f0eef8334d42512d50e18fe0f0e",
+      "lastWriteTimeUtc": "2026-12-24T19:37:30.8043852Z"
+    },
+    "tempOnly": true,
+    "installed": false
+  },
+  "integrity": {
+    "gitDiffCheckClean": true,
+    "installIntegrityComponentNames": 127,
+    "withBuildInfoRecord": 128,
+    "newFilesInSrc": 0,
+    "modifiedSrcFilesOnly": true,
+    "modifiedSrcCount": 9
+  },
+  "notRun": [
+    "VM L1",
+    "VM L2",
+    "driver install/load",
+    "elevated operations",
+    "2PC (two-PC) scenario",
+    "installer install",
+    "hidmaestro-poc poc/hold/stress/cycle"
+  ],
+  "secretsIncluded": false
+}

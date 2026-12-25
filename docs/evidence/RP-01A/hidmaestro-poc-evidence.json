@@ -1,0 +1,1290 @@
+{
+  "schema": "rp01a-hidmaestro-poc-evidence-v1",
+  "capturedAtUtc": "2026-12-23T17:59:51Z",
+  "stage": "RP-01A.3",
+  "result": "L0/read-only PASS (isolated harness build, probe, snapshot before/after identical, observe, selftest 16/16, POC gates refused before HMContext without machine changes); driver/VM POC HM01-HM15 and A01-A17 NOT RUN/BLOCKED pending an explicitly approved disposable VM",
+  "scope": "Isolated C# console POC harness (native/virtual-input/hidmaestro-poc) referencing the RP-01A.2 runtime-only CRAFTCODE-LINK HIDMaestro fork; read-only/no-driver modes executed on the owner's Windows 10 Pro 19045.6456 non-elevated host; the HMContext-creating poc path is implemented but was never executed here (all gate refusals happened before HMContext). No driver, certificate, package, service, registry or trust-store change. No Electron/src/package.json/package-lock.json/node_modules changes. No commit/push.",
+  "ownerDecision": {
+    "backend": "HIDMaestro 2.4.2 (MIT) only",
+    "upstreamRepo": "https://github.com/hifihedgehog/HIDMaestro",
+    "tag": "v2.4.2",
+    "commit": "17f87c8c9124943d4c3ca96e86848c240f4d2036",
+    "forkSnapshot": "third-party-sources/HIDMaestro (RP-01A.2 runtime-only fork, unchanged in RP-01A.3)",
+    "alternatives": "not evaluated/implemented (owner decision)"
+  },
+  "constraintsObserved": {
+    "driverCertificatePackageServiceInstalled": false,
+    "trustStoreRegistryGameInputSvcSecureBootDefenderUacChanged": false,
+    "realHMContextOrDeviceCreated": false,
+    "hmswdOrHIDMaestroBinariesExecuted": false,
+    "electronSrcPackageLockNodeModulesChanged": false,
+    "commitPushPublication": false,
+    "backgroundProcessesLeft": [],
+    "repoBuildArtifacts": false,
+    "note": "All build output and staging are under C:/Users/Admin/AppData/Local/Temp/opencode; the repository holds sources/scripts/docs/evidence only."
+  },
+  "git": {
+    "branch": "feature/remote-play",
+    "head": "596d9914b96d5813d2e40c430827719444621323",
+    "commitsMade": false,
+    "push": false
+  },
+  "host": {
+    "productName": "Windows 10 Pro",
+    "displayVersion": "22H2",
+    "currentBuild": "19045",
+    "ubr": "6456",
+    "osDescription": "Microsoft Windows 10.0.19045",
+    "osArchitecture": "X64",
+    "processArchitecture": "X64",
+    "is64BitOs": true,
+    "elevated": false,
+    "processElevated": false,
+    "nonDisposableOwnerPc": true,
+    "disposableVm": false
+  },
+  "harness": {
+    "path": "native/virtual-input/hidmaestro-poc",
+    "project": "native/virtual-input/hidmaestro-poc/CraftCodeLink.HIDMaestro.Poc.csproj",
+    "assemblyName": "CraftCodeLink.HIDMaestro.Poc",
+    "targetFramework": "net10.0-windows10.0.26100.0",
+    "platformTarget": "x64",
+    "projectReference": "third-party-sources/HIDMaestro/sdk/HIDMaestro.Core/HIDMaestro.Core.csproj (via default relative path; build.ps1 builds the staged temp copy)",
+    "notElectron": true,
+    "noLinkGamepadSdk": true,
+    "modes": {
+      "probe": "HMReadOnlyProbe.GetInfo() JSON; no HMContext",
+      "snapshot": "read-only host state fingerprint: ProgramFiles/ProgramData/TEMP HIDMaestro dirs, HKLM/HKCU SOFTWARE\\HIDMaestro* keys, certificates CN=HIDMaestroTestCert in My/Root/TrustedPublisher, DriverStore hidmaestro*, services ViGEmBus/FakerInput/GameInputSvc/HIDMaestro/hidmaestro/usbip2_ude/libvirtualhid/WUDFRd, GameInputSvc Start registry value, interesting processes",
+      "observe": "read-only XInputGetState/GetCapabilities indexes 0-3 (connected/subtype only), Raw Input device list (usage page/usage/VID/PID, no paths), PnP Configuration Manager ID list matches counts only, plus snapshot",
+      "selftest": "16 offline tests: allowlist, probe capabilities, runtime-only context/profile/gates, USB/IP refusal, create gate typed refusal, install refusal, dispose idempotence, axis/trigger/hat/button/mouse/keyboard normalization, pure StandardAxes helper, neutral snapshots/idempotence, identityKey pure stability, POC gate",
+      "watch": "read-only observer: Raw Input event counters (keyboard down/up, mouse buttons/wheel/move, HID) and XInput state-change counters per index 0-3; no key codes/coordinates/raw reports",
+      "poc": "VM-only scenario behind --vm-poc-approved + HM_POC_VM=1 + probe READY/trusted/installed + elevated; creates one runtime-only HMContext(HMBackend.Umdf2) with pad/keyboard/mouse controllers, submits synthetic fixture input, repeats neutral, checks identity key/backend, disposes; refused before HMContext on this host"
+    },
+    "sourceFiles": [
+      {
+        "path": "native/virtual-input/hidmaestro-poc/CraftCodeLink.HIDMaestro.Poc.csproj",
+        "bytes": 1188,
+        "sha256": "6ca6ef5c04af2fd29a8d4331ee3920c8218795cf3e2cff0fc0214f205066ee08"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/HostFacts.cs",
+        "bytes": 27730,
+        "sha256": "4b96bdbc894ad0c7334fbd48fb688ef6a3179e033b8a8b0c6a1ea890e9750200"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/ObserverWatch.cs",
+        "bytes": 12859,
+        "sha256": "ca08328967811db463e90e208372d01900f9240bdbcfc6b6cf782017c9ba691e"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/PocGate.cs",
+        "bytes": 1389,
+        "sha256": "88ce7865952ca830f8cf7a24e1c0bcb39e189e6d197c9171f15d76dabb948ec3"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/PocScenario.cs",
+        "bytes": 26460,
+        "sha256": "a2887078c5675a32017b359456cef729e87f0d36774bfe6ff848b060464b96ff"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/Program.cs",
+        "bytes": 6510,
+        "sha256": "27966dffb649eed307cea56c788525b771f6bc939cd7d7061aefe6f0008ddab0"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/README_RU.md",
+        "bytes": 5802,
+        "sha256": "d956c40f9af336ce878ddcdb51e4310fefda5473b09abb37384ca9ee76d7afc8"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/SafetyTests.cs",
+        "bytes": 28328,
+        "sha256": "e09b3c466398b6f9ed307b2d1a73682da8f141c8e941abada6eb249bb23ae12b"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/SyntheticInput.cs",
+        "bytes": 11783,
+        "sha256": "18c549b3ddb1ea7319bbfdbf3b8710a2724d9baf72aac2f65b547b0df37fb60f"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/build.ps1",
+        "bytes": 8490,
+        "sha256": "59da3cd22c8d13d15cf09b4526a2f2340f66d80a5b1dfd55f5c8e6601ec84781"
+      },
+      {
+        "path": "native/virtual-input/hidmaestro-poc/run.ps1",
+        "bytes": 1374,
+        "sha256": "04ccea64359d65994eb8d1ad6ad968b401e985c08455bc5ff5f2f814840777d0"
+      }
+    ],
+    "sourceAuditForbiddenCalls": {
+      "SubmitRawReport": {
+        "total": 0,
+        "files": []
+      },
+      "SubmitRawExtendedReport": {
+        "total": 0,
+        "files": []
+      },
+      "SubmitConsumer": {
+        "total": 0,
+        "files": []
+      },
+      "SubmitTouch": {
+        "total": 0,
+        "files": []
+      },
+      "SubmitPen": {
+        "total": 0,
+        "files": []
+      },
+      "HMUninstall": {
+        "total": 0,
+        "files": []
+      },
+      "RemoveAllVirtualControllers": {
+        "total": 0,
+        "files": []
+      },
+      "HMVR": {
+        "total": 0,
+        "files": []
+      },
+      "LoadProfilesFromDirectory": {
+        "total": 2,
+        "files": [
+          {
+            "file": "SafetyTests.cs",
+            "count": 2
+          }
+        ]
+      },
+      "InstallDriverExplicit": {
+        "total": 4,
+        "files": [
+          {
+            "file": "SafetyTests.cs",
+            "count": 4
+          }
+        ]
+      },
+      ".InstallDriver(": {
+        "total": 1,
+        "files": [
+          {
+            "file": "SafetyTests.cs",
+            "count": 1
+          }
+        ]
+      },
+      "new HMContext": {
+        "total": 9,
+        "files": [
+          {
+            "file": "PocScenario.cs",
+            "count": 1
+          },
+          {
+            "file": "SafetyTests.cs",
+            "count": 8
+          }
+        ]
+      },
+      "new HMController": {
+        "total": 0,
+        "files": []
+      }
+    },
+    "sourceAuditNote": "Mentions are confined to SafetyTests negative assertions and the VM-gated PocScenario; no raw report, arbitrary descriptor, install, uninstall, VR, global cleanup or directory-profile load is reachable in read-only/selftest modes."
+  },
+  "build": {
+    "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\build.ps1",
+    "result": "PASS",
+    "startedAtUtc": "2026-12-23T17:56:52Z",
+    "finishedAtUtc": "2026-12-23T17:57:51Z",
+    "portableDotnetSdk": "10.0.405",
+    "portableDotnetRoot": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\dotnet10",
+    "portableDotnetRuntimes": [
+      "Microsoft.NETCore.App 10.0.16",
+      "Microsoft.WindowsDesktop.App 10.0.16",
+      "Microsoft.AspNetCore.App 10.0.16"
+    ],
+    "stageRoot": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build",
+    "outDir": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-out",
+    "env": {
+      "HMSkipArm64": "true",
+      "HMSkipUsbip": "true",
+      "HMSkipOpenVr": "true",
+      "HMRuntimeProfileAllowlist": "true",
+      "HM_WDK_ROOT": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\wdk-nuget\\microsoft.windows.wdk.x64.10.0.26100.6584\\c",
+      "HM_STAMP_TIME": "2026-12-23T20:05",
+      "NuGetPackages": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\nuget-packages"
+    },
+    "nativeBuild": {
+      "exitCode": 0,
+      "skipped": false,
+      "log": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\build_all.log"
+    },
+    "harnessBuild": {
+      "exitCode": 0,
+      "log": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\harness-build.log"
+    },
+    "nativeLogTail": [
+      "  HIDMaestro.KernelGen -> C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\third-party-sources\\HIDMaestro\\sdk\\HIDMaestro.KernelGen\\bin\\Release\\net10.0\\HIDMaestro.KernelGen.dll",
+      "  HIDMaestro.KernelGen catalog: 4 files, 0 programs, 0 state programs, 0 layout sets",
+      "  HIDMaestro.Core -> C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\third-party-sources\\HIDMaestro\\sdk\\HIDMaestro.Core\\bin\\Release\\net10.0-windows10.0.26100.0\\HIDMaestro.Core.dll",
+      "╨б╨▒╨╛╤А╨║╨░ ╤Г╤Б╨┐╨╡╤И╨╜╨╛ ╨╖╨░╨▓╨╡╤А╤И╨╡╨╜╨░.",
+      "    ╨Я╤А╨╡╨┤╤Г╨┐╤А╨╡╨╢╨┤╨╡╨╜╨╕╨╣: 0",
+      "    ╨Ю╤И╨╕╨▒╨╛╨║: 0",
+      "╨Я╤А╨╛╤И╨╗╨╛ ╨▓╤А╨╡╨╝╨╡╨╜╨╕ 00:00:46.20",
+      "BUILD SUCCEEDED: x64 native payload only, universal HIDMaestro.Core.dll without the USB/IP transport"
+    ],
+    "harnessLogTail": [
+      "  ╨Я╤А╨╛╨╡╨║╤В╨╛╨▓ ╨╛╨▒╨╜╨╛╨▓╨╗╨╡╨╜╨╛ ╨┤╨╗╤П ╨▓╨╛╤Б╤Б╤В╨░╨╜╨╛╨▓╨╗╨╡╨╜╨╕╤П: 1 ╨╕╨╖ 2.",
+      "  ╨Ю╨┐╤А╨╡╨┤╨╡╨╗╨╡╨╜╨╕╨╡ ╨┐╤А╨╛╨╡╨║╤В╨╛╨▓ ╨┤╨╗╤П ╨▓╨╛╤Б╤Б╤В╨░╨╜╨╛╨▓╨╗╨╡╨╜╨╕╤П...",
+      "  ╨Т╤Б╨╡ ╨┐╤А╨╛╨╡╨║╤В╤Л ╨╛╨▒╨╜╨╛╨▓╨╗╨╡╨╜╤Л ╨┤╨╗╤П ╨▓╨╛╤Б╤Б╤В╨░╨╜╨╛╨▓╨╗╨╡╨╜╨╕╤П.",
+      "  HIDMaestro.KernelGen -> C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\third-party-sources\\HIDMaestro\\sdk\\HIDMaestro.KernelGen\\bin\\Release\\net10.0\\HIDMaestro.KernelGen.dll",
+      "  HIDMaestro.Core -> C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-out\\HIDMaestro.Core.dll",
+      "  CraftCodeLink.HIDMaestro.Poc -> C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-out\\CraftCodeLink.HIDMaestro.Poc.dll",
+      "╨б╨▒╨╛╤А╨║╨░ ╤Г╤Б╨┐╨╡╤И╨╜╨╛ ╨╖╨░╨▓╨╡╤А╤И╨╡╨╜╨░.",
+      "    ╨Я╤А╨╡╨┤╤Г╨┐╤А╨╡╨╢╨┤╨╡╨╜╨╕╨╣: 0",
+      "    ╨Ю╤И╨╕╨▒╨╛╨║: 0",
+      "╨Я╤А╨╛╤И╨╗╨╛ ╨▓╤А╨╡╨╝╨╡╨╜╨╕ 00:00:05.02"
+    ],
+    "harnessWarnings": 0,
+    "harnessErrors": 0,
+    "logs": [
+      {
+        "name": "build_all.log",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\build_all.log",
+        "bytes": 3543,
+        "sha256": "5f2f530372abbcb82ff44914211151e3601ac1822aa2f111d954ca998202a362"
+      },
+      {
+        "name": "harness-build.log",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\harness-build.log",
+        "bytes": 1898,
+        "sha256": "79d0bb018937d46aa80b8d21430b885d4de27bd8fa58e70c1bdb50d7a1fa4ecd"
+      },
+      {
+        "name": "build-info.json",
+        "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-poc-build\\build-info.json",
+        "bytes": 4348,
+        "sha256": "515f14ba4bc51b4c631c06c971217c19b78b7837caf86d038f8a46cf3a98131a"
+      }
+    ],
+    "artifacts": [
+      {
+        "name": "CraftCodeLink.HIDMaestro.Poc.deps.json",
+        "bytes": 1499,
+        "sha256": "1dfe329936206491510aae75e3f2a10eaafa0e5f2759f83a631568e48e958f2f"
+      },
+      {
+        "name": "CraftCodeLink.HIDMaestro.Poc.dll",
+        "bytes": 81920,
+        "sha256": "d667efe17aa272b385724c14e81c8437690ad9d450425f849fc76e5e87838f5b"
+      },
+      {
+        "name": "CraftCodeLink.HIDMaestro.Poc.exe",
+        "bytes": 162816,
+        "sha256": "07a88900a5cb5fc1999f6f82bcc28f45c77e318cd56ea8d6599fc79e418708bf"
+      },
+      {
+        "name": "CraftCodeLink.HIDMaestro.Poc.pdb",
+        "bytes": 27048,
+        "sha256": "93b079463b86e244675ab9d16209aa529886de053a084c50455dff8765070068"
+      },
+      {
+        "name": "CraftCodeLink.HIDMaestro.Poc.runtimeconfig.json",
+        "bytes": 506,
+        "sha256": "59a7facbb38ea932bc4ca560d45a71c44959f2f09c1437c5c4b2f82d63e13acb"
+      },
+      {
+        "name": "HIDMaestro.Core.deps.json",
+        "bytes": 1099,
+        "sha256": "01983293d84d37fc1e1ed07eab7e2b2463507c8fba50bdf098f41651c4256b7c"
+      },
+      {
+        "name": "HIDMaestro.Core.dll",
+        "bytes": 3259904,
+        "sha256": "0edc0eee6e2685b6ec5824845aa721eadc53facc80e06be8b96a0e3a5d40dd9d"
+      },
+      {
+        "name": "HIDMaestro.Core.pdb",
+        "bytes": 1090888,
+        "sha256": "2f6fb13d7a96639f7282b82e23ac1dbde389b7f4012e891a18ddc869bbde7332"
+      },
+      {
+        "name": "Microsoft.Windows.SDK.NET.dll",
+        "bytes": 26341408,
+        "sha256": "c633ab241cd09846c2aa409f0bee2026962610404a7bf132c75cbd66b0e5a9f4"
+      },
+      {
+        "name": "WinRT.Runtime.dll",
+        "bytes": 528944,
+        "sha256": "bcf3a14e8712a90837fc5c0d8c8a24696af2bd7f74e9767597ec81ededfb23db"
+      }
+    ],
+    "leftoverCompilerProcessesStopped": [],
+    "artifactsCommitted": false
+  },
+  "hostChecks": {
+    "note": "Executed on the owner's non-elevated Windows 10 Pro 22H2 19045.6456 x64 host. Shell redirection wrote these logs as UTF-16LE; parsed values are embedded below.",
+    "commands": [
+      {
+        "id": "snapshotBefore",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 snapshot",
+        "exitCode": 0,
+        "log": {
+          "name": "snapshot-before.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\snapshot-before.json",
+          "bytes": 2232,
+          "sha256": "cf8fcb2f1553143bd5d40df4ff8b66ca6b6c3357895380f17d479441b44f7b62"
+        }
+      },
+      {
+        "id": "probe",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 probe",
+        "exitCode": 0,
+        "log": {
+          "name": "probe.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\probe.json",
+          "bytes": 1874,
+          "sha256": "8ffb1f0c01f00a73939e4477bef06bf3287129d8e95d9e5ad77e0ac8ba3a6e33"
+        }
+      },
+      {
+        "id": "observe",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 observe",
+        "exitCode": 0,
+        "log": {
+          "name": "observe.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\observe.json",
+          "bytes": 8294,
+          "sha256": "831c4b894696658b0953dfe9bce4cb9005cd798a8ac0a63ab5a93eda00cf86b1"
+        }
+      },
+      {
+        "id": "selftest",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 selftest",
+        "exitCode": 0,
+        "log": {
+          "name": "selftest.txt",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\selftest.txt",
+          "bytes": 1490,
+          "sha256": "a6647fa3b434c24ae23205c5cdc1b8c3870016279e90e8373fd3e1edca4cbc72"
+        }
+      },
+      {
+        "id": "pocNoApproval",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 poc",
+        "exitCode": 2,
+        "log": {
+          "name": "poc-no-approval.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\poc-no-approval.json",
+          "bytes": 852,
+          "sha256": "dabbc0d9c26511e0157143e118fbc22530b0741dd72f86686088047238212c75"
+        }
+      },
+      {
+        "id": "pocFlagOnly",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 poc --vm-poc-approved",
+        "exitCode": 2,
+        "log": {
+          "name": "poc-flag-only.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\poc-flag-only.json",
+          "bytes": 850,
+          "sha256": "da03fbd9346639bf7e27a107bc525c49d6b2ffa12d5003aeb4445096cc1e1ba9"
+        }
+      },
+      {
+        "id": "pocEnvOnly",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 poc (with HM_POC_VM=1)",
+        "exitCode": 2,
+        "log": {
+          "name": "poc-env-only.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\poc-env-only.json",
+          "bytes": 850,
+          "sha256": "7215d7b57818a3359ca2bafc9de8872ecaab80038823103f351a954687acd141"
+        }
+      },
+      {
+        "id": "pocFlagEnvHostDriverAbsent",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 poc --vm-poc-approved (with HM_POC_VM=1)",
+        "exitCode": 3,
+        "log": {
+          "name": "poc-flag-env-host.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\poc-flag-env-host.json",
+          "bytes": 1216,
+          "sha256": "a6be5b3f73cff65ef5e6db3682588433b9f9549f7e76ef950f545804c80ca6b8"
+        }
+      },
+      {
+        "id": "watch2s",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 watch --seconds 2",
+        "exitCode": 0,
+        "log": {
+          "name": "watch-2s.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\watch-2s.json",
+          "bytes": 2518,
+          "sha256": "fb468198e2a765bc790d5aaafbcca1520fff087b06937c01f8166b49aa5ff68a"
+        }
+      },
+      {
+        "id": "snapshotAfter",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File native\\virtual-input\\hidmaestro-poc\\run.ps1 snapshot",
+        "exitCode": 0,
+        "log": {
+          "name": "snapshot-after.json",
+          "path": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\rp01a3-logs\\snapshot-after.json",
+          "bytes": 2232,
+          "sha256": "cf8fcb2f1553143bd5d40df4ff8b66ca6b6c3357895380f17d479441b44f7b62"
+        }
+      }
+    ],
+    "probe": {
+      "mode": "probe",
+      "readOnly": true,
+      "hmContextCreated": false,
+      "backend": "Umdf2",
+      "sdkVersion": "2.4.2.0",
+      "architecture": "X64",
+      "architectureSupported": true,
+      "status": "NEEDS_INSTALL",
+      "driverStatus": "NeedsInstall",
+      "driverInstalled": false,
+      "installedDriverVersion": null,
+      "embeddedDriverVersion": "2.4.2.2005",
+      "driverOutdated": false,
+      "signatureStatus": "NotSigned",
+      "testCertificateInTrustedStores": false,
+      "canInstallDriver": true,
+      "needsInstall": true,
+      "elevated": false,
+      "build": {
+        "hasUmdf2Driver": true,
+        "hasUsbipTransport": false,
+        "hasOpenVrDriver": false
+      },
+      "allowlist": [
+        "xbox-360-wired",
+        "keychron-q6",
+        "logitech-g502-hero"
+      ],
+      "capabilities": {
+        "gamepad": true,
+        "keyboard": true,
+        "mouse": true
+      },
+      "reason": "The HIDMaestro UMDF2 driver package is not installed.",
+      "machineChanges": "none"
+    },
+    "observe": {
+      "mode": "observe",
+      "readOnly": true,
+      "deviceCreated": false,
+      "xinput": [
+        {
+          "index": 0,
+          "connected": true,
+          "subtype": 1
+        },
+        {
+          "index": 1,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 2,
+          "connected": false,
+          "subtype": 0
+        },
+        {
+          "index": 3,
+          "connected": false,
+          "subtype": 0
+        }
+      ],
+      "rawInput": {
+        "available": true,
+        "total": 14,
+        "counts": {
+          "keyboard": 4,
+          "mouse": 2,
+          "gamepad": 1,
+          "joystick": 0,
+          "multiAxis": 0,
+          "otherHid": 6,
+          "unknown": 1
+        },
+        "devices": [
+          {
+            "type": "hid",
+            "kind": "gamepad",
+            "usagePage": "0x01",
+            "usage": "0x05",
+            "vid": "0x046D",
+            "pid": "0xC21D"
+          },
+          {
+            "type": "hid",
+            "kind": "otherHid",
+            "usagePage": "0x0C",
+            "usage": "0x01",
+            "vid": "0x1A2C",
+            "pid": "0x4094"
+          },
+          {
+            "type": "hid",
+            "kind": "otherHid",
+            "usagePage": "0x0C",
+            "usage": "0x01",
+            "vid": "0x048D",
+            "pid": "0xC100"
+          },
+          {
+            "type": "hid",
+            "kind": "otherHid",
+            "usagePage": "0x0D",
+            "usage": "0x05",
+            "vid": "0x04F3",
+            "pid": "0x309E"
+          },
+          {
+            "type": "hid",
+            "kind": "otherHid",
+            "usagePage": "0xFF00",
+            "usage": "0x01",
+            "vid": "0x04F3",
+            "pid": "0x309E"
+          },
+          {
+            "type": "hid",
+            "kind": "otherHid",
+            "usagePage": "0xFF01",
+            "usage": "0xFF01",
+            "vid": "0x04D9",
+            "pid": "0xA09F"
+          },
+          {
+            "type": "hid",
+            "kind": "otherHid",
+            "usagePage": "0x0C",
+            "usage": "0x01",
+            "vid": "0x04D9",
+            "pid": "0xA09F"
+          },
+          {
+            "type": "keyboard",
+            "kind": "keyboard",
+            "usagePage": "0x01",
+            "usage": "0x06"
+          },
+          {
+            "type": "keyboard",
+            "kind": "keyboard",
+            "usagePage": "0x01",
+            "usage": "0x06"
+          },
+          {
+            "type": "keyboard",
+            "kind": "keyboard",
+            "usagePage": "0x01",
+            "usage": "0x06"
+          },
+          {
+            "type": "keyboard",
+            "kind": "keyboard",
+            "usagePage": "0x01",
+            "usage": "0x06"
+          },
+          {
+            "type": "mouse",
+            "kind": "mouse",
+            "usagePage": "0x01",
+            "usage": "0x02"
+          },
+          {
+            "type": "mouse",
+            "kind": "mouse",
+            "usagePage": "0x01",
+            "usage": "0x02"
+          }
+        ]
+      },
+      "pnp": {
+        "available": true,
+        "presentTotal": 222,
+        "matches": {
+          "hidmaestro": 0,
+          "xbox360_045E_028E": 0,
+          "keychron_3434_0160": 0,
+          "g502_046D_C08B": 0
+        }
+      },
+      "snapshot": {
+        "os": {
+          "productName": "Windows 10 Pro",
+          "displayVersion": "22H2",
+          "currentBuild": "19045",
+          "ubr": "6456",
+          "osDescription": "Microsoft Windows 10.0.19045",
+          "osArchitecture": "X64",
+          "processArchitecture": "X64",
+          "is64BitOs": true,
+          "elevated": false
+        },
+        "programFilesHidMaestro": {
+          "exists": false,
+          "entries": 0
+        },
+        "programDataHidMaestro": {
+          "exists": false,
+          "entries": 0
+        },
+        "tempHidMaestro": {
+          "exists": false,
+          "entries": 0
+        },
+        "hklmHidMaestroKeys": [],
+        "hkcuHidMaestroKeys": [],
+        "driverStoreHidMaestro": [],
+        "certificates": {
+          "my": 0,
+          "root": 0,
+          "trustedPublisher": 0,
+          "cnHIDMaestroTestCert": false
+        },
+        "services": {
+          "ViGEmBus": "not-installed",
+          "FakerInput": "not-installed",
+          "GameInputSvc": "Stopped|Manual",
+          "HIDMaestro": "not-installed",
+          "hidmaestro": "not-installed",
+          "usbip2_ude": "not-installed",
+          "libvirtualhid": "not-installed",
+          "WUDFRd": "Running|Manual"
+        },
+        "gameInputSvcStartRegistry": "Manual(3)",
+        "processes": []
+      }
+    },
+    "selftest": {
+      "exitCode": 0,
+      "summary": "SUMMARY passed=16 failed=0 skipped=0 total=16",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0,
+      "cases": [
+        {
+          "name": "allowlist_exact_ids_and_rejections",
+          "status": "PASS"
+        },
+        {
+          "name": "probe_read_only_and_capabilities",
+          "status": "PASS"
+        },
+        {
+          "name": "runtime_only_context_profiles_allowlisted",
+          "status": "PASS"
+        },
+        {
+          "name": "runtime_only_directory_load_refused",
+          "status": "PASS"
+        },
+        {
+          "name": "runtime_only_usbip_refusals_typed",
+          "status": "PASS"
+        },
+        {
+          "name": "runtime_only_create_without_ready_driver_typed",
+          "status": "PASS"
+        },
+        {
+          "name": "runtime_only_install_refused_without_consent",
+          "status": "PASS"
+        },
+        {
+          "name": "runtime_only_dispose_idempotent",
+          "status": "PASS"
+        },
+        {
+          "name": "gamepad_axis_trigger_normalization_ranges",
+          "status": "PASS"
+        },
+        {
+          "name": "gamepad_hat_button_normalization",
+          "status": "PASS"
+        },
+        {
+          "name": "gamepad_standard_axes_pure_helper",
+          "status": "PASS"
+        },
+        {
+          "name": "keyboard_normalization_and_neutral",
+          "status": "PASS"
+        },
+        {
+          "name": "mouse_normalization_ranges_and_neutral",
+          "status": "PASS"
+        },
+        {
+          "name": "neutral_snapshots_and_idempotence",
+          "status": "PASS"
+        },
+        {
+          "name": "identity_key_normalization_stability",
+          "status": "PASS"
+        },
+        {
+          "name": "poc_gate_requires_flag_env_and_ready_probe",
+          "status": "PASS"
+        }
+      ],
+      "isolation": "No driver installed, no device created, no install attempted successfully; runtime-only HMContext used only for read-only probes/profile loading and typed refusal checks; creation gate SKIPs if a driver were READY."
+    },
+    "pocGateChecks": {
+      "conclusion": "All POC invocations were refused before HMContext creation; exit 2 for NOT_APPROVED (missing flag and/or env), exit 3 for NEEDS_INSTALL (flag+env present, probe read-only, driver absent). No device creation, no machine change.",
+      "invocations": {
+        "pocNoApproval": {
+          "mode": "poc",
+          "status": "REFUSED",
+          "statusCode": "NOT_APPROVED",
+          "stage": "vm-poc-gate",
+          "detail": "requires both --vm-poc-approved and HM_POC_VM=1",
+          "exitCode": 2,
+          "fixture": "synthetic-test-fixture",
+          "gates": {
+            "vmPocApprovedFlag": false,
+            "hmPocVmEnv": false,
+            "probeChecked": false,
+            "hmContextCreated": false,
+            "deviceCreated": false
+          },
+          "machineChanges": "none"
+        },
+        "pocFlagOnly": {
+          "mode": "poc",
+          "status": "REFUSED",
+          "statusCode": "NOT_APPROVED",
+          "stage": "vm-poc-gate",
+          "detail": "requires both --vm-poc-approved and HM_POC_VM=1",
+          "exitCode": 2,
+          "fixture": "synthetic-test-fixture",
+          "gates": {
+            "vmPocApprovedFlag": true,
+            "hmPocVmEnv": false,
+            "probeChecked": false,
+            "hmContextCreated": false,
+            "deviceCreated": false
+          },
+          "machineChanges": "none"
+        },
+        "pocEnvOnly": {
+          "mode": "poc",
+          "status": "REFUSED",
+          "statusCode": "NOT_APPROVED",
+          "stage": "vm-poc-gate",
+          "detail": "requires both --vm-poc-approved and HM_POC_VM=1",
+          "exitCode": 2,
+          "fixture": "synthetic-test-fixture",
+          "gates": {
+            "vmPocApprovedFlag": false,
+            "hmPocVmEnv": true,
+            "probeChecked": false,
+            "hmContextCreated": false,
+            "deviceCreated": false
+          },
+          "machineChanges": "none"
+        },
+        "pocFlagEnvHostDriverAbsent": {
+          "mode": "poc",
+          "status": "REFUSED",
+          "statusCode": "NEEDS_INSTALL",
+          "stage": "probe",
+          "detail": "The HIDMaestro UMDF2 driver package is not installed on this machine.",
+          "exitCode": 3,
+          "fixture": "synthetic-test-fixture",
+          "gates": {
+            "vmPocApprovedFlag": true,
+            "hmPocVmEnv": true,
+            "probeChecked": true,
+            "hmContextCreated": false,
+            "deviceCreated": false
+          },
+          "machineChanges": "none",
+          "probe": {
+            "status": "NEEDS_INSTALL",
+            "driverInstalled": false,
+            "signatureStatus": "NotSigned",
+            "elevated": false,
+            "backend": "Umdf2"
+          }
+        }
+      }
+    },
+    "watch": {
+      "mode": "watch",
+      "observer": "read-only (counts only; no key codes, coordinates or raw reports)",
+      "durationSeconds": 2,
+      "rawInput": {
+        "registered": true,
+        "registerError": 0,
+        "keyboardEvents": 0,
+        "keyDownEvents": 0,
+        "keyUpEvents": 0,
+        "mouseButtonEvents": 0,
+        "mouseWheelEvents": 0,
+        "mouseMoveEvents": 0,
+        "hidEvents": 0,
+        "skippedEvents": 0,
+        "perDeviceKind": {}
+      },
+      "xinput": {
+        "slots": [
+          {
+            "index": 0,
+            "connectedObserved": true,
+            "connectionChanges": 0,
+            "buttonChanges": 0,
+            "axisChanges": 0,
+            "neutralSamples": 0
+          },
+          {
+            "index": 1,
+            "connectedObserved": false,
+            "connectionChanges": 0,
+            "buttonChanges": 0,
+            "axisChanges": 0,
+            "neutralSamples": 0
+          },
+          {
+            "index": 2,
+            "connectedObserved": false,
+            "connectionChanges": 0,
+            "buttonChanges": 0,
+            "axisChanges": 0,
+            "neutralSamples": 0
+          },
+          {
+            "index": 3,
+            "connectedObserved": false,
+            "connectionChanges": 0,
+            "buttonChanges": 0,
+            "axisChanges": 0,
+            "neutralSamples": 0
+          }
+        ]
+      }
+    },
+    "snapshotBefore": {
+      "os": {
+        "productName": "Windows 10 Pro",
+        "displayVersion": "22H2",
+        "currentBuild": "19045",
+        "ubr": "6456",
+        "osDescription": "Microsoft Windows 10.0.19045",
+        "osArchitecture": "X64",
+        "processArchitecture": "X64",
+        "is64BitOs": true,
+        "elevated": false
+      },
+      "programFilesHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "programDataHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "tempHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "hklmHidMaestroKeys": [],
+      "hkcuHidMaestroKeys": [],
+      "driverStoreHidMaestro": [],
+      "certificates": {
+        "my": 0,
+        "root": 0,
+        "trustedPublisher": 0,
+        "cnHIDMaestroTestCert": false
+      },
+      "services": {
+        "ViGEmBus": "not-installed",
+        "FakerInput": "not-installed",
+        "GameInputSvc": "Stopped|Manual",
+        "HIDMaestro": "not-installed",
+        "hidmaestro": "not-installed",
+        "usbip2_ude": "not-installed",
+        "libvirtualhid": "not-installed",
+        "WUDFRd": "Running|Manual"
+      },
+      "gameInputSvcStartRegistry": "Manual(3)",
+      "processes": []
+    },
+    "snapshotAfter": {
+      "os": {
+        "productName": "Windows 10 Pro",
+        "displayVersion": "22H2",
+        "currentBuild": "19045",
+        "ubr": "6456",
+        "osDescription": "Microsoft Windows 10.0.19045",
+        "osArchitecture": "X64",
+        "processArchitecture": "X64",
+        "is64BitOs": true,
+        "elevated": false
+      },
+      "programFilesHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "programDataHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "tempHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "hklmHidMaestroKeys": [],
+      "hkcuHidMaestroKeys": [],
+      "driverStoreHidMaestro": [],
+      "certificates": {
+        "my": 0,
+        "root": 0,
+        "trustedPublisher": 0,
+        "cnHIDMaestroTestCert": false
+      },
+      "services": {
+        "ViGEmBus": "not-installed",
+        "FakerInput": "not-installed",
+        "GameInputSvc": "Stopped|Manual",
+        "HIDMaestro": "not-installed",
+        "hidmaestro": "not-installed",
+        "usbip2_ude": "not-installed",
+        "libvirtualhid": "not-installed",
+        "WUDFRd": "Running|Manual"
+      },
+      "gameInputSvcStartRegistry": "Manual(3)",
+      "processes": []
+    },
+    "snapshotBeforeAfterIdentical": true,
+    "absenceProof": {
+      "programFilesHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "programDataHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "tempHidMaestro": {
+        "exists": false,
+        "entries": 0
+      },
+      "hklmHidMaestroKeys": [],
+      "hkcuHidMaestroKeys": [],
+      "driverStoreHidMaestro": [],
+      "certificates": {
+        "my": 0,
+        "root": 0,
+        "trustedPublisher": 0,
+        "cnHIDMaestroTestCert": false
+      },
+      "services": {
+        "ViGEmBus": "not-installed",
+        "FakerInput": "not-installed",
+        "GameInputSvc": "Stopped|Manual",
+        "HIDMaestro": "not-installed",
+        "hidmaestro": "not-installed",
+        "usbip2_ude": "not-installed",
+        "libvirtualhid": "not-installed",
+        "WUDFRd": "Running|Manual"
+      },
+      "gameInputSvcStartRegistry": "Manual(3)",
+      "processes": []
+    }
+  },
+  "apiFacts": {
+    "note": "Exact signatures/IDs read from the pinned fork sources; not invented.",
+    "readOnlyProbe": {
+      "signature": "public static HMProbeResult HMReadOnlyProbe.GetInfo()",
+      "file": "third-party-sources/HIDMaestro/sdk/HIDMaestro.Core/HMReadOnlyProbe.cs",
+      "line": 150
+    },
+    "runtimeOnly": {
+      "type": "HMRuntimeMode { RuntimeOnly = 0 (default), ExplicitInstall = 1 }",
+      "file": "third-party-sources/HIDMaestro/sdk/HIDMaestro.Core/HMRuntimeMode.cs",
+      "lines": "26-46"
+    },
+    "context": {
+      "ctor": "public HMContext(HMBackend backend) : this(BackendOptions(backend)) -> HMRuntimeMode.RuntimeOnly",
+      "resolveBackend": "public HMBackend ResolveBackend(HMProfile profile, HMBackend backend = HMBackend.Auto)",
+      "getProfile": "public HMProfile? GetProfile(string id)",
+      "loadDefaultProfiles": "public int LoadDefaultProfiles()",
+      "createController": "public HMController CreateController(HMProfile profile, string? identityKey, HMBackend backend)",
+      "installDriver": "public void InstallDriver()",
+      "installDriverExplicit": "public HMDriverInstallOutcome InstallDriverExplicit(HMInstallRequest request)",
+      "file": "third-party-sources/HIDMaestro/sdk/HIDMaestro.Core/HMContext.cs",
+      "lines": {
+        "ctorBackend": 98,
+        "resolveBackend": 210,
+        "installDriver": 374,
+        "installDriverExplicit": 395,
+        "getProfile": 632,
+        "loadDefaultProfiles": 698,
+        "createController": 875,
+        "dispose": 1484
+      }
+    },
+    "controller": {
+      "transportIndex": "public int TransportIndex (HMController.cs:59)",
+      "identityKey": "public string IdentityKey { get; } (HMController.cs:90)",
+      "profile": "public HMProfile Profile { get; } (HMController.cs:91)",
+      "backend": "public HMBackend Backend (HMController.cs:198)",
+      "submitState": "public void SubmitState(in HMGamepadState state) (HMController.cs:1086)",
+      "submitMouse": "public void SubmitMouse(in HMMouseState state) (HMController.cs:1873)",
+      "submitKeyboard": "public void SubmitKeyboard(HMKeyModifiers modifiers, ReadOnlySpan<HMKey> keys) (HMController.cs:1897)",
+      "dispose": "public void Dispose() (HMController.cs:2747)",
+      "rawReportApiPresentButUnused": "SubmitRawReport (HMController.cs:1620) / SubmitRawExtendedReport (1770) / SubmitConsumer / SubmitTouch / SubmitPen — never called by the harness"
+    },
+    "allowlist": {
+      "ids": [
+        "xbox-360-wired",
+        "keychron-q6",
+        "logitech-g502-hero"
+      ],
+      "file": "third-party-sources/HIDMaestro/sdk/HIDMaestro.Core/HMProfileAllowlist.cs",
+      "lines": "21-46"
+    },
+    "profiles": {
+      "xbox-360-wired": {
+        "file": "profiles/microsoft/xbox-360-wired.json",
+        "type": "gamepad",
+        "xinput": {
+          "via": "xusbCompanion"
+        },
+        "sticks": [
+          "X/Y",
+          "Rx/Ry"
+        ],
+        "triggers": [
+          "Vx",
+          "Vy"
+        ],
+        "hat": "Hat 8-way",
+        "buttons": "A,B,X,Y,LB,RB,Back,Start,stick clicks,Guide"
+      },
+      "keychron-q6": {
+        "file": "profiles/keychron/q6.json",
+        "type": "keyboard",
+        "report": "8 modifier bits + 1 reserved byte + 6-key array (64-byte keyboard interface)"
+      },
+      "logitech-g502-hero": {
+        "file": "profiles/logitech/g502-hero.json",
+        "type": "mouse",
+        "buttons": "16 in descriptor; harness contract narrows to 5 standard (Left/Right/Middle/Back/Forward)",
+        "axes": "X/Y 16-bit relative (-32767..32767), Wheel 8-bit relative (-127..127); no AC Pan usage declared (Pan is bounded in the harness and ignored by the SDK for this profile)"
+      }
+    },
+    "gamepadPackingHelpers": {
+      "standardAxes": "public static Dictionary<HMAxis, float> HMGamepadStateHelpers.StandardAxes(HMProfile profile, float leftStickX = 0.5f, float leftStickY = 0.5f, float rightStickX = 0.5f, float rightStickY = 0.5f, float leftTrigger = 0.0f, float rightTrigger = 0.0f)",
+      "file": "third-party-sources/HIDMaestro/sdk/HIDMaestro.Core/HMGamepadState.cs",
+      "line": 288
+    },
+    "lineNumberNote": "RP-01A.2 fork was not modified; exact line numbers are from the current fork snapshot in third-party-sources/HIDMaestro."
+  },
+  "vmPocDesign": {
+    "executedOnHost": false,
+    "gateOrder": [
+      "1. --vm-poc-approved AND HM_POC_VM=1 → else NOT_APPROVED (exit 2) with no probe and no HMContext",
+      "2. HMReadOnlyProbe.GetInfo(): DriverInstalled + Status READY + backend Umdf2 + x64 + no USB/IP + SignatureStatus Trusted → else NEEDS_INSTALL/INCOMPATIBLE/DRIVER_SIGNATURE_INVALID (exit 3) before HMContext",
+      "3. Elevated (SeLoadDriverPrivilege required by Windows for HID create) → else NOT_ELEVATED (exit 4) before HMContext",
+      "4. Only then: one HMContext(HMBackend.Umdf2) in RuntimeOnly"
+    ],
+    "syntheticScenario": "RuntimeOnly context; LoadDefaultProfiles() == 3 allowlisted; GetProfile(xbox-360-wired/keychron-q6/logitech-g502-hero); ResolveBackend(..., HMBackend.Umdf2); CreateController(pad/kbd/mouse with fixture keys link-poc-pad/link-poc-kbd/link-poc-mouse); check .Backend == Umdf2 and .IdentityKey; SubmitState A/B/X/Y+shoulders, sticks/triggers extrema/center, 8 d-pad directions, short press/release 120 ms (fixture timing), neutral; SubmitKeyboard keys/modifiers/6-key rollover, neutral; SubmitMouse 5 buttons, Wheel ±1, Pan ±1 (bounded, ignored by g502 descriptor), relative X/Y ±, neutral; repeated neutral; identity unchanged after neutral; Dispose controllers; recreate pad with same key → same IdentityKey/Backend; context.Dispose. Observer before/during/after (XInput connected/subtypes, PnP match counts, Raw Input counts). No SubmitRawReport, no arbitrary descriptors, no key codes/coordinates logged.",
+    "fixtureMarker": "synthetic-test-fixture"
+  },
+  "notRun": [
+    {
+      "id": "HM01",
+      "status": "PARTIAL / NOT RUN",
+      "reason": "Read-only probe portion PASS on host (NEEDS_INSTALL, snapshot identical, no writes). Full runtime process/registry trace inside LINK/Electron and with HMContext remains NOT RUN/BLOCKED until an approved disposable VM and RP-03 integration; not executed here."
+    },
+    {
+      "id": "HM02",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires approved disposable VM + explicit consent + UAC decline/retry; no install attempted on host."
+    },
+    {
+      "id": "HM03",
+      "status": "PARTIAL / NOT RUN",
+      "reason": "Build resource inventory/static checks PASS in RP-01A.1/A.2 (10 embedded resources; no USB/IP/ARM64/OpenVR); runtime catalog/signature inventory in VM NOT RUN."
+    },
+    {
+      "id": "HM04",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires installed driver + created Xbox360 wired device in approved disposable VM."
+    },
+    {
+      "id": "HM05",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires installed driver + created keyboard/mouse devices in approved disposable VM."
+    },
+    {
+      "id": "HM06",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires physical + virtual pads in approved disposable VM."
+    },
+    {
+      "id": "HM07",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires 50 revoke/regrant + 20 offer expiry + 20 profile changes in approved disposable VM."
+    },
+    {
+      "id": "HM08",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires real device/observer loop in approved disposable VM."
+    },
+    {
+      "id": "HM09",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires second HIDMaestro consumer + physical devices in approved disposable VM."
+    },
+    {
+      "id": "HM10",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires clean install/reinstall/repair/upgrade/rollback/reboot in approved disposable VM."
+    },
+    {
+      "id": "HM11",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires policy-blocked/wrong-arch scenarios in approved disposable VM."
+    },
+    {
+      "id": "HM12",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires 120 min sustained run in approved disposable VM."
+    },
+    {
+      "id": "HM13",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires install + offline runtime test in approved disposable VM."
+    },
+    {
+      "id": "HM14",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires installed DeviceHost/IPC from RP-03 and VM tests."
+    },
+    {
+      "id": "HM15",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Requires VM snapshot before/after install/uninstall; read-only snapshot method validated on host only."
+    },
+    {
+      "id": "A01",
+      "status": "PARTIAL / NOT RUN",
+      "reason": "Pin/source/hash inventory recorded in RP-01A.1/A.2; signed-package signtool /kp /v and catalog chain not verified (no signed package; no signtool invocation)."
+    },
+    {
+      "id": "A02",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Clean Win10 22H2 x64 and Win11 x64 disposable VM lanes require owner consent for machine changes."
+    },
+    {
+      "id": "A03",
+      "status": "PARTIAL / NOT RUN",
+      "reason": "x64 UMDF2-only build resource inventory verified statically (no USB/IP/OpenVR/ARM64 resources); runtime UMDF2-only device creation NOT RUN."
+    },
+    {
+      "id": "A04",
+      "status": "BLOCKED",
+      "reason": "Production signing/trusted publisher route not established; unsigned build; self-signed test cert not acceptable for users."
+    },
+    {
+      "id": "A05",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Device enumeration of created virtual devices in approved disposable VM required."
+    },
+    {
+      "id": "A06",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Real input correctness against created devices/observer in approved disposable VM required."
+    },
+    {
+      "id": "A07",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Standard games without SDK — physical/disposable VM pins required."
+    },
+    {
+      "id": "A08",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Physical + two virtual pads — VM/physical hardware required."
+    },
+    {
+      "id": "A09",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Lifecycle 50 neutral/re-grant cycles + 20 offer expiry in approved VM."
+    },
+    {
+      "id": "A10",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Crash/timeout matrix requires installed driver + DeviceHost/RP-03."
+    },
+    {
+      "id": "A11",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "No-input-escape matrix requires installed driver + focus/session tests in approved VM."
+    },
+    {
+      "id": "A12",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Privileged local IPC requires RP-03 DeviceHost."
+    },
+    {
+      "id": "A13",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Coexistence requires installed driver + second consumer + VM."
+    },
+    {
+      "id": "A14",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "120 min health under GameInputSvc requires approved VM/hardware."
+    },
+    {
+      "id": "A15",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Latency measurements require full pipeline and approved hardware."
+    },
+    {
+      "id": "A16",
+      "status": "BLOCKED / NOT RUN",
+      "reason": "Install/uninstall rollback against VM snapshot not run; only read-only snapshot equality on host verified."
+    },
+    {
+      "id": "A17",
+      "status": "FAIL (inherited) / NOT RUN",
+      "reason": "Byte-for-byte reproducibility of native DLL/EXE and Core remains FAIL from RP-01A.1; release build metadata/SBOM not yet production-ready."
+    }
+  ],
+  "openBlockers": [
+    "Disposable VM consent (L1 Win10 22H2 x64 19045 and L2 Win11 x64 supported build) with explicit approval for driver install, self-signed test certificate/trust-store change, snapshot before/after and rollback — required to run HM02-HM15/A01-A17 and the harness poc mode. Not requested/granted automatically.",
+    "Production signing / trusted publisher route (A04) remains BLOCKED: unsigned build; no free trusted signing route confirmed; test cert CN=HIDMaestroTestCert is not acceptable for users; owner decision on signing/budget/identity needed.",
+    "Legal/provenance sign-off for the 3 allowlisted profiles + xusb-companion model and Microsoft.Windows.SDK.NET.Ref/WinRT.Runtime redistribution terms remains NOT VERIFIED (RP-01A.1/A.2).",
+    "Non-deterministic build (A17) inherited FAIL; deterministic flags/limitation decision required before release.",
+    "Shared-component uninstall/coexistence (HM09/A13/A16): upstream uninstall removes shared components; LINK must not call HMUninstall.Run/RemoveAllVirtualControllers(Everything).",
+    "Windows 10 22H2 disposable VM POC and Windows 11 POC not run; GameInputSvc on host is Stopped|Manual and must not be changed by LINK.",
+    "Harness poc path compiled and statically reviewed only; no VM execution yet (cannot claim runtime driver proof)."
+  ],
+  "nextSteps": {
+    "stageTracker": "RP-01A.3 L0/read-only complete; VM/runtime POC BLOCKED pending owner decision.",
+    "nextStage": "RP-01B — stable Session/Turn/Offer/Grant/Seat/Device/Transport model (mock/state-machine tests can proceed without driver; do not mark driver gates passed).",
+    "parallelOwnerDecisions": [
+      "Request VM-only POC consent (snapshot + trust-store change + driver install in disposable VM)",
+      "Production signing route decision",
+      "Legal review of allowlist profiles/model and Microsoft runtimepack"
+    ],
+    "vmRunbookArtifact": "docs/RP-01A_POC_RU.md §VM runbook"
+  }
+}

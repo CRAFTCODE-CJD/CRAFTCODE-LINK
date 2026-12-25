@@ -1,0 +1,46 @@
+{
+  "os": {
+    "productName": "Windows 10 Pro",
+    "displayVersion": "22H2",
+    "currentBuild": "19045",
+    "ubr": "2965",
+    "osDescription": "Microsoft Windows 10.0.19045",
+    "osArchitecture": "X64",
+    "processArchitecture": "X64",
+    "is64BitOs": true,
+    "elevated": true
+  },
+  "programFilesHidMaestro": {
+    "exists": false,
+    "entries": 0
+  },
+  "programDataHidMaestro": {
+    "exists": false,
+    "entries": 0
+  },
+  "tempHidMaestro": {
+    "exists": false,
+    "entries": 0
+  },
+  "hklmHidMaestroKeys": [],
+  "hkcuHidMaestroKeys": [],
+  "driverStoreHidMaestro": [],
+  "certificates": {
+    "my": 0,
+    "root": 0,
+    "trustedPublisher": 0,
+    "cnHIDMaestroTestCert": false
+  },
+  "services": {
+    "ViGEmBus": "not-installed",
+    "FakerInput": "not-installed",
+    "GameInputSvc": "not-installed",
+    "HIDMaestro": "not-installed",
+    "hidmaestro": "not-installed",
+    "usbip2_ude": "not-installed",
+    "libvirtualhid": "not-installed",
+    "WUDFRd": "Stopped|Manual"
+  },
+  "gameInputSvcStartRegistry": "unknown",
+  "processes": []
+}

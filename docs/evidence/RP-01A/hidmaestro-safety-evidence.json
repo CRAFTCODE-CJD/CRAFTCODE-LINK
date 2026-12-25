@@ -1,0 +1,214 @@
+{
+  "schema": "rp01a-hidmaestro-safety-evidence-v1",
+  "capturedAtUtc": "2026-12-23T17:34:47Z",
+  "stage": "RP-01A.2",
+  "result": "PASS (static audit + runtime-only fork + offline unit tests + read-only probe smoke); runtime/install/VM gates NOT RUN/BLOCKED",
+  "scope": "Static safety audit of pinned HIDMaestro 2.4.2 (commit 17f87c8c9124943d4c3ca96e86848c240f4d2036), runtime-only fork changes in third-party-sources/HIDMaestro, x64 UMDF2-only build with HMSkipArm64=true, HMSkipUsbip=true, HMSkipOpenVr=true, HMRuntimeProfileAllowlist=true in a temp copy. No driver, certificate, service, registry, trust-store or package was installed/changed; no built binary or installer was run except the read-only probe smoke and the offline test executable (injected fakes, no real HMContext). No commit/push/publication.",
+  "host": {
+    "os": "Windows 10 Pro 22H2 10.0.19045.6456 x64",
+    "processElevated": false,
+    "observedGameInputSvcBeforeAfter": "Stopped|Manual (untouched; upstream HMContext prewarm would have run sc.exe config/start on this state)",
+    "portableDotnet": "C:/Users/Admin/AppData/Local/Temp/opencode/dotnet10 (.NET SDK 10.0.405 / runtime 10.0.16)",
+    "portableWdk": "C:/Users/Admin/AppData/Local/Temp/opencode/wdk-nuget/microsoft.windows.wdk.x64.10.0.26100.6584/c",
+    "nugetCache": "C:/Users/Admin/AppData/Local/Temp/opencode/nuget-packages"
+  },
+  "forkDelta": {
+    "baselineManifest": "docs/evidence/RP-01A/hidmaestro-source-SHA256SUMS.txt",
+    "baselinePinnedCommit": "17f87c8c9124943d4c3ca96e86848c240f4d2036",
+    "forkSnapshotPath": "third-party-sources/HIDMaestro",
+    "changed": [
+      "scripts/build_all.cmd",
+      "sdk/HIDMaestro.Core/HIDMaestro.Core.csproj",
+      "sdk/HIDMaestro.Core/HMContext.cs",
+      "sdk/HIDMaestro.Core/Internal/AssemblyInfo.cs",
+      "sdk/HIDMaestro.Core/Internal/DeviceOrchestrator.cs"
+    ],
+    "added": [
+      "sdk/HIDMaestro.Core/HMContextRuntimeServices.cs",
+      "sdk/HIDMaestro.Core/HMDriverStatusException.cs",
+      "sdk/HIDMaestro.Core/HMProfileAllowlist.cs",
+      "sdk/HIDMaestro.Core/HMReadOnlyProbe.cs",
+      "sdk/HIDMaestro.Core/HMRuntimeMode.cs",
+      "sdk/HIDMaestro.SafetyTests/HIDMaestro.SafetyTests.csproj",
+      "sdk/HIDMaestro.SafetyTests/Program.cs"
+    ],
+    "deleted": [],
+    "patch": "docs/evidence/RP-01A/hidmaestro-fork.patch",
+    "patchBytes": 77864,
+    "patchSha256": "8867f9999ff50e0fe62a841e264faaa37bfaeae88e7712b548e01e68abf15a5e"
+  },
+  "build": {
+    "command": "cmd.exe /c scripts\\build_all.cmd (from C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\hidmaestro-242-safety-build copy of the fork)",
+    "env": {
+      "HMSkipArm64": "true",
+      "HMSkipUsbip": "true",
+      "HMSkipOpenVr": "true",
+      "HMRuntimeProfileAllowlist": "true",
+      "HM_WDK_ROOT": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\wdk-nuget\\microsoft.windows.wdk.x64.10.0.26100.6584\\c",
+      "HM_STAMP_TIME": "2026-12-23T20:05",
+      "DOTNET_ROOT": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\dotnet10",
+      "DOTNET_CLI_HOME": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\dotnet-home",
+      "NUGET_PACKAGES": "C:\\Users\\Admin\\AppData\\Local\\Temp\\opencode\\nuget-packages",
+      "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+      "DOTNET_NOLOGO": "1"
+    },
+    "exitCode": 0,
+    "warnings": 0,
+    "errors": 0,
+    "log": "C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-safety-build.log",
+    "logBytes": 4952,
+    "logSha256": "9435747c34ffcd036607511c92bd9f6db7fdc8999eb825e58a2b0ae9215d6eac",
+    "kernelGen": "4 files, 0 programs, 0 state programs, 0 layout sets",
+    "note": "OpenVR build was skipped (not in log; no build/openvr directory); no usbip download/prepare ran. Native binaries remain non-byte-reproducible with upstream scripts (hashes differ between runs; expected)."
+  },
+  "artifacts": [
+    {
+      "pathInBuildDir": "build/HIDMaestro.dll",
+      "bytes": 136192,
+      "sha256": "7285a167c5c3f1b6027561718769197cb51c963adabac1f8558adfcaa65dee1f",
+      "authenticode": "NotSigned",
+      "note": "UMDF2 x64 minidriver; unchanged upstream native source"
+    },
+    {
+      "pathInBuildDir": "build/HMXInput.dll",
+      "bytes": 120832,
+      "sha256": "2dc671558b2aa65afd691d273df378a4c74489355f6d7ae11bdc0a3280828b1c",
+      "authenticode": "NotSigned",
+      "note": "XUSB companion; unchanged upstream native source"
+    },
+    {
+      "pathInBuildDir": "build/hidmaestro.inf",
+      "bytes": 4816,
+      "sha256": "b53984af9ba508d3a8140ed51ca7d28c64cde5f24f352228eb525119d24081d4",
+      "note": "DriverVer = 12/23/2026,2.4.2.2005"
+    },
+    {
+      "pathInBuildDir": "build/hidmaestro_xusb.inf",
+      "bytes": 5207,
+      "sha256": "f86a4c73a325b11942ac9d1bf18901484001e2cdc53fcd1c0b11ae2f4f39a797",
+      "note": "DriverVer = 12/23/2026,2.4.2.2005"
+    },
+    {
+      "pathInBuildDir": "build/hmswd.exe",
+      "bytes": 148480,
+      "sha256": "b55e8fb7ce9f8b1d4d6fe04e7f2f7a126b7b6091ea224fdaa574e584ccad0baf",
+      "authenticode": "NotSigned",
+      "note": "SWD helper; unmodified upstream source"
+    },
+    {
+      "pathInBuildDir": "sdk/HIDMaestro.Core/bin/Release/net10.0-windows10.0.26100.0/HIDMaestro.Core.dll",
+      "bytes": 3259392,
+      "sha256": "a956d8631744bf05caad823bb3066c6d9b53b62b2ce4c9fd3b72c66988d40275",
+      "authenticode": "NotSigned",
+      "note": "Fork Core with runtime-only mode, read-only probe, allowlist and 10 embedded resources"
+    },
+    {
+      "pathInBuildDir": "sdk/HIDMaestro.Core/bin/Release/net10.0-windows10.0.26100.0/HIDMaestro.Core.deps.json",
+      "bytes": 1099,
+      "sha256": "01983293d84d37fc1e1ed07eab7e2b2463507c8fba50bdf098f41651c4256b7c",
+      "note": "still declares runtimepack Microsoft.Windows.SDK.NET.Ref/10.0.26100.57"
+    }
+  ],
+  "embeddedResources": {
+    "total": 10,
+    "names": [
+      "HIDMaestro.Models.xusb-companion.json",
+      "HIDMaestro.Native.x64.HIDMaestro.dll",
+      "HIDMaestro.Native.x64.HMXInput.dll",
+      "HIDMaestro.Native.x64.hidmaestro.inf",
+      "HIDMaestro.Native.x64.hidmaestro_xusb.inf",
+      "HIDMaestro.Native.x64.hmswd.exe",
+      "HIDMaestro.Profiles.g502-hero.json",
+      "HIDMaestro.Profiles.q6.json",
+      "HIDMaestro.Profiles.xbox-360-wired.json",
+      "HIDMaestro.Resources.THIRD-PARTY-NOTICES.txt"
+    ],
+    "profiles": ["keychron-q6", "logitech-g502-hero", "xbox-360-wired"],
+    "models": ["xusb-companion (required by xbox-360-wired UMDF2 XUSB companion presentation)"],
+    "openVrResources": 0,
+    "arm64Resources": 0,
+    "usbipResources": 0,
+    "otherProfilesOrModels": 0,
+    "hmBuildInfo": "DriverArchitectures=X64; UsbipArchitectures=; HasOpenVrDriver=False; IsComplete=False"
+  },
+  "unitTests": {
+    "command": "dotnet run -c Release --project sdk\\HIDMaestro.SafetyTests\\HIDMaestro.SafetyTests.csproj (same env flags, temp build copy)",
+    "exitCode": 0,
+    "passed": 17,
+    "failed": 0,
+    "log": "C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-safety-tests.log",
+    "logBytes": 1822,
+    "logSha256": "2688f5ee2b62a761670163905820891df2b693910ebb8349818195e2b0393007",
+    "isolation": "No real HMContext is constructed: HMContext is built via the internal constructor with injected fake IHMContextRuntimeServices; probe logic is evaluated from plain HMProbeSnapshot values. lease/setup/teardown static seams are replaced with tracking throwing delegates and asserted 0 calls. Only embedded-resource profile loading and CPU profile building run.",
+    "cases": [
+      "probe_no_driver_is_NEEDS_INSTALL",
+      "probe_outdated_driver_is_NEEDS_INSTALL",
+      "probe_installed_untrusted_is_DRIVER_SIGNATURE_INVALID",
+      "probe_installed_trusted_is_READY",
+      "probe_arm64_is_INCOMPATIBLE",
+      "probe_usbip_backend_is_INCOMPATIBLE",
+      "probe_capabilities_reflect_allowlist",
+      "allowlist_exact_ids_and_rejections",
+      "constructor_runtime_only_starts_no_prewarm_or_probe",
+      "constructor_explicit_install_runs_injected_prewarm_only",
+      "create_runtime_only_missing_driver_typed_no_lease_setup_or_claim",
+      "create_runtime_only_signature_invalid_typed",
+      "create_runtime_only_incompatible_typed",
+      "create_runtime_only_non_allowlisted_rejected_before_probe",
+      "install_driver_runtime_only_refused_without_changes",
+      "install_explicit_requires_consent_and_never_runs_in_runtime_only",
+      "load_profiles_from_directory_disabled_in_runtime_only"
+    ]
+  },
+  "readOnlyProbeSmoke": {
+    "command": "HIDMaestro.SafetyTests.exe --probe",
+    "exitCode": 0,
+    "log": "C:/Users/Admin/AppData/Local/Temp/opencode/hidmaestro-242-real-probe.log",
+    "logBytes": 1198,
+    "logSha256": "cd260291a01a88e1b683c36a000c455738be601278926c3df3301f7aa4a60f6d",
+    "output": {
+      "Backend": "Umdf2",
+      "SdkVersion": "2.4.2.0",
+      "Architecture": "X64",
+      "ArchitectureSupported": true,
+      "DriverInstalled": false,
+      "InstalledDriverVersion": null,
+      "EmbeddedDriverVersion": "2.4.2.2005",
+      "DriverOutdated": false,
+      "SignatureStatus": "NotSigned",
+      "TestCertificateInTrustedStores": false,
+      "CanInstallDriver": true,
+      "Elevated": false,
+      "Status": "NEEDS_INSTALL",
+      "NeedsInstall": true,
+      "HasUmdf2Driver": true,
+      "HasUsbipTransport": false,
+      "HasOpenVrDriver": false,
+      "AllowedProfiles": ["xbox-360-wired", "keychron-q6", "logitech-g502-hero"],
+      "GamepadSupported": true,
+      "KeyboardSupported": true,
+      "MouseSupported": true,
+      "Reason": "The HIDMaestro UMDF2 driver package is not installed."
+    },
+    "beforeAfterSnapshotIdentical": true,
+    "snapshot": {
+      "programFilesHidMaestro": false,
+      "programDataHidMaestro": false,
+      "hklmHidMaestroKeys": [],
+      "hkcuHidMaestroKeys": [],
+      "driverStore": [],
+      "certs": {"My": [], "Root": [], "TrustedPublisher": []},
+      "gameInputSvc": "Stopped|Manual",
+      "tempHidMaestro": false,
+      "processes": []
+    }
+  },
+  "checksNotRun": [
+    "Real HMContext constructor/CreateController process+registry trace on the host (deliberately not executed; only injected-seam unit tests + read-only probe smoke). HM01 full process/registry trace remains for RP-01A.3 in an approved disposable VM.",
+    "Installing driver/certificate/service/package, pnputil, signtool sign/verify, catalog generation: NOT RUN (forbidden by RP-01A.2 constraints).",
+    "Runtime driver/device tests HM02-HM15 / A01-A17: NOT RUN/BLOCKED (need owner consent for disposable VM and trust-store change).",
+    "Windows 11 and clean machine without dev tools: NOT RUN.",
+    "Production signing / trusted publisher route: BLOCKED (no free trusted signing route established; unsigned build).",
+    "Upstream test probes/regression battery (default HMContext semantics changed to runtime-only): NOT RUN; upstream probe source may need ExplicitInstall/updated expectations if ever built."
+  ]
+}

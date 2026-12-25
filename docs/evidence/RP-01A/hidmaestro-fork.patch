@@ -1,0 +1,1643 @@
+diff --git a/scripts/build_all.cmd b/scripts/build_all.cmd
+--- a/scripts/build_all.cmd
++++ b/scripts/build_all.cmd
+@@ -9,6 +9,10 @@
+ ::   HMSkipArm64=true  x64 only: no ARM64 driver, companion or SWD helper,
+ ::                     and no ARM64 usbip-win2 host controller in the SDK.
+ ::   HMSkipUsbip=true  no USB/IP transport in the SDK.
++::   HMSkipOpenVr=true no OpenVR driver is built or embedded (CRAFTCODE-LINK fork).
++::   HMRuntimeProfileAllowlist=true
++::                     only the three allowlisted profiles are embedded
++::                     (CRAFTCODE-LINK fork).
+ ::
+ :: Every INF of both architectures is stamped with one time, taken here
+ :: (stamp_inf.ps1). A caller can set HM_STAMP_TIME, yyyy-MM-ddTHH:mm, to
+@@ -26,8 +30,10 @@
+     call "%~dp0build_companion.cmd" %%A
+     if errorlevel 1 exit /b 1
+ )
+-call "%~dp0build_openvr.cmd"
+-if errorlevel 1 exit /b 1
++if /i not "%HMSkipOpenVr%"=="true" (
++    call "%~dp0build_openvr.cmd"
++    if errorlevel 1 exit /b 1
++)
+ 
+ :: One pass. The SDK embeds the payload its PackResources target stages in
+ :: the same build.
+diff --git a/sdk/HIDMaestro.Core/HIDMaestro.Core.csproj b/sdk/HIDMaestro.Core/HIDMaestro.Core.csproj
+--- a/sdk/HIDMaestro.Core/HIDMaestro.Core.csproj
++++ b/sdk/HIDMaestro.Core/HIDMaestro.Core.csproj
+@@ -49,6 +49,15 @@
+   <PropertyGroup>
+     <_HMWithArm64 Condition="'$(HMSkipArm64)' != 'true'">true</_HMWithArm64>
+     <_HMWithUsbip Condition="'$(HMSkipUsbip)' != 'true'">true</_HMWithUsbip>
++    <!-- CRAFTCODE-LINK fork build switches:
++         HMSkipOpenVr=true               no OpenVR payload is staged or embedded.
++         HMRuntimeProfileAllowlist=true  only the three allowlisted profiles
++                                         (xbox-360-wired, keychron-q6,
++                                         logitech-g502-hero), their required
++                                         xusb-companion model, and no other
++                                         profile/model are embedded. -->
++    <_HMWithOpenVr Condition="'$(HMSkipOpenVr)' != 'true'">true</_HMWithOpenVr>
++    <_HMRuntimeProfileAllowlist Condition="'$(HMRuntimeProfileAllowlist)' == 'true'">true</_HMRuntimeProfileAllowlist>
+     <_HMUsbipArchs>x64</_HMUsbipArchs>
+     <_HMUsbipArchs Condition="'$(_HMWithArm64)' == 'true'">x64,arm64</_HMUsbipArchs>
+     <_HMResources>$(MSBuildThisFileDirectory)Resources\</_HMResources>
+@@ -130,7 +139,8 @@
+          resources\...), and the flat HIDMaestro.Resources.* namespace
+          stays collision-free. -->
+     <_HMVr Include="$(HMBuildDir)openvr\hidmaestro\**\*"
+-           Exclude="$(HMBuildDir)openvr\hidmaestro\**\*.lib;$(HMBuildDir)openvr\hidmaestro\**\*.exp;$(HMBuildDir)openvr\hidmaestro\**\*.pdb">
++           Exclude="$(HMBuildDir)openvr\hidmaestro\**\*.lib;$(HMBuildDir)openvr\hidmaestro\**\*.exp;$(HMBuildDir)openvr\hidmaestro\**\*.pdb"
++           Condition="'$(_HMWithOpenVr)' == 'true'">
+       <StagedPath>$(_HMResources)vr\%(RecursiveDir)%(Filename)%(Extension)</StagedPath>
+       <LogicalName>HIDMaestro.VR.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+     </_HMVr>
+@@ -229,11 +239,23 @@
+          profiles but refuses to create them on that backend. Consumers
+          check HMProfile.RequiresUsbipBackend against
+          HMBuildInfo.UsbipArchitectures. -->
++    <!-- CRAFTCODE-LINK fork: HMRuntimeProfileAllowlist=true embeds exactly
++         the three runtime-allowlisted profiles and no other profile or
++         model. The full upstream catalog stays available for a build
++         without that flag. -->
++    <HMProfileJson Include="..\..\profiles\microsoft\xbox-360-wired.json;..\..\profiles\keychron\q6.json;..\..\profiles\logitech\g502-hero.json"
++                   Condition="'$(_HMRuntimeProfileAllowlist)' == 'true'" />
+     <HMProfileJson Include="..\..\profiles\**\*.json"
+-                   Exclude="..\..\profiles\schema.json;..\..\profiles\scraped_descriptors.json;..\..\profiles\linux-kernel-fixed-descriptors.json;..\..\profiles\models\**" />
++                   Exclude="..\..\profiles\schema.json;..\..\profiles\scraped_descriptors.json;..\..\profiles\linux-kernel-fixed-descriptors.json;..\..\profiles\models\**"
++                   Condition="'$(_HMRuntimeProfileAllowlist)' != 'true'" />
+     <!-- Named models: never read as profiles, and embedded under a logical
+-         name of their own. -->
+-    <HMModelJson Include="..\..\profiles\models\**\*.json" />
++         name of their own. The LINK allowlist build embeds only the
++         xusb-companion model that xbox-360-wired needs for its UMDF2 XUSB
++         companion presentation; the other 8 models stay excluded. -->
++    <HMModelJson Include="..\..\profiles\models\xusb-companion.json"
++                 Condition="'$(_HMRuntimeProfileAllowlist)' == 'true'" />
++    <HMModelJson Include="..\..\profiles\models\**\*.json"
++                 Condition="'$(_HMRuntimeProfileAllowlist)' != 'true'" />
+     <EmbeddedResource Include="@(HMProfileJson)">
+       <LogicalName>HIDMaestro.Profiles.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+       <Link>Profiles\%(RecursiveDir)%(Filename)%(Extension)</Link>
+diff --git a/sdk/HIDMaestro.Core/HMContext.cs b/sdk/HIDMaestro.Core/HMContext.cs
+--- a/sdk/HIDMaestro.Core/HMContext.cs
++++ b/sdk/HIDMaestro.Core/HMContext.cs
+@@ -51,6 +51,8 @@
+ public sealed class HMContext : IDisposable
+ {
+     private readonly object _lock = new();
++    private readonly HMRuntimeMode _mode;
++    private readonly IHMContextRuntimeServices _services;
+     private readonly Dictionary<int, HMController> _controllers = new();
+     // Slots a create in flight has taken, so two threads creating at once
+     // never pick the same one.
+@@ -83,83 +85,81 @@
+     /// in the consumer's think-time budget. Failures are silently
+     /// swallowed: if the warm-up couldn't stage for some reason, the
+     /// foreground InstallDriver path will retry it.</para></summary>
+-    public HMContext() : this(HMBackend.Auto) { }
++    public HMContext() : this(new HMContextOptions()) { }
+ 
+     /// <summary>Create a new SDK context whose creates default to
+     /// <paramref name="backend"/>, and whose <see cref="InstallDriver"/> and
+     /// <see cref="IsDriverInstalled"/> answer for that backend.
+     /// <see cref="HMBackend.Auto"/> is what <see cref="HMContext()"/> gives.
+-    /// A create's own backend argument overrides the context's.</summary>
++    /// A create's own backend argument overrides the context's.
++    /// This constructor uses <see cref="HMRuntimeMode.RuntimeOnly"/>.</summary>
+     /// <exception cref="ArgumentOutOfRangeException"><paramref name="backend"/>
+     /// is not one of the three values.</exception>
+-    public HMContext(HMBackend backend)
++    public HMContext(HMBackend backend) : this(BackendOptions(backend)) { }
++
++    private static HMContextOptions BackendOptions(HMBackend backend)
+     {
+         if (backend is not (HMBackend.Auto or HMBackend.Umdf2 or HMBackend.Usbip))
+             throw new ArgumentOutOfRangeException(nameof(backend));
+-        Backend = backend;
+-        // T28: fan out independent prewarm tasks in parallel. The original
+-        // serial sequence was: Sha256Hex → EnsureExtracted → LoadEmbedded →
+-        // IsDriverInstalled → PrewarmGameInputService, taking ~150-250 ms
+-        // total on a cold launch. Splitting into independent threads lets
+-        // CPU-bound (Sha256, JSON parse) overlap with I/O-bound (filesystem
+-        // staging dir creation, the GameInputSvc query). Saves 50-100 ms in worst
+-        // case where the consumer's foreground InstallDriver fires before
+-        // prewarm completes. Catches per-task so one failure doesn't kill
+-        // the rest.
++        return new HMContextOptions { Backend = backend };
++    }
++
++    /// <summary>Create a context with explicit options. The default mode is
++    /// <see cref="HMRuntimeMode.RuntimeOnly"/>: no background prewarm, no
++    /// owner claim, no staging, no certificate or service change and no
++    /// automatic driver install from <see cref="CreateController"/>. Only a
++    /// separate elevated installer that the local user consented to may
++    /// choose <see cref="HMRuntimeMode.ExplicitInstall"/>.</summary>
++    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
++    /// <exception cref="ArgumentOutOfRangeException">A backend or mode value is invalid.</exception>
++    public HMContext(HMContextOptions options) : this(options, HMDefaultContextRuntimeServices.Instance) { }
++
++    internal HMContext(HMContextOptions options, IHMContextRuntimeServices services)
++    {
++        if (options == null) throw new ArgumentNullException(nameof(options));
++        if (services == null) throw new ArgumentNullException(nameof(services));
++        if (options.Backend is not (HMBackend.Auto or HMBackend.Umdf2 or HMBackend.Usbip))
++            throw new ArgumentOutOfRangeException(nameof(options), "The backend is not one of the three values.");
++        if (options.Mode is not (HMRuntimeMode.RuntimeOnly or HMRuntimeMode.ExplicitInstall))
++            throw new ArgumentOutOfRangeException(nameof(options), "The runtime mode is not valid.");
++        Backend = options.Backend;
++        _mode = options.Mode;
++        _services = services;
++
++        // RuntimeOnly (the default) starts no task at all: the constructor
++        // touches no file, registry key, named pipe, certificate store or
++        // service. Upstream prewarm runs only in ExplicitInstall mode, which
++        // exists for a separate consented installer.
++        if (_mode == HMRuntimeMode.RuntimeOnly)
++        {
++            Prewarmed = System.Threading.Tasks.Task.CompletedTask;
++            return;
++        }
++
++        // ExplicitInstall keeps the upstream warm-up: hashing/staging the
++        // embedded payload (with owner claim) when a deploy is coming,
++        // parsing the catalog, and prewarming GameInputSvc. Each task
++        // catches its own failures.
+         var staging = System.Threading.Tasks.Task.Run(() =>
+         {
+-            try { _ = Internal.EmbeddedManifest.Sha256Hex; } catch { }
+-            // The backend InstallDriver installs decides what to stage. It is
+-            // read here, off the constructor's thread: on a machine that
+-            // refuses the package it reads the driver store.
+-            bool installsDriver = false;
+-            try
+-            {
+-                installsDriver = backend == HMBackend.Umdf2
+-                    || (backend == HMBackend.Auto && Internal.BackendSelection.Machine == HMBackend.Umdf2);
+-            }
+-            catch { }
+-            // Only a deploy reads the staged payload. On a machine already
+-            // running this build's driver, InstallDriver takes the fast path
+-            // and never touches it, so the prewarm stages (and hashes) the
+-            // payload only when a deploy is coming. Staging needs elevation;
+-            // a non-elevated context skips it here and fails nothing.
+-            // On a machine whose Windows will not install the driver, nothing
+-            // is staged and no owner claim is taken for it.
+-            try
+-            {
+-                if (installsDriver &&
+-                    HMBuildInfo.Carries(HMPayload.Driver, System.Runtime.InteropServices.RuntimeInformation.OSArchitecture) &&
+-                    !Internal.DriverBuilder.WillTakeFastPath() &&
+-                    !Internal.DriverDeploy.SigningStopsDeploy())
+-                {
+-                    // Staging needs this process's owner claim. It is taken
+-                    // here, holding no lock, through the removal gate, which
+-                    // waits for a removal another process runs. While this
+-                    // process runs a removal itself it takes no claim, and
+-                    // nothing is staged in the removal's wake.
+-                    if (Internal.MachineClaims.TryEnsureOwner())
+-                        Internal.DriverBuilder.EnsureExtracted();
+-                }
+-            }
+-            catch { }
+-            if (installsDriver)
+-                try { Internal.DriverBuilder.IsDriverInstalled(); } catch { }
++            try { _services.PrewarmStaging(Backend); } catch { }
+         });
+         var catalog = System.Threading.Tasks.Task.Run(() =>
+         {
+-            try { _ = Internal.ProfileDatabase.LoadEmbedded(); } catch { }
++            try { _services.PrewarmCatalog(); } catch { }
+         });
+         var service = System.Threading.Tasks.Task.Run(() =>
+         {
+-            // GameInputSvc serves the controllers of both backends: WGI and
+-            // GameInput read a USB/IP pad through it as they read a UMDF2
+-            // one.
+-            try { Internal.DeviceOrchestrator.PrewarmGameInputService(); }
+-            catch { }
++            try { _services.PrewarmGameInputService(); } catch { }
+         });
+         Prewarmed = System.Threading.Tasks.Task.WhenAll(staging, catalog, service);
+     }
++
++    /// <summary>The runtime mode this context was created with.</summary>
++    public HMRuntimeMode Mode => _mode;
++
++    /// <summary>True for the default mode, which never installs or repairs the driver.</summary>
++    public bool IsRuntimeOnly => _mode == HMRuntimeMode.RuntimeOnly;
+ 
+     /// <summary>Completes when the constructor's warm-up tasks have all
+     /// ended. Each catches its own failures, so it never faults.
+@@ -212,6 +212,15 @@
+         if (profile == null) throw new ArgumentNullException(nameof(profile));
+         ThrowIfDisposed();
+         ThrowIfNotDeployable(profile);
++        if (_mode == HMRuntimeMode.RuntimeOnly)
++        {
++            if (!HMProfileAllowlist.IsAllowed(profile.Id))
++                throw new HMProfileNotAllowedException(profile.Id);
++            var requested = Internal.BackendSelection.Requested(backend, Backend);
++            if (requested == HMBackend.Usbip || profile.Inner.RequiresUsbipBackend)
++                throw new HMDriverStatusException(HMDriverStatus.Incompatible, HMBackend.Usbip,
++                    "USB/IP is not supported in runtime-only mode; only the allowlisted UMDF2 profiles are available.");
++        }
+         return ResolveFor(profile, backend);
+     }
+ 
+@@ -352,6 +361,8 @@
+     /// directory for its child processes that it cannot protect. Also thrown
+     /// when another program held the deploy lock for ten minutes or the
+     /// staging lock for two.</exception>
++    /// <exception cref="HMInstallNotAllowedException">The context is in the
++    /// default <see cref="HMRuntimeMode.RuntimeOnly"/> mode. Nothing is changed.</exception>
+     /// <exception cref="HMPayloadMissingException">This build carries no
+     /// driver, or no USB/IP transport, for this machine's architecture.</exception>
+     /// <exception cref="HMDriverSigningException">The context was built with
+@@ -363,6 +374,46 @@
+     public void InstallDriver()
+     {
+         ThrowIfDisposed();
++        if (_mode != HMRuntimeMode.ExplicitInstall)
++            throw new HMInstallNotAllowedException(
++                "Driver installation is disabled in runtime-only mode. A dedicated elevated installer must create " +
++                "HMContext with HMRuntimeMode.ExplicitInstall and call InstallDriverExplicit with an HMInstallRequest carrying ExplicitUserConsent=true.");
++        InstallDriverCore();
++    }
++
++    /// <summary>
++    /// Explicit install boundary for a separate elevated installer. The
++    /// context must have been created with <see cref="HMRuntimeMode.ExplicitInstall"/>
++    /// and <paramref name="request"/> must carry <see cref="HMInstallRequest.ExplicitUserConsent"/>.
++    /// Nothing here is called by the constructor or by
++    /// <see cref="CreateController"/>. Only the UMDF2 backend is accepted by
++    /// this fork; USB/IP is excluded.
++    /// </summary>
++    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
++    /// <exception cref="HMInstallNotAllowedException">The context is runtime-only,
++    /// explicit consent is missing, or the backend is not allowed. Nothing is changed.</exception>
++    public HMDriverInstallOutcome InstallDriverExplicit(HMInstallRequest request)
++    {
++        if (request == null) throw new ArgumentNullException(nameof(request));
++        ThrowIfDisposed();
++        if (_mode != HMRuntimeMode.ExplicitInstall)
++            throw new HMInstallNotAllowedException(
++                "InstallDriverExplicit requires a context created with HMRuntimeMode.ExplicitInstall; runtime-only contexts never install.");
++        if (!request.ExplicitUserConsent)
++            throw new HMInstallNotAllowedException(
++                "HMInstallRequest.ExplicitUserConsent is false; no driver install is started without explicit local user consent.");
++        if (request.Backend != HMBackend.Umdf2 || InstallBackend != HMBackend.Umdf2)
++            throw new HMDriverStatusException(HMDriverStatus.Incompatible, request.Backend,
++                "Only the UMDF2 backend can be installed by this fork; USB/IP is excluded.");
++        if (!Internal.BackendSelection.ProcessElevated)
++            throw new UnauthorizedAccessException("Installing the HIDMaestro UMDF2 driver requires an elevated process.");
++        InstallDriverCore();
++        return LastDriverInstall
++            ?? throw new InvalidOperationException("The HIDMaestro driver install did not record an outcome.");
++    }
++
++    private void InstallDriverCore()
++    {
+         if (InstallBackend == HMBackend.Usbip)
+         {
+             InstallUsbipDriver();
+@@ -618,6 +669,9 @@
+     {
+         if (profilesDir == null) throw new ArgumentNullException(nameof(profilesDir));
+         ThrowIfDisposed();
++        if (_mode == HMRuntimeMode.RuntimeOnly)
++            throw new InvalidOperationException(
++                "Loading profile directories is disabled in runtime-only mode; only the embedded allowlisted profiles are available.");
+         if (!Directory.Exists(profilesDir))
+             throw new DirectoryNotFoundException($"Profiles directory not found: {profilesDir}");
+ 
+@@ -644,7 +698,10 @@
+     public int LoadDefaultProfiles()
+     {
+         ThrowIfDisposed();
+-        return Add(ProfileDatabase.LoadEmbedded());
++        var db = ProfileDatabase.LoadEmbedded();
++        if (_mode == HMRuntimeMode.RuntimeOnly)
++            return Add(db, p => HMProfileAllowlist.IsAllowed(p.Id));
++        return Add(db);
+     }
+ 
+     /// <summary>The path of a profile file's id as the file spells it, read
+@@ -662,7 +719,7 @@
+     /// loaded from another file is refused, and one loaded from the same
+     /// file, as when the catalog loads twice, is the same profile and adds
+     /// nothing.</summary>
+-    private int Add(ProfileDatabase db)
++    private int Add(ProfileDatabase db, Func<ControllerProfile, bool>? filter = null)
+     {
+         int added = 0;
+         lock (_lock)
+@@ -672,6 +729,7 @@
+                     _loadIssues.Add(issue);
+             foreach (var inner in db.All)
+             {
++                if (filter != null && !filter(inner)) continue;
+                 string source = inner.SourceFile ?? inner.Id;
+                 if (_profileSources.TryGetValue(inner.Id, out var earlier))
+                 {
+@@ -853,6 +911,15 @@
+         {
+             throw Internal.ProfileDefects.ToProfileException(profile.Inner, e);
+         }
++
++        // Runtime-only gate: allowlist, backend and read-only driver
++        // readiness are checked before any lease, claim, registry write,
++        // service action or device creation. The default context never
++        // installs or repairs the driver.
++        var runtimeOnly = _mode == HMRuntimeMode.RuntimeOnly;
++        if (runtimeOnly)
++            ThrowIfRuntimeOnlyNotReady(profile, backend);
++
+         // The backend, checked against the profile and the machine: an
+         // unsupported profile, an explicit UMDF2 request where Windows does
+         // not install the driver and a payload this build lacks all refuse
+@@ -890,8 +957,9 @@
+         // process, before this create claims anything: a keyless program
+         // restarted after a crash gets its index and identity back, and a
+         // program that only creates composites clears what a killed one
+-        // left as well.
+-        Internal.OwnerSweep.SessionSweepOnce();
++        // left as well. Runtime-only creates do no maintenance sweep.
++        if (!runtimeOnly)
++            Internal.OwnerSweep.SessionSweepOnce();
+ 
+         // From the lease to the last write of the controller's entry, so the
+         // exit handler never deletes the record of a create in flight
+@@ -906,8 +974,29 @@
+         // under LockRecursionPolicy.SupportsRecursion, a writer waiting or
+         // not (ReaderWriterLockSlim.TryEnterReadLockCore).
+         Internal.OwnerSweep.CreateGate.EnterReadLock();
+-        try { return CreateUnderLease(slot, profile, presented, identityKey, resolved); }
++        try { return CreateUnderLease(slot, profile, presented, identityKey, resolved, runtimeOnly); }
+         finally { Internal.OwnerSweep.CreateGate.ExitReadLock(); }
++    }
++
++    /// <summary>The runtime-only preflight: allowlist, no USB/IP, and the
++    /// read-only driver probe must say Ready. Throws a typed
++    /// <see cref="HMDriverStatusException"/> (NEEDS_INSTALL, INCOMPATIBLE or
++    /// DRIVER_SIGNATURE_INVALID) before any machine-wide action.</summary>
++    private void ThrowIfRuntimeOnlyNotReady(HMProfile profile, HMBackend backend)
++    {
++        if (!HMProfileAllowlist.IsAllowed(profile.Id))
++            throw new HMProfileNotAllowedException(profile.Id);
++        var requested = Internal.BackendSelection.Requested(backend, Backend);
++        if (requested == HMBackend.Usbip || profile.Inner.RequiresUsbipBackend)
++            throw new HMDriverStatusException(HMDriverStatus.Incompatible, HMBackend.Usbip,
++                "USB/IP is not supported in runtime-only mode; only the allowlisted UMDF2 profiles are available.");
++        var info = _services.Probe();
++        if (info.Status != HMDriverStatus.Ready)
++            throw new HMDriverStatusException(info.Status, HMBackend.Umdf2,
++                info.Reason ?? "The HIDMaestro UMDF2 driver is not ready.");
++        if (info.Backend != HMBackend.Umdf2)
++            throw new HMDriverStatusException(HMDriverStatus.Incompatible, info.Backend,
++                "The resolved backend is not the UMDF2 backend supported by runtime-only mode.");
+     }
+ 
+     /// <summary>The create's steps that act on the machine: the lease, the
+@@ -920,7 +1009,7 @@
+     internal static Action<int, string?> TeardownDevices = Internal.DeviceOrchestrator.TeardownController;
+     internal static Action<HMController>? AfterControllerBuilt;
+ 
+-    private HMController CreateUnderLease(int slot, HMProfile profile, HMProfile presented, string? identityKey, HMBackend backend)
++    private HMController CreateUnderLease(int slot, HMProfile profile, HMProfile presented, string? identityKey, HMBackend backend, bool runtimeOnly = false)
+     {
+         bool usbip = backend == HMBackend.Usbip;
+         // A USB/IP create opens the host controller for its lease's census
+@@ -959,7 +1048,9 @@
+             {
+                 // The parent's ID arrives as soon as the parent exists, so a
+                 // start that fails after it is torn down by that ID below.
+-                instanceId = SetupDevices(lease.TransportIndex, profile.Inner, lease.Identity, id => instanceId = id);
++                instanceId = runtimeOnly
++                    ? Internal.DeviceOrchestrator.SetupControllerRuntimeOnly(lease.TransportIndex, profile.Inner, lease.Identity, id => instanceId = id)
++                    : SetupDevices(lease.TransportIndex, profile.Inner, lease.Identity, id => instanceId = id);
+                 setUp = true;
+                 if (instanceId != null)
+                     Internal.MachineClaims.SetControllerValue(lease.Identity.Token, "InstanceId", instanceId);
+diff --git a/sdk/HIDMaestro.Core/Internal/AssemblyInfo.cs b/sdk/HIDMaestro.Core/Internal/AssemblyInfo.cs
+--- a/sdk/HIDMaestro.Core/Internal/AssemblyInfo.cs
++++ b/sdk/HIDMaestro.Core/Internal/AssemblyInfo.cs
+@@ -87,3 +87,5 @@
+ // The profile check tool in the release ZIP runs a profile's programs on the
+ // interpreter to measure them (tools\HIDMaestroProfileCheck).
+ [assembly: InternalsVisibleTo("HIDMaestroProfileCheck")]
++// CRAFTCODE-LINK fork: offline safety tests with injected seams (no OS writes).
++[assembly: InternalsVisibleTo("HIDMaestro.SafetyTests")]
+diff --git a/sdk/HIDMaestro.Core/Internal/DeviceOrchestrator.cs b/sdk/HIDMaestro.Core/Internal/DeviceOrchestrator.cs
+--- a/sdk/HIDMaestro.Core/Internal/DeviceOrchestrator.cs
++++ b/sdk/HIDMaestro.Core/Internal/DeviceOrchestrator.cs
+@@ -2208,12 +2208,25 @@
+         // The read side of the gate the background phantom cleanup takes for
+         // writing: creates run together, the cleanup never during one.
+         OwnerSweep.CreateGate.EnterReadLock();
+-        try { return SetupControllerCore(controllerIndex, profile, identity, created); }
++        try { return SetupControllerCore(controllerIndex, profile, identity, created, runtimeOnly: false); }
+         finally { OwnerSweep.CreateGate.ExitReadLock(); }
+     }
+ 
++    /// <summary>Runtime-only create path: skips the session maintenance sweep,
++    /// GameInputSvc configuration/start and the automatic driver deploy gate.
++    /// The driver must already be installed, current and trusted (checked
++    /// read-only again here); nothing is installed, staged, claimed for
++    /// install or changed in a service.</summary>
++    internal static string? SetupControllerRuntimeOnly(
++        int controllerIndex, ControllerProfile profile, DeviceIdentity? identity, Action<string>? created)
++    {
++        OwnerSweep.CreateGate.EnterReadLock();
++        try { return SetupControllerCore(controllerIndex, profile, identity, created, runtimeOnly: true); }
++        finally { OwnerSweep.CreateGate.ExitReadLock(); }
++    }
++
+     private static string? SetupControllerCore(
+-        int controllerIndex, ControllerProfile profile, DeviceIdentity? identity, Action<string>? created)
++        int controllerIndex, ControllerProfile profile, DeviceIdentity? identity, Action<string>? created, bool runtimeOnly)
+     {
+         if (profile == null) throw new ArgumentNullException(nameof(profile));
+         if (controllerIndex < 0) throw new ArgumentOutOfRangeException(nameof(controllerIndex));
+@@ -2283,11 +2296,14 @@
+         // while the process exits would run none. HMContext's own call,
+         // before the gate, has already started it.
+         using (var _ts = new TimingScope(controllerIndex, profile.Id, "0.ghost_cleanup"))
+-            OwnerSweep.SessionSweepOnce();
++        {
++            if (!runtimeOnly) OwnerSweep.SessionSweepOnce();
++        }
+ 
+         using (var _ts = new TimingScope(controllerIndex, profile.Id, "0.gameinput_svc"))
+         {
+-            EnsureGameInputService();
++            // Runtime-only never configures or starts GameInputSvc.
++            if (!runtimeOnly) EnsureGameInputService();
+             ApplyGameInputMapping(controllerIndex, profile);
+         }
+ 
+@@ -2306,8 +2322,24 @@
+         using (var _ts = new TimingScope(controllerIndex, profile.Id, "2.driver_install_check"))
+         {
+             var driverSw = Stopwatch.StartNew();
+-            bool deployed = DriverDeploy.EnsureForCreate(identity.Token);
+-            LogDiag($"    driver install check (deployed={deployed}) in {driverSw.ElapsedMilliseconds}ms");
++            bool deployed = false;
++            if (runtimeOnly)
++            {
++                // No deploy, no upgrade, no lock: re-check read-only that the
++                // installed UMDF2 package is present and not older than this
++                // build. A mismatch throws a typed status before PnP work.
++                var installed = DriverDeploy.InstalledDriver();
++                var embedded = DriverDeploy.EmbeddedDriver();
++                bool xusbPresent = DriverDeploy.InstalledStamps("hidmaestro_xusb.inf").Count > 0;
++                if (installed == null || installed.Value.CompareTo(embedded) < 0 || !xusbPresent)
++                    throw new HMDriverStatusException(HMDriverStatus.NeedsInstall, HMBackend.Umdf2,
++                        "The HIDMaestro UMDF2 driver package is missing or older than this build; runtime-only create never installs it.");
++            }
++            else
++            {
++                deployed = DriverDeploy.EnsureForCreate(identity.Token);
++            }
++            LogDiag($"    driver install check (deployed={deployed}, runtimeOnly={runtimeOnly}) in {driverSw.ElapsedMilliseconds}ms");
+         }
+ 
+         // ── Step 3: create device(s) ────────────────────────────────────
+diff --git a/sdk/HIDMaestro.Core/HMContextRuntimeServices.cs b/sdk/HIDMaestro.Core/HMContextRuntimeServices.cs
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.Core/HMContextRuntimeServices.cs
+@@ -0,0 +1,63 @@
++using System;
++using System.Runtime.InteropServices;
++using HIDMaestro.Internal;
++
++namespace HIDMaestro;
++
++/// <summary>
++/// Side-effect seams of <see cref="HMContext"/>. The default implementation
++/// runs the upstream prewarm only when the context was built with
++/// <see cref="HMRuntimeMode.ExplicitInstall"/>; the runtime-only default
++/// never calls these. Tests inject a fake implementation so constructor and
++/// gate behaviour can be verified without touching the machine.
++/// </summary>
++internal interface IHMContextRuntimeServices
++{
++    HMProbeResult Probe();
++    void PrewarmStaging(HMBackend backend);
++    void PrewarmCatalog();
++    void PrewarmGameInputService();
++}
++
++internal sealed class HMDefaultContextRuntimeServices : IHMContextRuntimeServices
++{
++    internal static readonly HMDefaultContextRuntimeServices Instance = new();
++
++    public HMProbeResult Probe() => HMReadOnlyProbe.GetInfo();
++
++    public void PrewarmStaging(HMBackend backend)
++    {
++        _ = EmbeddedManifest.Sha256Hex;
++        bool installsDriver = false;
++        try
++        {
++            installsDriver = backend == HMBackend.Umdf2
++                || (backend == HMBackend.Auto && BackendSelection.Machine == HMBackend.Umdf2);
++        }
++        catch { }
++        try
++        {
++            if (installsDriver &&
++                HMBuildInfo.Carries(HMPayload.Driver, RuntimeInformation.OSArchitecture) &&
++                !DriverBuilder.WillTakeFastPath() &&
++                !DriverDeploy.SigningStopsDeploy())
++            {
++                if (MachineClaims.TryEnsureOwner())
++                    DriverBuilder.EnsureExtracted();
++            }
++        }
++        catch { }
++        if (installsDriver)
++            try { DriverBuilder.IsDriverInstalled(); } catch { }
++    }
++
++    public void PrewarmCatalog()
++    {
++        try { _ = ProfileDatabase.LoadEmbedded(); } catch { }
++    }
++
++    public void PrewarmGameInputService()
++    {
++        try { DeviceOrchestrator.PrewarmGameInputService(); } catch { }
++    }
++}
+diff --git a/sdk/HIDMaestro.Core/HMDriverStatusException.cs b/sdk/HIDMaestro.Core/HMDriverStatusException.cs
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.Core/HMDriverStatusException.cs
+@@ -0,0 +1,90 @@
++using System;
++
++namespace HIDMaestro;
++
++/// <summary>The readiness of the UMDF2 driver for a runtime-only create.</summary>
++public enum HMDriverStatus
++{
++    /// <summary>The installed, current, trusted UMDF2 driver may be used.</summary>
++    Ready = 0,
++
++    /// <summary>No HIDMaestro UMDF2 driver is installed, or the installed one is older than this build.</summary>
++    NeedsInstall = 1,
++
++    /// <summary>The build, OS architecture or backend cannot run here (for example ARM64 or USB/IP).</summary>
++    Incompatible = 2,
++
++    /// <summary>A driver package is installed, but its catalog is not trusted by Windows.</summary>
++    DriverSignatureInvalid = 3,
++}
++
++/// <summary>
++/// A runtime-only create refused before any machine-wide work because the
++/// driver is not ready. <see cref="Status"/> and <see cref="StatusCode"/> are
++/// one of <c>NEEDS_INSTALL</c>, <c>INCOMPATIBLE</c> or
++/// <c>DRIVER_SIGNATURE_INVALID</c>. Nothing was installed, staged, claimed,
++/// written to the registry or changed in a service.
++/// </summary>
++public class HMDriverStatusException : InvalidOperationException
++{
++    internal HMDriverStatusException(HMDriverStatus status, HMBackend backend, string detail)
++        : base($"{HMProbeResult.StatusCodeOf(status)}: {detail}")
++    {
++        Status = status;
++        Backend = backend;
++        Detail = detail;
++    }
++
++    /// <summary>The typed readiness status.</summary>
++    public HMDriverStatus Status { get; }
++
++    /// <summary>The backend the failed request resolved to.</summary>
++    public HMBackend Backend { get; }
++
++    /// <summary>Human-readable detail, safe to log (no paths, keys or certificates).</summary>
++    public string Detail { get; }
++
++    /// <summary><c>NEEDS_INSTALL</c>, <c>INCOMPATIBLE</c> or <c>DRIVER_SIGNATURE_INVALID</c>.</summary>
++    public string StatusCode => HMProbeResult.StatusCodeOf(Status);
++}
++
++/// <summary>
++/// A driver install or other machine-changing install action was attempted
++/// outside <see cref="HMRuntimeMode.ExplicitInstall"/>, or without the
++/// explicit consent flag on <see cref="HMInstallRequest"/>. Nothing was
++/// changed.
++/// </summary>
++public sealed class HMInstallNotAllowedException : InvalidOperationException
++{
++    internal HMInstallNotAllowedException(string message) : base(message) { }
++}
++
++/// <summary>A profile outside <see cref="HMProfileAllowlist"/> was requested in runtime-only mode.</summary>
++public sealed class HMProfileNotAllowedException : InvalidOperationException
++{
++    internal HMProfileNotAllowedException(string profileId)
++        : base($"Profile '{profileId}' is not in the runtime-only allowlist ({string.Join(", ", HMProfileAllowlist.AllowedProfileIds)}).")
++    {
++        ProfileId = profileId;
++    }
++
++    /// <summary>The refused profile ID.</summary>
++    public string ProfileId { get; }
++}
++
++/// <summary>
++/// Explicit request for the separate elevated driver install path. Every
++/// field must be set deliberately by the installer UI after local user
++/// consent; the default request carries no consent and is refused.
++/// </summary>
++public sealed class HMInstallRequest
++{
++    /// <summary>The backend to install. Only <see cref="HMBackend.Umdf2"/> is permitted by this fork.</summary>
++    public HMBackend Backend { get; init; } = HMBackend.Umdf2;
++
++    /// <summary>Set true only after the local user explicitly consented to the machine change.</summary>
++    public bool ExplicitUserConsent { get; init; }
++
++    /// <summary>Optional opaque reference to the local consent record (never a secret).</summary>
++    public string? ConsentReference { get; init; }
++}
+diff --git a/sdk/HIDMaestro.Core/HMProfileAllowlist.cs b/sdk/HIDMaestro.Core/HMProfileAllowlist.cs
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.Core/HMProfileAllowlist.cs
+@@ -0,0 +1,47 @@
++using System;
++using System.Collections.Generic;
++
++namespace HIDMaestro;
++
++/// <summary>
++/// The profile allowlist of this CRAFTCODE-LINK fork. Only these three
++/// profiles are embedded by a build made with
++/// <c>HMRuntimeProfileAllowlist=true</c> and only these can be loaded or
++/// created in <see cref="HMRuntimeMode.RuntimeOnly"/>.
++///
++/// <para>The pin and provenance review are in
++/// <c>docs/RP-01A_HIDMAESTRO_SOURCE_RU.md</c> §3.2: the upstream catalog has
++/// 344 profiles, including 11 USB/IP-only profiles and 26 profiles whose
++/// descriptors match GPL-3.0/UNKNOWN scraped sources. None of those are in
++/// this allowlist. The three entries here were selected in RP-01A.1 as the
++/// approved Xbox 360 wired pad, keyboard and relative mouse targets and do
++/// not match the scraped GPL/UNKNOWN descriptor set; a public release still
++/// needs the legal sign-off recorded in RP-01A.2.</para>
++/// </summary>
++public static class HMProfileAllowlist
++{
++    /// <summary>Xbox 360 Controller (Wired) — <c>profiles/microsoft/xbox-360-wired.json</c>.</summary>
++    public const string Xbox360Wired = "xbox-360-wired";
++
++    /// <summary>Keychron Q6 keyboard — <c>profiles/keychron/q6.json</c>.</summary>
++    public const string Keyboard = "keychron-q6";
++
++    /// <summary>Logitech G502 HERO relative mouse — <c>profiles/logitech/g502-hero.json</c>.</summary>
++    public const string RelativeMouse = "logitech-g502-hero";
++
++    private static readonly string[] s_allowed = { Xbox360Wired, Keyboard, RelativeMouse };
++    private static readonly IReadOnlyList<string> s_allowedView = Array.AsReadOnly(s_allowed);
++
++    /// <summary>The exact profile IDs this fork allows at runtime, in a stable order.</summary>
++    public static IReadOnlyList<string> AllowedProfileIds => s_allowedView;
++
++    /// <summary>True when <paramref name="profileId"/> is one of the allowlisted IDs (ordinal, case-insensitive).</summary>
++    public static bool IsAllowed(string? profileId)
++    {
++        if (string.IsNullOrEmpty(profileId)) return false;
++        foreach (string id in s_allowed)
++            if (string.Equals(id, profileId, StringComparison.OrdinalIgnoreCase))
++                return true;
++        return false;
++    }
++}
+diff --git a/sdk/HIDMaestro.Core/HMReadOnlyProbe.cs b/sdk/HIDMaestro.Core/HMReadOnlyProbe.cs
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.Core/HMReadOnlyProbe.cs
+@@ -0,0 +1,359 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using System.Runtime.InteropServices;
++using System.Security.Cryptography.X509Certificates;
++using HIDMaestro.Internal;
++
++namespace HIDMaestro;
++
++/// <summary>How Windows currently judges an installed driver package's catalog.</summary>
++public enum HMSignatureStatus
++{
++    /// <summary>No installed catalog, or the catalog has no signature.</summary>
++    NotSigned = 0,
++
++    /// <summary>The installed catalogs verify under Windows' trust policy in both normal and driver mode.</summary>
++    Trusted = 1,
++
++    /// <summary>A catalog is present, but Windows does not trust its signer.</summary>
++    Untrusted = 2,
++
++    /// <summary>The trust check could not be completed.</summary>
++    Unknown = 3,
++}
++
++/// <summary>
++/// Read-only description of the HIDMaestro runtime on this machine. Produced
++/// by <see cref="HMReadOnlyProbe.GetInfo"/> without constructing an
++/// <see cref="HMContext"/>, taking an owner claim, staging or signing files,
++/// changing the GameInputSvc service, or writing to the registry or disk.
++/// </summary>
++public sealed class HMProbeResult
++{
++    /// <summary>The backend Auto resolves to for this build and machine.</summary>
++    public HMBackend Backend { get; init; }
++
++    /// <summary>HIDMaestro.Core assembly version.</summary>
++    public string SdkVersion { get; init; } = "";
++
++    /// <summary>This process's OS architecture ("X64" or "Arm64").</summary>
++    public string Architecture { get; init; } = "";
++
++    /// <summary>True when this build carries the UMDF2 driver for the OS architecture.</summary>
++    public bool ArchitectureSupported { get; init; }
++
++    /// <summary>True when both HIDMaestro UMDF2 driver packages are present in the driver store.</summary>
++    public bool DriverInstalled { get; init; }
++
++    /// <summary>The newest installed hidmaestro.inf DriverVer, or null when none is installed.</summary>
++    public string? InstalledDriverVersion { get; init; }
++
++    /// <summary>The DriverVer of the embedded hidmaestro.inf.</summary>
++    public string EmbeddedDriverVersion { get; init; } = "";
++
++    /// <summary>True when the installed driver is older than this build, or one package is missing.</summary>
++    public bool DriverOutdated { get; init; }
++
++    /// <summary>Read-only Windows trust verdict for the installed driver catalogs.</summary>
++    public HMSignatureStatus SignatureStatus { get; init; }
++
++    /// <summary>
++    /// Read-only check whether CN=HIDMaestroTestCert is present in both
++    /// LocalMachine\Root and LocalMachine\TrustedPublisher. Informational:
++    /// it never changes either store and is not a production trust proof.
++    /// </summary>
++    public bool TestCertificateInTrustedStores { get; init; }
++
++    /// <summary>True when Windows on this machine would install the HIDMaestro driver package (signing policy).</summary>
++    public bool CanInstallDriver { get; init; }
++
++    /// <summary>True when the current process is elevated.</summary>
++    public bool Elevated { get; init; }
++
++    /// <summary>The typed readiness status for runtime-only creates.</summary>
++    public HMDriverStatus Status { get; init; }
++
++    /// <summary><c>READY</c>, <c>NEEDS_INSTALL</c>, <c>INCOMPATIBLE</c> or <c>DRIVER_SIGNATURE_INVALID</c>.</summary>
++    public string StatusCode => StatusCodeOf(Status);
++
++    /// <summary>True when <see cref="Status"/> is <see cref="HMDriverStatus.NeedsInstall"/>.</summary>
++    public bool NeedsInstall => Status == HMDriverStatus.NeedsInstall;
++
++    /// <summary>True when this build carries the UMDF2 driver for x64.</summary>
++    public bool HasUmdf2Driver { get; init; }
++
++    /// <summary>True when this build carries the USB/IP transport (false in the LINK fork build).</summary>
++    public bool HasUsbipTransport { get; init; }
++
++    /// <summary>True when this build carries the OpenVR driver (false when built with HMSkipOpenVr=true).</summary>
++    public bool HasOpenVrDriver { get; init; }
++
++    /// <summary>The runtime allowlisted profile IDs.</summary>
++    public IReadOnlyList<string> AllowedProfiles { get; init; } = HMProfileAllowlist.AllowedProfileIds;
++
++    /// <summary>True when the Xbox 360 wired profile is allowlisted.</summary>
++    public bool GamepadSupported { get; init; }
++
++    /// <summary>True when the keyboard profile is allowlisted.</summary>
++    public bool KeyboardSupported { get; init; }
++
++    /// <summary>True when the relative mouse profile is allowlisted.</summary>
++    public bool MouseSupported { get; init; }
++
++    /// <summary>Short safe explanation of a non-Ready status; null when Ready.</summary>
++    public string? Reason { get; init; }
++
++    internal static string StatusCodeOf(HMDriverStatus status) => status switch
++    {
++        HMDriverStatus.Ready => "READY",
++        HMDriverStatus.NeedsInstall => "NEEDS_INSTALL",
++        HMDriverStatus.Incompatible => "INCOMPATIBLE",
++        HMDriverStatus.DriverSignatureInvalid => "DRIVER_SIGNATURE_INVALID",
++        _ => "UNKNOWN",
++    };
++}
++
++/// <summary>
++/// The inputs to the pure probe evaluation. Every member is a value already
++/// read without changing the machine.
++/// </summary>
++internal readonly record struct HMProbeSnapshot(
++    Architecture OsArchitecture,
++    HMBackend MachineBackend,
++    bool BuildCarriesDriverForArch,
++    bool BuildCarriesUsbip,
++    bool BuildCarriesOpenVr,
++    string SdkVersion,
++    string EmbeddedDriverVersion,
++    string? InstalledDriverVersion,
++    bool DriverInstalled,
++    bool DriverOutdated,
++    HMSignatureStatus SignatureStatus,
++    bool TestCertificateInTrustedStores,
++    bool CanInstallDriver,
++    bool Elevated);
++
++/// <summary>
++/// Read-only probe for normal LINK startup and health checks. Call
++/// <see cref="GetInfo"/> instead of constructing an <see cref="HMContext"/>.
++/// </summary>
++public static class HMReadOnlyProbe
++{
++    /// <summary>
++    /// Read-only machine snapshot. No <see cref="HMContext"/> is created, no
++    /// claim or staging is taken, no certificate is generated or imported,
++    /// no service is configured or started, nothing is downloaded, and no
++    /// registry or file is written.
++    /// </summary>
++    public static HMProbeResult GetInfo() => Evaluate(ReadOnlySnapshot());
++
++    /// <summary>Pure evaluation of a snapshot; no OS access. Used by tests.</summary>
++    internal static HMProbeResult Evaluate(HMProbeSnapshot s)
++    {
++        string archName = s.OsArchitecture.ToString();
++        bool archOk = s.BuildCarriesDriverForArch && s.OsArchitecture == Architecture.X64;
++        HMBackend resolved = s.MachineBackend;
++        HMDriverStatus status;
++        string? reason;
++
++        if (s.OsArchitecture != Architecture.X64)
++        {
++            status = HMDriverStatus.Incompatible;
++            reason = $"This runtime-only build supports x64 only; OS architecture is {archName}.";
++        }
++        else if (!s.BuildCarriesDriverForArch)
++        {
++            status = HMDriverStatus.Incompatible;
++            reason = "This build carries no UMDF2 driver for x64.";
++        }
++        else if (resolved == HMBackend.Usbip)
++        {
++            status = HMDriverStatus.Incompatible;
++            reason = "The USB/IP backend is not supported in runtime-only mode.";
++        }
++        else if (!s.DriverInstalled || string.IsNullOrEmpty(s.InstalledDriverVersion))
++        {
++            status = HMDriverStatus.NeedsInstall;
++            reason = "The HIDMaestro UMDF2 driver package is not installed.";
++        }
++        else if (s.DriverOutdated)
++        {
++            status = HMDriverStatus.NeedsInstall;
++            reason = $"The installed HIDMaestro UMDF2 driver ({s.InstalledDriverVersion}) is older than this build ({s.EmbeddedDriverVersion}) or incomplete.";
++        }
++        else if (s.SignatureStatus == HMSignatureStatus.Trusted)
++        {
++            status = HMDriverStatus.Ready;
++            reason = null;
++        }
++        else
++        {
++            status = HMDriverStatus.DriverSignatureInvalid;
++            reason = $"The installed HIDMaestro driver catalog is not trusted ({s.SignatureStatus}).";
++        }
++
++        return new HMProbeResult
++        {
++            Backend = resolved,
++            SdkVersion = s.SdkVersion,
++            Architecture = archName,
++            ArchitectureSupported = archOk,
++            DriverInstalled = s.DriverInstalled,
++            InstalledDriverVersion = s.InstalledDriverVersion,
++            EmbeddedDriverVersion = s.EmbeddedDriverVersion,
++            DriverOutdated = s.DriverOutdated,
++            SignatureStatus = s.SignatureStatus,
++            TestCertificateInTrustedStores = s.TestCertificateInTrustedStores,
++            CanInstallDriver = s.CanInstallDriver,
++            Elevated = s.Elevated,
++            Status = status,
++            HasUmdf2Driver = s.BuildCarriesDriverForArch,
++            HasUsbipTransport = s.BuildCarriesUsbip,
++            HasOpenVrDriver = s.BuildCarriesOpenVr,
++            GamepadSupported = HMProfileAllowlist.IsAllowed(HMProfileAllowlist.Xbox360Wired),
++            KeyboardSupported = HMProfileAllowlist.IsAllowed(HMProfileAllowlist.Keyboard),
++            MouseSupported = HMProfileAllowlist.IsAllowed(HMProfileAllowlist.RelativeMouse),
++            Reason = reason,
++        };
++    }
++
++    private static HMProbeSnapshot ReadOnlySnapshot()
++    {
++        Architecture arch = RuntimeInformation.OSArchitecture;
++        bool carriesDriver = HMBuildInfo.DriverArchitectures.Contains(arch);
++        bool carriesX64 = HMBuildInfo.DriverArchitectures.Contains(Architecture.X64);
++        bool carriesUsbip = HMBuildInfo.UsbipArchitectures.Count > 0;
++        bool carriesOpenVr = HMBuildInfo.HasOpenVrDriver;
++
++        HMBackend backend;
++        try { backend = BackendSelection.Machine; }
++        catch { backend = carriesX64 ? HMBackend.Umdf2 : HMBackend.Usbip; }
++
++        string embeddedVersion = "";
++        try { embeddedVersion = DriverDeploy.EmbeddedDriver().Version.ToString(); } catch { }
++
++        string? installedVersion = null;
++        bool installed = false;
++        bool outdated = false;
++        try
++        {
++            var mainStamps = DriverDeploy.InstalledStamps("hidmaestro.inf");
++            var xusbStamps = DriverDeploy.InstalledStamps("hidmaestro_xusb.inf");
++            if (mainStamps.Count > 0)
++                installedVersion = MaxVersion(mainStamps).ToString();
++            installed = mainStamps.Count > 0 && xusbStamps.Count > 0;
++            if (installed && installedVersion != null)
++            {
++                var embedded = DriverDeploy.EmbeddedStamp("hidmaestro.inf");
++                var newest = MaxStamp(mainStamps);
++                outdated = newest.CompareTo(embedded) < 0;
++            }
++        }
++        catch { }
++
++        HMSignatureStatus signature = installed ? CheckInstalledCatalogTrust() : HMSignatureStatus.NotSigned;
++        bool testCertTrusted = IsTestCertificateInTrustedStores();
++        bool canInstall = false;
++        try { canInstall = DriverSigningPolicy.Status.CanInstallDriver; } catch { }
++        bool elevated = false;
++        try { elevated = BackendSelection.ProcessElevated; } catch { }
++
++        return new HMProbeSnapshot(
++            arch,
++            backend,
++            carriesDriver,
++            carriesUsbip,
++            carriesOpenVr,
++            typeof(HMReadOnlyProbe).Assembly.GetName().Version?.ToString() ?? "unknown",
++            embeddedVersion,
++            installedVersion,
++            installed,
++            outdated,
++            signature,
++            testCertTrusted,
++            canInstall,
++            elevated);
++    }
++
++    private static Version MaxVersion(List<DriverDeploy.DriverStamp> stamps)
++    {
++        DriverDeploy.DriverStamp best = stamps[0];
++        for (int i = 1; i < stamps.Count; i++)
++            if (stamps[i].CompareTo(best) > 0) best = stamps[i];
++        return best.Version;
++    }
++
++    private static DriverDeploy.DriverStamp MaxStamp(List<DriverDeploy.DriverStamp> stamps)
++    {
++        DriverDeploy.DriverStamp best = stamps[0];
++        for (int i = 1; i < stamps.Count; i++)
++            if (stamps[i].CompareTo(best) > 0) best = stamps[i];
++        return best;
++    }
++
++    private static HMSignatureStatus CheckInstalledCatalogTrust()
++    {
++        try
++        {
++            string? mainCat = FindInstalledCatalog("hidmaestro.inf", "hidmaestro.cat");
++            string? xusbCat = FindInstalledCatalog("hidmaestro_xusb.inf", "hidmaestro_xusb.cat");
++            if (mainCat == null || xusbCat == null) return HMSignatureStatus.NotSigned;
++
++            int mainPlain = DriverSigningPolicy.Verify(mainCat, driverMode: false);
++            int mainDriver = DriverSigningPolicy.Verify(mainCat, driverMode: true);
++            int xusbPlain = DriverSigningPolicy.Verify(xusbCat, driverMode: false);
++            int xusbDriver = DriverSigningPolicy.Verify(xusbCat, driverMode: true);
++            if (mainPlain == 0 && mainDriver == 0 && xusbPlain == 0 && xusbDriver == 0)
++                return HMSignatureStatus.Trusted;
++            if (IsNoSignature(mainPlain) || IsNoSignature(xusbPlain)
++                || IsNoSignature(mainDriver) || IsNoSignature(xusbDriver))
++                return HMSignatureStatus.NotSigned;
++            return HMSignatureStatus.Untrusted;
++        }
++        catch
++        {
++            return HMSignatureStatus.Unknown;
++        }
++    }
++
++    private static bool IsNoSignature(int hr) =>
++        hr is unchecked((int)0x800B0100) // TRUST_E_NOSIGNATURE
++            or unchecked((int)0x800B0003) // TRUST_E_SUBJECT_FORM_UNKNOWN
++            or unchecked((int)0x800B0001); // TRUST_E_PROVIDER_UNKNOWN
++
++    private static string? FindInstalledCatalog(string infName, string catName)
++    {
++        string repo = Path.Combine(
++            Environment.GetFolderPath(Environment.SpecialFolder.System),
++            "DriverStore", "FileRepository");
++        if (!Directory.Exists(repo)) return null;
++        foreach (string dir in Directory.EnumerateDirectories(repo, infName + "_*"))
++        {
++            string cat = Path.Combine(dir, catName);
++            if (File.Exists(cat)) return cat;
++        }
++        return null;
++    }
++
++    private static bool IsTestCertificateInTrustedStores()
++    {
++        try
++        {
++            return StoreHasTestCert(StoreName.Root) && StoreHasTestCert(StoreName.TrustedPublisher);
++        }
++        catch { return false; }
++    }
++
++    private static bool StoreHasTestCert(StoreName name)
++    {
++        using var store = new X509Store(name, StoreLocation.LocalMachine);
++        store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
++        foreach (var cert in store.Certificates)
++            using (cert)
++                if (string.Equals(cert.Subject, "CN=" + DriverBuilder.CertFriendlyName, StringComparison.Ordinal))
++                    return true;
++        return false;
++    }
++}
+diff --git a/sdk/HIDMaestro.Core/HMRuntimeMode.cs b/sdk/HIDMaestro.Core/HMRuntimeMode.cs
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.Core/HMRuntimeMode.cs
+@@ -0,0 +1,46 @@
++using System;
++
++namespace HIDMaestro;
++
++/// <summary>
++/// How an <see cref="HMContext"/> treats machine-wide driver installation and
++/// repair.
++///
++/// <para><see cref="RuntimeOnly"/> is the default of every constructor. In
++/// this mode the context creates no background prewarm task, takes no owner
++/// claim, stages no embedded payload, generates no certificate, does not
++/// change the GameInputSvc service or its start type, and never installs or
++/// upgrades a driver from <c>CreateController</c>. A create requires the
++/// allowlisted profile and an already installed, current, trusted UMDF2
++/// driver; otherwise it throws <see cref="HMDriverStatusException"/> with
++/// <see cref="HMDriverStatus.NeedsInstall"/>,
++/// <see cref="HMDriverStatus.Incompatible"/> or
++/// <see cref="HMDriverStatus.DriverSignatureInvalid"/> before any machine-wide
++/// work.</para>
++///
++/// <para><see cref="ExplicitInstall"/> keeps the upstream prewarm and install
++/// behaviour and exists only for a dedicated, elevated installer action that
++/// the local user explicitly consented to. It must never be used by the
++/// normal LINK runtime or DeviceHost.</para>
++/// </summary>
++public enum HMRuntimeMode
++{
++    /// <summary>No driver install, staging, claim or service management. The default.</summary>
++    RuntimeOnly = 0,
++
++    /// <summary>Upstream behaviour for a separate, explicitly consented elevated installer only.</summary>
++    ExplicitInstall = 1,
++}
++
++/// <summary>Options for <see cref="HMContext(HMContextOptions)"/>.</summary>
++public sealed class HMContextOptions
++{
++    /// <summary>The backend creates default to. <see cref="HMBackend.Auto"/> unless set.</summary>
++    public HMBackend Backend { get; init; } = HMBackend.Auto;
++
++    /// <summary>
++    /// <see cref="HMRuntimeMode.RuntimeOnly"/> unless set. Only a dedicated
++    /// elevated installer may choose <see cref="HMRuntimeMode.ExplicitInstall"/>.
++    /// </summary>
++    public HMRuntimeMode Mode { get; init; } = HMRuntimeMode.RuntimeOnly;
++}
+diff --git a/sdk/HIDMaestro.SafetyTests/HIDMaestro.SafetyTests.csproj b/sdk/HIDMaestro.SafetyTests/HIDMaestro.SafetyTests.csproj
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.SafetyTests/HIDMaestro.SafetyTests.csproj
+@@ -0,0 +1,16 @@
++<Project Sdk="Microsoft.NET.Sdk">
++
++  <PropertyGroup>
++    <OutputType>Exe</OutputType>
++    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>disable</ImplicitUsings>
++    <AssemblyName>HIDMaestro.SafetyTests</AssemblyName>
++    <PlatformTarget>x64</PlatformTarget>
++  </PropertyGroup>
++
++  <ItemGroup>
++    <ProjectReference Include="..\HIDMaestro.Core\HIDMaestro.Core.csproj" />
++  </ItemGroup>
++
++</Project>
+diff --git a/sdk/HIDMaestro.SafetyTests/Program.cs b/sdk/HIDMaestro.SafetyTests/Program.cs
+new file mode 100644
+--- /dev/null
++++ b/sdk/HIDMaestro.SafetyTests/Program.cs
+@@ -0,0 +1,480 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Runtime.InteropServices;
++using HIDMaestro;
++using HIDMaestro.Internal;
++
++namespace HIDMaestro.SafetyTests;
++
++/// <summary>
++/// Offline safety tests for the CRAFTCODE-LINK HIDMaestro fork. The default
++/// run never creates a real HMContext, never calls the real read-only probe
++/// and never touches the OS: HMContext is built through the internal
++/// constructor with injected fake services, and probe logic is evaluated from
++/// plain snapshots. `--probe` is a separate read-only smoke check that prints
++/// the actual probe result without constructing HMContext.
++/// </summary>
++internal static class Program
++{
++    private static int s_failed;
++    private static int s_passed;
++
++    private static int Main(string[] args)
++    {
++        if (args.Length > 0 && args[0] == "--probe")
++        {
++            PrintRealProbe();
++            return 0;
++        }
++
++        Run("probe_no_driver_is_NEEDS_INSTALL", ProbeNoDriverIsNeedsInstall);
++        Run("probe_outdated_driver_is_NEEDS_INSTALL", ProbeOutdatedDriverIsNeedsInstall);
++        Run("probe_installed_untrusted_is_DRIVER_SIGNATURE_INVALID", ProbeInstalledUntrustedIsSignatureInvalid);
++        Run("probe_installed_trusted_is_READY", ProbeInstalledTrustedIsReady);
++        Run("probe_arm64_is_INCOMPATIBLE", ProbeArm64IsIncompatible);
++        Run("probe_usbip_backend_is_INCOMPATIBLE", ProbeUsbipIsIncompatible);
++        Run("probe_capabilities_reflect_allowlist", ProbeCapabilitiesReflectAllowlist);
++        Run("allowlist_exact_ids_and_rejections", AllowlistExactIdsAndRejections);
++        Run("constructor_runtime_only_starts_no_prewarm_or_probe", ConstructorRuntimeOnlyStartsNoPrewarmOrProbe);
++        Run("constructor_explicit_install_runs_injected_prewarm_only", ConstructorExplicitInstallUsesInjectedServices);
++        Run("create_runtime_only_missing_driver_typed_no_lease_setup_or_claim", CreateRuntimeOnlyMissingDriverTypedNoSideEffects);
++        Run("create_runtime_only_signature_invalid_typed", CreateRuntimeOnlySignatureInvalidTyped);
++        Run("create_runtime_only_incompatible_typed", CreateRuntimeOnlyIncompatibleTyped);
++        Run("create_runtime_only_non_allowlisted_rejected_before_probe", CreateRuntimeOnlyNonAllowlistedRejected);
++        Run("install_driver_runtime_only_refused_without_changes", InstallDriverRuntimeOnlyRefused);
++        Run("install_explicit_requires_consent_and_never_runs_in_runtime_only", InstallExplicitRequiresConsent);
++        Run("load_profiles_from_directory_disabled_in_runtime_only", LoadProfilesFromDirectoryDisabled);
++
++        Console.WriteLine($"SUMMARY passed={s_passed} failed={s_failed}");
++        return s_failed == 0 ? 0 : 1;
++    }
++
++    // ── Probe evaluation (pure) ──────────────────────────────────────────
++
++    private static HMProbeSnapshot BaseSnapshot() => new(
++        OsArchitecture: Architecture.X64,
++        MachineBackend: HMBackend.Umdf2,
++        BuildCarriesDriverForArch: true,
++        BuildCarriesUsbip: false,
++        BuildCarriesOpenVr: false,
++        SdkVersion: "2.4.2.0",
++        EmbeddedDriverVersion: "2.4.2.0",
++        InstalledDriverVersion: null,
++        DriverInstalled: false,
++        DriverOutdated: false,
++        SignatureStatus: HMSignatureStatus.NotSigned,
++        TestCertificateInTrustedStores: false,
++        CanInstallDriver: true,
++        Elevated: false);
++
++    private static HMProbeResult ReadyResult() => HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++    {
++        InstalledDriverVersion = "2.4.2.0",
++        DriverInstalled = true,
++        DriverOutdated = false,
++        SignatureStatus = HMSignatureStatus.Trusted,
++    });
++
++    private static HMProbeResult NeedsInstallResult() => HMReadOnlyProbe.Evaluate(BaseSnapshot());
++
++    private static void ProbeNoDriverIsNeedsInstall()
++    {
++        var info = NeedsInstallResult();
++        Eq(HMDriverStatus.NeedsInstall, info.Status, "status");
++        Eq("NEEDS_INSTALL", info.StatusCode, "status code");
++        True(info.NeedsInstall, "NeedsInstall");
++        Eq(false, info.DriverInstalled, "DriverInstalled");
++        Eq(HMSignatureStatus.NotSigned, info.SignatureStatus, "signature");
++        True(info.Reason != null && info.Reason.Contains("not installed"), "reason");
++        Eq(false, info.HasUsbipTransport, "no usbip");
++        Eq(false, info.HasOpenVrDriver, "no openvr");
++    }
++
++    private static void ProbeOutdatedDriverIsNeedsInstall()
++    {
++        var info = HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++        {
++            InstalledDriverVersion = "2.4.0.0",
++            DriverInstalled = true,
++            DriverOutdated = true,
++            SignatureStatus = HMSignatureStatus.Trusted,
++        });
++        Eq(HMDriverStatus.NeedsInstall, info.Status, "status");
++        Eq("NEEDS_INSTALL", info.StatusCode, "status code");
++        Eq("2.4.0.0", info.InstalledDriverVersion, "installed version");
++    }
++
++    private static void ProbeInstalledUntrustedIsSignatureInvalid()
++    {
++        var info = HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++        {
++            InstalledDriverVersion = "2.4.2.0",
++            DriverInstalled = true,
++            SignatureStatus = HMSignatureStatus.Untrusted,
++        });
++        Eq(HMDriverStatus.DriverSignatureInvalid, info.Status, "status");
++        Eq("DRIVER_SIGNATURE_INVALID", info.StatusCode, "status code");
++        Eq(HMSignatureStatus.Untrusted, info.SignatureStatus, "signature");
++    }
++
++    private static void ProbeInstalledTrustedIsReady()
++    {
++        var info = ReadyResult();
++        Eq(HMDriverStatus.Ready, info.Status, "status");
++        Eq("READY", info.StatusCode, "status code");
++        Eq(false, info.NeedsInstall, "needs install");
++        True(info.Reason == null, "reason");
++        Eq("2.4.2.0", info.SdkVersion, "sdk version");
++        Eq("2.4.2.0", info.EmbeddedDriverVersion, "embedded version");
++    }
++
++    private static void ProbeArm64IsIncompatible()
++    {
++        var info = HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++        {
++            OsArchitecture = Architecture.Arm64,
++            InstalledDriverVersion = "2.4.2.0",
++            DriverInstalled = true,
++            SignatureStatus = HMSignatureStatus.Trusted,
++        });
++        Eq(HMDriverStatus.Incompatible, info.Status, "status");
++        Eq("INCOMPATIBLE", info.StatusCode, "status code");
++        Eq(false, info.ArchitectureSupported, "arch supported");
++    }
++
++    private static void ProbeUsbipIsIncompatible()
++    {
++        var info = HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++        {
++            MachineBackend = HMBackend.Usbip,
++            InstalledDriverVersion = "2.4.2.0",
++            DriverInstalled = true,
++            SignatureStatus = HMSignatureStatus.Trusted,
++        });
++        Eq(HMDriverStatus.Incompatible, info.Status, "status");
++        Eq("INCOMPATIBLE", info.StatusCode, "status code");
++    }
++
++    private static void ProbeCapabilitiesReflectAllowlist()
++    {
++        var info = ReadyResult();
++        Eq(3, info.AllowedProfiles.Count, "allowed count");
++        True(info.AllowedProfiles.Contains("xbox-360-wired"), "xbox");
++        True(info.AllowedProfiles.Contains("keychron-q6"), "keyboard");
++        True(info.AllowedProfiles.Contains("logitech-g502-hero"), "mouse");
++        True(info.GamepadSupported && info.KeyboardSupported && info.MouseSupported, "capabilities");
++        Eq(true, info.HasUmdf2Driver, "umdf2");
++        Eq(false, info.HasUsbipTransport, "usbip");
++        Eq(false, info.HasOpenVrDriver, "openvr");
++    }
++
++    private static void AllowlistExactIdsAndRejections()
++    {
++        Eq(3, HMProfileAllowlist.AllowedProfileIds.Count, "count");
++        True(HMProfileAllowlist.IsAllowed("xbox-360-wired"), "xbox");
++        True(HMProfileAllowlist.IsAllowed("keychron-q6"), "keyboard");
++        True(HMProfileAllowlist.IsAllowed("logitech-g502-hero"), "mouse");
++        True(HMProfileAllowlist.IsAllowed("XBOX-360-WIRED"), "case-insensitive");
++        Eq(false, HMProfileAllowlist.IsAllowed(null), "null");
++        Eq(false, HMProfileAllowlist.IsAllowed(""), "empty");
++        foreach (string rejected in new[]
++                 {
++                     "xbox-360-type2", "dualsense", "dualsense-composite", "dualshock-3",
++                     "logitech-g29", "thrustmaster-t300rs", "switch2-pro-composite",
++                 })
++            Eq(false, HMProfileAllowlist.IsAllowed(rejected), $"reject {rejected}");
++    }
++
++    // ── Context constructor and runtime-only gates ───────────────────────
++
++    private sealed class FakeServices : IHMContextRuntimeServices
++    {
++        public HMProbeResult Result = new();
++        public int ProbeCalls, StagingCalls, CatalogCalls, ServiceCalls;
++
++        public HMProbeResult Probe()
++        {
++            ProbeCalls++;
++            return Result;
++        }
++
++        public void PrewarmStaging(HMBackend backend) => StagingCalls++;
++        public void PrewarmCatalog() => CatalogCalls++;
++        public void PrewarmGameInputService() => ServiceCalls++;
++    }
++
++    private static void ConstructorRuntimeOnlyStartsNoPrewarmOrProbe()
++    {
++        var fake = new FakeServices { Result = NeedsInstallResult() };
++        var ctx = new HMContext(new HMContextOptions(), fake);
++        Counters(fake, 0, 0, 0, 0);
++        Eq(HMRuntimeMode.RuntimeOnly, ctx.Mode, "mode");
++        True(ctx.IsRuntimeOnly, "IsRuntimeOnly");
++        True(ctx.Prewarmed.IsCompleted, "prewarmed completes immediately");
++        Eq(0, ctx.ActiveControllers.Count, "no controllers");
++        ctx.Dispose();
++        Counters(fake, 0, 0, 0, 0);
++    }
++
++    private static void ConstructorExplicitInstallUsesInjectedServices()
++    {
++        var fake = new FakeServices { Result = NeedsInstallResult() };
++        var ctx = new HMContext(new HMContextOptions
++        {
++            Backend = HMBackend.Umdf2,
++            Mode = HMRuntimeMode.ExplicitInstall,
++        }, fake);
++        True(ctx.Prewarmed.Wait(5000), "prewarm done");
++        Eq(HMRuntimeMode.ExplicitInstall, ctx.Mode, "mode");
++        Counters(fake, probe: 0, staging: 1, catalog: 1, service: 1);
++        ctx.Dispose();
++    }
++
++    private static void WithLeaseSeams(Action body, Action<int> onLease, Action onSetup, Action onTeardown)
++    {
++        var oldLease = HMContext.AcquireLease;
++        var oldSetup = HMContext.SetupDevices;
++        var oldTeardown = HMContext.TeardownDevices;
++        HMContext.AcquireLease = (slot, key, backend, profileId) =>
++        {
++            onLease(1);
++            throw new InvalidOperationException("lease seam must not be called in runtime-only preflight");
++        };
++        HMContext.SetupDevices = (idx, p, identity, created) =>
++        {
++            onSetup();
++            throw new InvalidOperationException("setup seam must not be called in runtime-only preflight");
++        };
++        HMContext.TeardownDevices = (idx, instanceId) =>
++        {
++            onTeardown();
++        };
++        try { body(); }
++        finally
++        {
++            HMContext.AcquireLease = oldLease;
++            HMContext.SetupDevices = oldSetup;
++            HMContext.TeardownDevices = oldTeardown;
++        }
++    }
++
++    private static (HMContext Context, FakeServices Fake, HMProfile Xbox) NewRuntimeContext(HMProbeResult probe)
++    {
++        var fake = new FakeServices { Result = probe };
++        var ctx = new HMContext(new HMContextOptions { Backend = HMBackend.Umdf2 }, fake);
++        ctx.LoadDefaultProfiles();
++        Eq(3, ctx.AllProfiles.Count, "runtime-only allowlisted profile count");
++        Eq(null, ctx.GetProfile("dualsense"), "dualsense not loaded");
++        Eq(null, ctx.GetProfile("logitech-g29"), "gpl-risk profile not loaded");
++        var xbox = ctx.GetProfile(HMProfileAllowlist.Xbox360Wired);
++        True(xbox != null, "xbox-360-wired loaded");
++        True(ctx.GetProfile(HMProfileAllowlist.Keyboard) != null, "keychron-q6 loaded");
++        True(ctx.GetProfile(HMProfileAllowlist.RelativeMouse) != null, "logitech-g502-hero loaded");
++        return (ctx, fake, xbox!);
++    }
++
++    private static void CreateRuntimeOnlyMissingDriverTypedNoSideEffects()
++    {
++        var (ctx, fake, xbox) = NewRuntimeContext(NeedsInstallResult());
++        int lease = 0, setup = 0, teardown = 0;
++        using (ctx)
++        {
++            WithLeaseSeams(() =>
++            {
++                var ex = Throws<HMDriverStatusException>(() => ctx.CreateController(xbox));
++                Eq(HMDriverStatus.NeedsInstall, ex.Status, "exception status");
++                Eq("NEEDS_INSTALL", ex.StatusCode, "exception code");
++                Eq(HMBackend.Umdf2, ex.Backend, "exception backend");
++            }, _ => lease++, () => setup++, () => teardown++);
++            Eq(1, fake.ProbeCalls, "probe called once");
++            Eq(0, fake.StagingCalls + fake.CatalogCalls + fake.ServiceCalls, "no prewarm");
++            Eq(0, lease, "no lease/claim");
++            Eq(0, setup, "no SetupController");
++            Eq(0, teardown, "no teardown");
++            Eq(0, ctx.ActiveControllers.Count, "no controller");
++            Eq(null, ctx.LastDriverInstall, "no driver install outcome");
++        }
++    }
++
++    private static void CreateRuntimeOnlySignatureInvalidTyped()
++    {
++        var bad = HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++        {
++            InstalledDriverVersion = "2.4.2.0",
++            DriverInstalled = true,
++            SignatureStatus = HMSignatureStatus.Untrusted,
++        });
++        var (ctx, fake, xbox) = NewRuntimeContext(bad);
++        int lease = 0, setup = 0, teardown = 0;
++        using (ctx)
++        {
++            WithLeaseSeams(() =>
++            {
++                var ex = Throws<HMDriverStatusException>(() => ctx.CreateController(xbox));
++                Eq(HMDriverStatus.DriverSignatureInvalid, ex.Status, "status");
++                Eq("DRIVER_SIGNATURE_INVALID", ex.StatusCode, "code");
++            }, _ => lease++, () => setup++, () => teardown++);
++            Eq(1, fake.ProbeCalls, "probe called once");
++            Eq(0, lease + setup + teardown, "no machine seams");
++        }
++    }
++
++    private static void CreateRuntimeOnlyIncompatibleTyped()
++    {
++        var bad = HMReadOnlyProbe.Evaluate(BaseSnapshot() with
++        {
++            OsArchitecture = Architecture.Arm64,
++            InstalledDriverVersion = "2.4.2.0",
++            DriverInstalled = true,
++            SignatureStatus = HMSignatureStatus.Trusted,
++        });
++        var (ctx, fake, xbox) = NewRuntimeContext(bad);
++        int lease = 0, setup = 0, teardown = 0;
++        using (ctx)
++        {
++            WithLeaseSeams(() =>
++            {
++                var ex = Throws<HMDriverStatusException>(() => ctx.CreateController(xbox));
++                Eq(HMDriverStatus.Incompatible, ex.Status, "status");
++                Eq("INCOMPATIBLE", ex.StatusCode, "code");
++            }, _ => lease++, () => setup++, () => teardown++);
++            Eq(1, fake.ProbeCalls, "probe called once");
++            Eq(0, lease + setup + teardown, "no machine seams");
++        }
++    }
++
++    private static void CreateRuntimeOnlyNonAllowlistedRejected()
++    {
++        var (ctx, fake, xbox) = NewRuntimeContext(NeedsInstallResult());
++        var custom = new HMProfileBuilder()
++            .FromProfile(xbox)
++            .Id("xbox-360-custom")
++            .Build();
++        int lease = 0, setup = 0, teardown = 0;
++        using (ctx)
++        {
++            WithLeaseSeams(() =>
++            {
++                var ex = Throws<HMProfileNotAllowedException>(() => ctx.CreateController(custom));
++                Eq("xbox-360-custom", ex.ProfileId, "profile id");
++            }, _ => lease++, () => setup++, () => teardown++);
++            Eq(0, fake.ProbeCalls, "probe not reached for non-allowlisted profile");
++            Eq(0, lease + setup + teardown, "no machine seams");
++        }
++    }
++
++    private static void InstallDriverRuntimeOnlyRefused()
++    {
++        var fake = new FakeServices { Result = NeedsInstallResult() };
++        using var ctx = new HMContext(new HMContextOptions(), fake);
++        var ex = Throws<HMInstallNotAllowedException>(() => ctx.InstallDriver());
++        True(ex.Message.Contains("runtime-only"), "message names runtime-only");
++        var ex2 = Throws<HMInstallNotAllowedException>(() => ctx.InstallDriverExplicit(
++            new HMInstallRequest { Backend = HMBackend.Umdf2, ExplicitUserConsent = true }));
++        True(ex2.Message.Contains("runtime-only"), "explicit refused in runtime-only");
++        Eq(null, ctx.LastDriverInstall, "no install happened");
++        Counters(fake, 0, 0, 0, 0);
++    }
++
++    private static void InstallExplicitRequiresConsent()
++    {
++        var fake = new FakeServices { Result = NeedsInstallResult() };
++        using var ctx = new HMContext(new HMContextOptions
++        {
++            Backend = HMBackend.Umdf2,
++            Mode = HMRuntimeMode.ExplicitInstall,
++        }, fake);
++        ctx.Prewarmed.Wait(5000);
++        var ex = Throws<HMInstallNotAllowedException>(() => ctx.InstallDriverExplicit(new HMInstallRequest()));
++        True(ex.Message.Contains("ExplicitUserConsent"), "consent required");
++        Eq(null, ctx.LastDriverInstall, "no install happened");
++        // No real service/elevation/install call was reached: only the injected fake prewarm ran.
++        Counters(fake, probe: 0, staging: 1, catalog: 1, service: 1);
++    }
++
++    private static void LoadProfilesFromDirectoryDisabled()
++    {
++        var fake = new FakeServices { Result = NeedsInstallResult() };
++        using var ctx = new HMContext(new HMContextOptions(), fake);
++        var ex = Throws<InvalidOperationException>(() => ctx.LoadProfilesFromDirectory(@"Z:\definitely\missing\profiles"));
++        True(ex.Message.Contains("runtime-only"), "disabled before filesystem access");
++        Counters(fake, 0, 0, 0, 0);
++    }
++
++    // ── Real read-only probe smoke (separate mode, no HMContext) ─────────
++
++    private static void PrintRealProbe()
++    {
++        var info = HMReadOnlyProbe.GetInfo();
++        Console.WriteLine($"Backend={info.Backend}");
++        Console.WriteLine($"SdkVersion={info.SdkVersion}");
++        Console.WriteLine($"Architecture={info.Architecture}");
++        Console.WriteLine($"ArchitectureSupported={info.ArchitectureSupported}");
++        Console.WriteLine($"DriverInstalled={info.DriverInstalled}");
++        Console.WriteLine($"InstalledDriverVersion={info.InstalledDriverVersion ?? "(none)"}");
++        Console.WriteLine($"EmbeddedDriverVersion={info.EmbeddedDriverVersion}");
++        Console.WriteLine($"DriverOutdated={info.DriverOutdated}");
++        Console.WriteLine($"SignatureStatus={info.SignatureStatus}");
++        Console.WriteLine($"TestCertificateInTrustedStores={info.TestCertificateInTrustedStores}");
++        Console.WriteLine($"CanInstallDriver={info.CanInstallDriver}");
++        Console.WriteLine($"Elevated={info.Elevated}");
++        Console.WriteLine($"Status={info.StatusCode}");
++        Console.WriteLine($"NeedsInstall={info.NeedsInstall}");
++        Console.WriteLine($"HasUmdf2Driver={info.HasUmdf2Driver}");
++        Console.WriteLine($"HasUsbipTransport={info.HasUsbipTransport}");
++        Console.WriteLine($"HasOpenVrDriver={info.HasOpenVrDriver}");
++        Console.WriteLine($"AllowedProfiles={string.Join(',', info.AllowedProfiles)}");
++        Console.WriteLine($"GamepadSupported={info.GamepadSupported}");
++        Console.WriteLine($"KeyboardSupported={info.KeyboardSupported}");
++        Console.WriteLine($"MouseSupported={info.MouseSupported}");
++        Console.WriteLine($"Reason={info.Reason ?? "(none)"}");
++    }
++
++    // ── Harness helpers ──────────────────────────────────────────────────
++
++    private static void Run(string name, Action test)
++    {
++        try
++        {
++            test();
++            s_passed++;
++            Console.WriteLine($"PASS {name}");
++        }
++        catch (Exception ex)
++        {
++            s_failed++;
++            Console.WriteLine($"FAIL {name}: {ex.GetType().Name}: {ex.Message}");
++        }
++    }
++
++    private static void Eq<T>(T expected, T actual, string what)
++    {
++        if (!EqualityComparer<T>.Default.Equals(expected, actual))
++            throw new Exception($"{what}: expected <{expected}>, got <{actual}>");
++    }
++
++    private static void True(bool value, string what)
++    {
++        if (!value) throw new Exception($"{what}: expected true");
++    }
++
++    private static TException Throws<TException>(Action action) where TException : Exception
++    {
++        try { action(); }
++        catch (TException ex) { return ex; }
++        catch (Exception ex)
++        {
++            throw new Exception($"expected {typeof(TException).Name}, got {ex.GetType().Name}: {ex.Message}");
++        }
++        throw new Exception($"expected {typeof(TException).Name}, but no exception was thrown");
++    }
++
++    private static void Counters(FakeServices fake, int probe, int staging, int catalog, int service)
++    {
++        Eq(probe, fake.ProbeCalls, "probe calls");
++        Eq(staging, fake.StagingCalls, "staging prewarm calls");
++        Eq(catalog, fake.CatalogCalls, "catalog prewarm calls");
++        Eq(service, fake.ServiceCalls, "service prewarm calls");
++    }
++}

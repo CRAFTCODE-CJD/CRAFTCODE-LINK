@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mappedButtons,gamepadState,armGameSurface} from '../src/renderer/play-input.mjs';
+import {mappedButtons,gamepadState} from '../src/renderer/play-input.mjs';
 import {playbackArgs,createGraphics} from '../src/graphics.cjs';
 import {EventEmitter} from 'node:events';
-import {input} from '../src/play/protocol.cjs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {validateSnapshot,neutralSnapshot}=require('../src/play/model/snapshot.cjs');
+const {filterKeyboardEvent,keyboardToPadSnapshot}=require('../src/play/input-profiles.cjs');
 
 import {modelFor,faces,extraButton,controlLabels,keyboardKeys,actionCodes} from '../src/renderer/input-diagrams.mjs';
 
@@ -54,7 +57,6 @@ test('controller fallback uses only permitted actions with no mouse, system keys
     p.buttons[i].pressed=true;
     const mask=mappedButtons(p);
     assert.equal(mask,({0:64,1:128,2:256,3:512,12:8,13:32,14:4,15:16})[i]||0);
-    assert.ok(input([mask,0,0],'actions'));
     p.buttons[i].pressed=false;
   }
   p.buttons[0].pressed=true;
@@ -128,34 +130,30 @@ test('native remap keeps trigger pressure separate and applies per-stick radial 
   assert.ok(Math.abs(Math.hypot(...axes(1,1,.25))-1)<1e-8);
 });
 
-test('guest teardown releases held pointer, animation frame and all handlers without sending late input',async t=>{
-  const handlers=new Map(),captured=new Set(),sent=[],frames=new Set();
-  const element={
-    focus(){},addEventListener(kind,listener,{signal}){
-      handlers.set(kind,listener);
-      signal.addEventListener('abort',()=>handlers.delete(kind),{once:true});
-    },
-    setPointerCapture:id=>captured.add(id),hasPointerCapture:id=>captured.has(id),
-    releasePointerCapture:id=>captured.delete(id)
-  };
-  const globals={
-    window:{isSecureContext:false},document:{activeElement:element,hasFocus:()=>true},
-    requestAnimationFrame:cb=>{frames.add(cb);return cb;},
-    cancelAnimationFrame:cb=>frames.delete(cb)
-  };
-  for(const [key,value] of Object.entries(globals)){
-    const old=Object.getOwnPropertyDescriptor(globalThis,key);
-    Object.defineProperty(globalThis,key,{configurable:true,value});
-    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
-  }
-  const video={videoWidth:100,videoHeight:100,getBoundingClientRect:()=>({left:0,top:0,width:100,height:100})};
-  const close=armGameSurface({element,video,mode:'pointer',sample:v=>sent.push(v),live:()=>true,stop:()=>assert.fail()});
-  t.after(close);
-  handlers.get('pointerdown')({isTrusted:true,button:0,pointerId:7,clientX:10,clientY:20,preventDefault(){},stopPropagation(){}});
-  assert(captured.has(7));assert.equal(sent[0][0],1);assert.equal(frames.size,1);
-  close();close();await Promise.resolve();
-  assert(element.hidden);assert.equal(captured.size+handlers.size+frames.size,0);
-  assert.equal(sent.length,1);
+test('RP-07 system input model accepts Space, blocks emergency hotkey and validates full snapshots instead of legacy 8-key frames',()=>{
+  // Local keyboard filter: Space is game input, Ctrl+Shift+F9 is emergency stop,
+  // other modifiers/Escape are local shortcuts.
+  assert.deepEqual(filterKeyboardEvent({code:'Space'}),{blocked:false,emergency:false,localShortcut:false,game:true});
+  assert.equal(filterKeyboardEvent({code:'F9',ctrlKey:true,shiftKey:true}).emergency,true);
+  assert.equal(filterKeyboardEvent({code:'F9',ctrlKey:true,shiftKey:true}).reason,'EMERGENCY_STOP');
+  assert.equal(filterKeyboardEvent({code:'KeyA',ctrlKey:true}).localShortcut,true);
+  assert.equal(filterKeyboardEvent({code:'Escape'}).game,false);
+  // Full normalized snapshots replace the removed actions/pointer frames.
+  assert.equal(validateSnapshot('pad',{...neutralSnapshot('pad'),buttons:neutralSnapshot('pad').buttons.map((_,i)=>i===0?1:0)}).ok,true);
+  assert.equal(validateSnapshot('keyboard',{type:'keyboard',keys:['Space'],modifiers:0}).ok,true);
+  assert.equal(validateSnapshot('keyboard',{type:'keyboard',keys:['F9'],modifiers:0x33}).detail,'RESERVED_HOTKEY');
+  assert.equal(validateSnapshot('mouse',{type:'mouse',buttons:5,dx:-12,dy:7,wheel:-1}).ok,true);
+  assert.equal(validateSnapshot('mouse',{type:'mouse',buttons:32,dx:0,dy:0,wheel:0}).ok,false);
+  // Legacy protocol module no longer exports an input frame validator or encoder.
+  const protocol=require('../src/play/protocol.cjs');
+  assert.equal(protocol.input,undefined);
+  assert.equal(protocol.encode,undefined);
+  assert.equal(protocol.assignment,undefined);
+  // Local keyboard-to-pad profile transformation produces a validated pad snapshot.
+  const mapped=keyboardToPadSnapshot(['KeyJ','ArrowUp'],null);
+  assert.equal(mapped.type,'pad');
+  assert.equal(validateSnapshot('pad',mapped).ok,true);
+  assert.ok(mapped.buttons.some(Boolean));
 });
 
 test('closing a play wire frees both channels even after the room bridge has shut down',async()=>{

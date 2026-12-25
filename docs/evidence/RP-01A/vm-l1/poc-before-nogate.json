@@ -1,0 +1,17 @@
+{
+  "mode": "poc",
+  "status": "REFUSED",
+  "statusCode": "NOT_APPROVED",
+  "stage": "vm-poc-gate",
+  "detail": "requires both --vm-poc-approved and HM_POC_VM=1",
+  "exitCode": 2,
+  "fixture": "synthetic-test-fixture",
+  "gates": {
+    "vmPocApprovedFlag": false,
+    "hmPocVmEnv": false,
+    "probeChecked": false,
+    "hmContextCreated": false,
+    "deviceCreated": false
+  },
+  "machineChanges": "none"
+}

@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- program_equivalence_check (S94): every report program three ways, the
+       generated kernel, the interpreter and a naive evaluator written from
+       the design note. It references the SDK as a consumer does, and emits
+       kernels of its own for the seeded corpus, the review cases and the
+       planted defects with the build step the SDK uses (KernelGen.targets,
+       mode probe). The battery passes the corpus seed as
+       -p:ProgramCorpusSeed=N, and the probe prints it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <PlatformTarget>$(HMTargetArchitecture)</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <AssemblyName>ProgramEquivalenceCheck</AssemblyName>
+    <KernelGenMode>probe</KernelGenMode>
+    <ProgramCorpusSeed Condition="'$(ProgramCorpusSeed)' == ''">20261017</ProgramCorpusSeed>
+    <KernelGenSeed>$(ProgramCorpusSeed)</KernelGenSeed>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
+    <Compile Remove="bin\**;obj\**" />
+    <None Update="user\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The states perf_budget_check's encode mode times the codec on, for
+         state-cost to time the state programs on. -->
+    <Compile Include="..\perf_budget_check\EncodeCost.cs" Link="EncodeCost.cs" />
+    <!-- The catalog's files, whose codec reports the build tool lowers into
+         state programs of the probe's own (mode probe). -->
+    <KernelGenJson Include="..\..\..\profiles\**\*.json" Exclude="..\..\..\profiles\schema.json" />
+  </ItemGroup>
+  <Import Project="..\..\..\sdk\HIDMaestro.KernelGen\KernelGen.targets" />
+
+  <!-- The same check under NativeAOT, published beside the JIT build for the
+       architecture the probe is built for, as aot_smoke publishes its apps:
+       aot-x64 by default on an x64 machine, and aot-arm64 for a build with
+       -p:HMTargetArchitecture=arm64, which an x64 machine cross-compiles.
+       Its own intermediate directory is deleted first, so every build
+       compiles it again from this build's kernels. -->
+  <PropertyGroup>
+    <_PecArch>$(HMTargetArchitecture)</_PecArch>
+    <_PecPath>$([MSBuild]::Escape('$(MSBuildProgramFiles32)\Microsoft Visual Studio\Installer;$(PATH)'))</_PecPath>
+  </PropertyGroup>
+  <Target Name="PublishAotCheck" AfterTargets="Build" Condition="'$(PecAotPublish)' != 'true' and '$(PecSkipAot)' != 'true'">
+    <RemoveDir Directories="$(MSBuildProjectDirectory)\obj\$(Configuration)\aot-$(_PecArch)" />
+    <Exec EnvironmentVariables="PATH=$(_PecPath)" Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-$(_PecArch) -p:PublishAot=true -p:PecAotPublish=true -p:ProgramCorpusSeed=$(ProgramCorpusSeed) -p:IntermediateOutputPath=obj\$(Configuration)\aot-$(_PecArch)\ -o &quot;$(OutDir)aot-$(_PecArch)&quot; --nologo -v:quiet" />
+  </Target>
+</Project>

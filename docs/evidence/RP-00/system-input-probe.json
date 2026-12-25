@@ -1,0 +1,73 @@
+{
+  "platform": "windows",
+  "build": "Microsoft Windows [Version 10.0.19045.6456]",
+  "arch": "AMD64",
+  "xinput": [
+    {
+      "slot": 1,
+      "connected": true,
+      "subtype": 1,
+      "buttonsMask": 0,
+      "triggersPresent": true,
+      "sticksPresent": true
+    },
+    {
+      "slot": 2,
+      "connected": false,
+      "subtype": 0,
+      "buttonsMask": 0,
+      "triggersPresent": false,
+      "sticksPresent": false
+    },
+    {
+      "slot": 3,
+      "connected": false,
+      "subtype": 0,
+      "buttonsMask": 0,
+      "triggersPresent": false,
+      "sticksPresent": false
+    },
+    {
+      "slot": 4,
+      "connected": false,
+      "subtype": 0,
+      "buttonsMask": 0,
+      "triggersPresent": false,
+      "sticksPresent": false
+    }
+  ],
+  "rawHid": [
+    {
+      "kind": "keyboard",
+      "usage": "0x01/0x06",
+      "count": 4
+    },
+    {
+      "kind": "mouse",
+      "usage": "0x01/0x02",
+      "count": 2
+    }
+  ],
+  "drivers": [
+    {
+      "name": "ViGEmBus",
+      "present": false,
+      "running": false,
+      "state": "not-installed",
+      "role": "virtual Xbox 360 / DualShock 4 gamepad (BSD-3-Clause, archived 1.22.0)"
+    },
+    {
+      "name": "FakerInput",
+      "present": false,
+      "running": false,
+      "state": "not-installed",
+      "role": "virtual HID keyboard / mouse (MIT, UMDF)"
+    }
+  ],
+  "backendStatus": "BLOCKED_DRIVER_NOT_INSTALLED",
+  "backendWhy": "ViGEmBus driver is not installed; FakerInput driver is not installed",
+  "notes": [
+    "Read-only proof of concept: no driver was installed, no input was injected and no game was modified.",
+    "Probe uses only standard Windows XInput/Raw Input and service/file presence checks."
+  ]
+}

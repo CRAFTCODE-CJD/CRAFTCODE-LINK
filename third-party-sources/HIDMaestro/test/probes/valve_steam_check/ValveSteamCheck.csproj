@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <PlatformTarget>$(HMTargetArchitecture)</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>ValveSteamCheck</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- record-switch-pro writes device_oracle_check's golden format. -->
+    <Compile Include="..\device_oracle_check\Golden.cs" Link="Golden.cs" />
+    <Compile Include="..\device_oracle_check\LiveRecorder.cs" Link="LiveRecorder.cs" />
+    <!-- Steam's log read per device, and whether Steam holds it open. -->
+    <Compile Include="..\probe_common\SteamDeviceLog.cs" Link="SteamDeviceLog.cs" />
+  </ItemGroup>
+</Project>

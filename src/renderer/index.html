@@ -421,8 +421,15 @@
       <span id="playClock" role="timer" hidden></span>
       <button class="close-button" id="playClose" aria-label="Закрыть" autofocus><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
     </div>
+    <div class="play-tabs" role="tablist" aria-label="Разделы «Играть вместе»">
+      <button type="button" role="tab" id="playTabSession" aria-controls="playSessionPane" aria-selected="true">Игровая сессия</button>
+      <button type="button" role="tab" id="playTabDevices" aria-controls="playDevicesPane" aria-selected="false" tabindex="-1">Мои устройства</button>
+      <button type="button" role="tab" id="playTabPeople" aria-controls="playPeoplePane" aria-selected="false" tabindex="-1">Участники</button>
+    </div>
+    <section id="playSessionPane" role="tabpanel" aria-labelledby="playTabSession">
     <div id="playHost">
       <p id="playIntro"></p>
+      <p id="playAsks" role="status" hidden></p>
       <div class="play-selection">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M8 21h8m-4-4v4M2 9h20"/></svg>
         <div><span id="playSourceLabel"></span><strong id="playTarget" dir="auto"></strong></div>
@@ -436,10 +443,9 @@
         <fieldset id="playMode" class="play-wide" aria-describedby="playPadHint">
           <legend>Чем управляет друг</legend>
           <div class="play-modes">
-            <label><input type="radio" name="playMode" value="actions" checked><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6"/></svg><span>Клавиши</span></label>
-            <label><input type="radio" name="playMode" value="pointer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7v6a7 7 0 0 1-14 0V9a7 7 0 0 1 7-7Z M12 2v8m-7 0h14"/></svg><span>Мышь</span></label>
-            <label><input type="radio" name="playMode" value="both"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h17q1 0 1 1v5M3 5q-1 0-1 1v10q0 1 1 1h7 M6 9h.1M10 9h.1M14 9h.1M6 13h4 M13 12l8 3-3 1 3 4-2 1-3-4-2 3Z"/></svg><span>Мышь и клавиши</span></label>
-            <label><input type="radio" name="playMode" value="pad"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8c3 0 4 2 5 7l.5 3c.4 3-2 4-4 2l-2.5-3H9l-2.5 3c-2 2-4.4 1-4-2l.5-3c1-5 2-7 5-7Z M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg><span>Геймпад</span></label>
+            <label><input type="radio" name="playMode" value="pad" checked><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8c3 0 4 2 5 7l.5 3c.4 3-2 4-4 2l-2.5-3H9l-2.5 3c-2 2-4.4 1-4-2l.5-3c1-5 2-7 5-7Z M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg><span>Геймпад</span></label>
+            <label><input type="radio" name="playMode" value="keyboard"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6"/></svg><span>Клавиатура</span></label>
+            <label><input type="radio" name="playMode" value="mouse"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7v6a7 7 0 0 1-14 0V9a7 7 0 0 1 7-7Z M12 2v8m-7 0h14"/></svg><span>Мышь</span></label>
           </div>
         </fieldset>
         <p id="playPadHint" class="play-wide"></p>
@@ -478,6 +484,63 @@
       <label id="playStartLarge" hidden><input type="checkbox" id="playLarge"><span></span></label>
       <div class="play-buttons"><button id="playDecline" class="button button-secondary">Отклонить</button><button id="playWatch" class="button button-primary">Смотреть игру</button><button id="playAccept" class="button button-primary">Взять управление</button></div>
     </div>
+    <div id="playGuestIdle" hidden>
+      <p id="playGuestIdleText"></p>
+      <div class="play-buttons">
+        <button id="playAskBtn" class="button button-primary" type="button">Предложить себя</button>
+        <button id="playGuestDevicesBtn" class="button button-secondary" type="button">Мои устройства</button>
+      </div>
+      <p id="playAskStatus" role="status"></p>
+    </div>
+    <div id="playNoRoom" hidden>
+      <p id="playNoRoomText"></p>
+      <div class="play-buttons">
+        <button id="playCreateRoom" class="button button-primary" type="button">Создать комнату</button>
+        <button id="playJoinRoom" class="button button-secondary" type="button">Присоединиться</button>
+        <button id="playNoRoomDevices" class="button button-secondary" type="button">Мои устройства</button>
+      </div>
+    </div>
+    </section>
+    <section id="playDevicesPane" role="tabpanel" aria-labelledby="playTabDevices" hidden>
+      <p class="play-pane-intro">Личные профили и устройства хранятся только на этом ПК. Их можно настроить до приглашения и без показа игры.</p>
+      <div class="play-device-row">
+        <label class="field"><span>Профиль управления</span><select id="playProfile"></select></label>
+        <button id="playOpenLab" class="button button-secondary" type="button">Проверка и настройка</button>
+      </div>
+      <div class="play-device-grid">
+        <label class="field"><span>Моё устройство</span><select id="playMyPad"></select></label>
+        <label class="field"><span>Раскладка кнопок</span><select id="playMyLayout"></select></label>
+        <label class="field"><span>Порог стика</span><select id="playMyThreshold"></select></label>
+      </div>
+      <p id="playDeviceStatus" role="status"></p>
+      <dl class="play-status-grid">
+        <dt>Геймпад</dt><dd id="playPadStatus">—</dd>
+        <dt>Клавиатура</dt><dd id="playKeyboardStatus">—</dd>
+        <dt>Мышь</dt><dd id="playMouseStatus">—</dd>
+        <dt>Драйвер HIDMaestro</dt><dd id="playDriverStatus">—</dd>
+        <dt>Помощник оверлея LINK</dt><dd id="playHelperStatus">—</dd>
+      </dl>
+      <div class="play-hotkey-row">
+        <label class="field"><span>Горячая клавиша панели</span><select id="playHotkey"></select></label>
+        <button id="playHotkeyCapture" class="button button-secondary" type="button">Назначить сочетание</button>
+      </div>
+      <p id="playHotkeyStatus" role="status"></p>
+      <p class="play-pane-note">Клавиша открывает и закрывает эту панель до начала показа и не запускает трансляцию. Аварийная остановка управления — Ctrl + Shift + F9 — работает всегда.</p>
+      <details id="playInputDiag" class="play-diag">
+        <summary>Диагностика ввода</summary>
+        <dl class="play-status-grid">
+          <dt>Роль в игре</dt><dd id="playDiagRole">—</dd>
+          <dt>Связь PlayWire</dt><dd id="playDiagLink">—</dd>
+          <dt>Участники с каналом</dt><dd id="playDiagPeers">—</dd>
+          <dt>Оверлей</dt><dd id="playDiagOverlay">—</dd>
+        </dl>
+      </details>
+    </section>
+    <section id="playPeoplePane" role="tabpanel" aria-labelledby="playTabPeople" hidden>
+      <p class="play-pane-intro" id="playPeopleHint"></p>
+      <div id="playPeopleList"></div>
+      <p id="playPeopleEmpty" hidden></p>
+    </section>
     <p id="playStatus" role="status"></p>
   </dialog>
   <dialog id="sourceDialog" class="modal source-modal" aria-labelledby="sourceTitle">
@@ -507,6 +570,7 @@
         <button data-pane="stream"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-stream"/></svg>Трансляция</button><button data-pane="connection"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-connection"/></svg>Звуки и связь</button>
         <button data-pane="reading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reading"/></svg>Специальные возможности</button>
         <button data-pane="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-storage"/></svg>Хранилище</button>
+        <button data-pane="diagnostics"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-diagnostics"/></svg>Диагностика</button>
         <button data-pane="support"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3v.2"/></svg>Обновления и помощь</button>
         <small id="settingsNoMatch" role="status" hidden>Настройки не найдены</small>
       </nav>
@@ -534,6 +598,28 @@
           <h4>Скачанные файлы</h4><p class="field-help">Папка для новых вложений. Уже скачанные файлы останутся на своих местах.</p><p id="downloadsPath" class="storage-path" dir="auto">—</p><div class="storage-actions"><button id="downloadsChoose" class="button button-secondary" type="button">Изменить папку скачивания</button><button id="downloadsOpen" type="button" class="button button-secondary" aria-label="Открыть папку скачанных файлов">Открыть расположение</button></div>
           <h4>Незавершённые загрузки</h4><p id="storagePendingDownloads" class="field-help">—</p><p class="field-help">Отменяет ожидающие продолжения загрузки и удаляет только подтверждённые частичные файлы LINK. Готовые вложения и переписка сохранятся.</p><div class="storage-actions"><button id="storageClearPartials" class="button button-secondary" type="button" disabled>Удалить незавершённые загрузки</button></div>
           <h4>Очистка кэша</h4><p class="field-help">Удаляет временный кэш и скачанные обновления. Профиль, переписка и вложения сохранятся. Кэш может появляться снова во время работы.</p><div class="storage-actions"><button id="storageClearCache" class="button button-secondary" type="button">Очистить кэш</button><button id="storageRefresh" class="button button-ghost" type="button">Обновить размер</button></div><p id="storageStatus" class="field-help" role="status" aria-live="polite"></p>
+        </section>
+        <section id="pref-diagnostics" hidden><h3>Диагностика приложения</h3>
+          <p class="field-help">Расширенная запись выключена по умолчанию. События, метрики и отметки сохраняются только на этом компьютере. LINK не отправляет их автоматически. В отчёт не записываются пароли, переписка, файлы, звук, видео, сырой ввод, клавиши, позиция мыши, IP-адреса и пути.</p>
+          <div class="diagnostics-status" aria-live="polite">
+            <p id="diagState" class="diagnostics-state" role="status">Запись выключена</p>
+            <p id="diagCorrelation" class="field-help" hidden></p>
+            <dl class="diagnostics-stats"><div><dt>Длительность</dt><dd id="diagDuration">—</dd></div><div><dt>Размер</dt><dd id="diagSize">—</dd></div><div><dt>События</dt><dd id="diagEvents">0</dd></div><div><dt>Ошибки</dt><dd id="diagErrors">0</dd></div><div><dt>Отметки</dt><dd id="diagMarkers">0</dd></div><div><dt>Свободно на диске</dt><dd id="diagFree">—</dd></div></dl>
+          </div>
+          <div class="diagnostics-actions"><button id="diagStart" type="button" class="button button-primary">Начать запись</button><button id="diagStop" type="button" class="button button-secondary" hidden>Остановить запись</button><button id="diagOpen" type="button" class="button button-secondary">Открыть папку логов</button></div>
+          <label class="field" for="diagCorrelationInput"><span>ID корреляции для второго ПК (необязательно)</span><input id="diagCorrelationInput" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Оставьте пустым на первом ПК"></label>
+          <p class="field-help">На первом ПК оставьте поле пустым — LINK создаст ID. На втором ПК вставьте тот же ID перед началом записи, чтобы отчёты двух ПК совпали. Допустимы 16–32 латинские цифры и буквы a–f.</p>
+          <h4>Отметка о проблеме</h4>
+          <p class="field-help">Отметка помогает найти момент проблемы в отчёте. Свободную заметку можно добавить, но она попадёт в отчёт только при явном выборе; не вводите пароли и личные данные.</p>
+          <label class="field" for="diagMarkerKind"><span>Что произошло</span><select id="diagMarkerKind"><option value="INPUT_STOPPED">Ввод в игре остановился</option><option value="SCREEN_FROZEN">Изображение зависло</option><option value="AUDIO_ISSUE">Проблема со звуком</option><option value="CONNECTION_ISSUE">Проблема со связью</option><option value="OTHER">Другое</option></select></label>
+          <label class="field" for="diagMarkerNote"><span>Заметка (необязательно)</span><input id="diagMarkerNote" type="text" maxlength="200" autocomplete="off" placeholder="Коротко опишите, что вы делали"></label>
+          <label class="switch-row" for="diagIncludeNote"><span>Включить заметку в отчёт</span><input id="diagIncludeNote" type="checkbox"></label>
+          <div class="diagnostics-actions"><button id="diagMarker" type="button" class="button button-secondary" disabled>Добавить отметку</button></div>
+          <h4>Экспорт и хранение</h4>
+          <p class="field-help">Остановка записи создаёт ZIP-отчёт в папке логов. Передавайте отчёт вручную. На двух ПК включите запись до начала, воспроизведите проблему, отметьте её и остановите запись на каждом ПК: сравните ID корреляции.</p>
+          <p id="diagReportInfo" class="field-help" role="status"></p>
+          <div class="diagnostics-actions"><button id="diagExport" type="button" class="button button-secondary" disabled>Экспортировать последний отчёт</button><button id="diagRecover" type="button" class="button button-secondary" hidden>Восстановить незавершённый отчёт</button><button id="diagDelete" type="button" class="button button-ghost danger-link">Удалить локальные записи</button></div>
+          <p id="diagFeedback" class="field-help" role="status" aria-live="polite"></p>
         </section>
         <section id="pref-reading" hidden><h3>Специальные возможности</h3>
           <div class="reading-preview"><h4>Предпросмотр</h4><div class="link-chat-log"><article class="link-chat-message"><p class="link-chat-body">Так будет выглядеть текст в вашем чате.</p></article></div></div>

@@ -1,0 +1,114 @@
+{
+  "started": true,
+  "hotkey": {
+    "registered": true,
+    "error": ""
+  },
+  "steps": [
+    {
+      "check": "hotkey-registered",
+      "registered": true,
+      "error": ""
+    },
+    {
+      "check": "panel-opens-from-global-hotkey-without-room",
+      "tabs": [
+        "Игровая сессия",
+        "Мои устройства",
+        "Участники"
+      ]
+    },
+    {
+      "check": "keyboard-tab-navigation"
+    },
+    {
+      "check": "devices-statuses",
+      "hotkey": "Активна: Shift + Ё. Открывает и закрывает панель и не запускает показ.",
+      "driver": "HIDMaestro: Не установлен (NEEDS_INSTALL). Системный ввод Remote Play 2.0 не подключён в этой сборке; старый оконный ввод удалён.",
+      "helper": "Доступен (только оверлей и горячая клавиша)"
+    },
+    {
+      "check": "devices-lab-without-grant"
+    },
+    {
+      "check": "guest-empty-state",
+      "message": "Ведущий ещё не начал показ игры. Можно предложить себя — ведущий сам решит, когда и какое дать управление.",
+      "askError": "Не удалось предложить себя. Ведущий ещё не готов или связь не установлена."
+    },
+    {
+      "check": "host-empty-state",
+      "intro": "Запустите игру на своём ПК и выберите её окно. Друзья в комнате смогут смотреть. Вы решаете, кому предложить ход."
+    },
+    {
+      "check": "people-tab-empty",
+      "hint": "Вы ведущий игры: назначайте игрока, место и права на вкладке «Игровая сессия». Участники не получают управление автоматически."
+    },
+    {
+      "check": "layout-host-playTabSession",
+      "horizontalOverflow": 0,
+      "clipped": [],
+      "width": 494,
+      "height": 345,
+      "viewport": [
+        784,
+        561
+      ]
+    },
+    {
+      "check": "layout-host-playTabDevices",
+      "horizontalOverflow": 0,
+      "clipped": [],
+      "width": 494,
+      "height": 533,
+      "viewport": [
+        784,
+        561
+      ]
+    },
+    {
+      "check": "layout-host-playTabPeople",
+      "horizontalOverflow": 0,
+      "clipped": [],
+      "width": 494,
+      "height": 225,
+      "viewport": [
+        784,
+        561
+      ]
+    },
+    {
+      "check": "layout-guest-session",
+      "horizontalOverflow": 0,
+      "clipped": [],
+      "width": 494,
+      "height": 298,
+      "viewport": [
+        784,
+        561
+      ]
+    },
+    {
+      "check": "viewport-800x600",
+      "viewport": [
+        784,
+        561
+      ]
+    },
+    {
+      "check": "english-ui",
+      "tabs": [
+        "Game session",
+        "My devices",
+        "Participants"
+      ],
+      "hotkey": "Active: Shift + `. Opens and closes the panel and never starts sharing.",
+      "driver": "HIDMaestro: Not installed (NEEDS_INSTALL). Remote Play 2.0 system input is not attached in this build; the old window input was removed."
+    },
+    {
+      "check": "english-guest-empty",
+      "message": "The host has not started sharing a game yet. You can offer yourself — the host decides when and what control to give."
+    }
+  ],
+  "errors": [],
+  "passed": true
+}
