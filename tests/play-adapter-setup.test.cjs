@@ -65,7 +65,13 @@ test('local kit uses the pinned stage, no network and the same locked driver wiz
   trial.allowed=true;
   assert.equal((await trial.run('install')).state,'ready');
   assert.deepEqual(trial.image,usbip);
-  assert(trial.installer.startsWith(trial.dir+path.sep));
+  // receiveInstaller resolves the cache to its canonical Windows name.
+  // TEMP can contain an 8.3 alias or different casing on hosted runners.
+  const relative=path.relative(await fs.realpath(trial.dir),trial.installer).split(path.sep);
+  assert.equal(relative.length,3);
+  assert.equal(relative[0],'downloads');
+  assert.match(relative[1],/^install-[A-Za-z0-9]{6}$/);
+  assert.equal(relative[2],catalog.usbip.name);
   assert.match(trial.os.find(i=>i.args[0]!=='--usbip-check').args.at(-1),/Get-AuthenticodeSignature/);
   assert.deepEqual(await fs.readFile(trial.file),viiper);
   await assert.rejects(fs.stat(trial.installer),{code:'ENOENT'});

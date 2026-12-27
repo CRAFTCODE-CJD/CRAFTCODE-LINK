@@ -66,6 +66,20 @@ function scenario(work,previous,current){
   function checkData(){
     for(const [file,value] of preserved)assert.equal(fs.readFileSync(file,'utf8'),value);
   }
+  // Some Node versions on Windows silently skipped nested files when
+  // cpSync staged a tree under the Unicode fixture path. Recreate each
+  // verified archive entry and check its contents before launching care.
+  function stageFile(source,dest){
+    const stat=fs.lstatSync(source);
+    assert(!stat.isSymbolicLink());
+    if(stat.isDirectory()){
+      fs.mkdirSync(dest);
+      for(const entry of fs.readdirSync(source))stageFile(path.join(source,entry),path.join(dest,entry));
+    }else{
+      assert(stat.isFile());
+      fs.copyFileSync(source,dest,fs.constants.COPYFILE_EXCL);
+    }
+  }
   function apply(pkg,clean=false){
     const base=run(pkg.helper,[clean?'stage':'repair-stage',target]);
     assert(/^\.craftcode-install-\d+$/.test(base));
@@ -74,8 +88,9 @@ function scenario(work,previous,current){
     for(const entry of fs.readdirSync(pkg.payload)){
       const source=path.join(pkg.payload,entry),dest=path.join(dir,entry);
       if(clean)fs.renameSync(source,dest);
-      else fs.cpSync(source,dest,{recursive:true,errorOnExist:true,force:false});
+      else stageFile(source,dest);
     }
+    assert.deepEqual(inventory(dir),pkg.files,'staged files differ before care runs');
     run(pkg.helper,[clean?'commit':'repair',target,base]);
     assert(!fs.existsSync(dir),'unfinished transaction');
     checkData();
