@@ -109,7 +109,7 @@ function pipelineSample(s,source,baseline,outbound){
 }
 
 // Keep source, encoded and decoded rates separate. Counter deltas include a frozen interval.
-export function videoSamples(report, history) {
+export function videoSamples(report, history, {freshInbound=false}={}) {
   const samples=[];
   const next=new Map();
   const nonnegative=value=>Number.isFinite(value)&&value>=0?value:null;
@@ -120,6 +120,13 @@ export function videoSamples(report, history) {
     const bytes=outbound?s.bytesSent:s.bytesReceived;
     if(!frames && !bytes)continue;
     const record=history.get(s.id);
+    // A cached receive report must not renew the displayed measurement
+    // or move its baseline backwards, even during overlap of two SSRCs.
+    if(freshInbound&&!outbound&&(!Number.isFinite(s.timestamp)||
+        record&&record.ssrc===s.ssrc&&s.timestamp<=record.time)){
+      if(record)next.set(s.id,record);
+      continue;
+    }
     const reset=record && (frames<record.frames || bytes<record.bytes);
     const continuous=record && record.ssrc===s.ssrc && !reset && s.timestamp>=record.time &&
       s.timestamp-record.time<=10000;
@@ -128,9 +135,10 @@ export function videoSamples(report, history) {
     // A remote-inbound timestamp is the arrival time of a receiver report.
     // Polling getStats again does not make that packet-loss observation new.
     const feedbackTime=feedback?.timestamp;
+    const lastFeedback=outbound&&record?.ssrc===s.ssrc?record?.feedbackTime:undefined;
     const freshFeedback=outbound && Number.isFinite(feedbackTime) &&
       feedbackTime<=s.timestamp && s.timestamp-feedbackTime<=10000 &&
-      (record?.feedbackTime===undefined || record.ssrc!==s.ssrc || feedbackTime>record.feedbackTime);
+      (lastFeedback===undefined || feedbackTime>lastFeedback);
     const work=outbound?s.totalEncodeTime:s.totalDecodeTime;
     const emitted=s.jitterBufferEmittedCount,delay=s.jitterBufferDelay;
     const bufferMs=prev && emitted>prev.emitted && delay>=prev.delay
@@ -139,7 +147,7 @@ export function videoSamples(report, history) {
     const source=outbound?report.get(s.mediaSourceId):null;
     const pipeline=pipelineSample(s,source,record?.pipelineBaseline,outbound);
     next.set(s.id,{bytes,frames,work,emitted,delay,window,ssrc:s.ssrc,time:s.timestamp,
-      feedbackTime:outbound ? (feedbackTime ?? prev?.feedbackTime) : undefined,lost:s.packetsLost,received:s.packetsReceived,
+      feedbackTime:freshFeedback ? feedbackTime : lastFeedback,lost:s.packetsLost,received:s.packetsReceived,
       pipelineBaseline:pipeline.baseline});
     const workMs=prev && frames>prev.frames && Number.isFinite(prev.work) && Number.isFinite(work) && work>=prev.work
       ? (work-prev.work)*1000/(frames-prev.frames):null;

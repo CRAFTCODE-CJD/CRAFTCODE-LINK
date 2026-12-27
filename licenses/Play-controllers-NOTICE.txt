@@ -1,0 +1,18 @@
+CRAFTCODE LINK Playtest / Optional controllers on Windows x64
+
+These independent programs are not included in the LINK ZIP. With local
+approval the host can download the pinned releases from their publishers.
+
+VIIPER v0.10.3, standalone, GPL-3.0
+https://github.com/Alia5/VIIPER/tree/v0.10.3
+https://github.com/Alia5/VIIPER/blob/v0.10.3/LICENSE.txt
+https://github.com/Alia5/VIIPER/releases/tag/v0.10.3
+
+usbip-win2 0.9.8.1, BSD-2-Clause
+https://github.com/vadimgrn/usbip-win2/tree/v.0.9.8.1
+https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1
+See usbip-win2-LICENSE.txt. The Windows installer has separate terms
+and may offer the Microsoft Visual C++ x64 Redistributable.
+
+The LINK helper uses golang.org/x/crypto v0.48.0 and golang.org/x/sys
+v0.41.0. Their notices are included in resources/app/bin/Peer-TURN-LICENSES.txt.

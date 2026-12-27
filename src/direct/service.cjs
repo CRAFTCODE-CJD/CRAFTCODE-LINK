@@ -19,16 +19,23 @@ const {PeerMedia}=require('./peer-media.cjs');
 const {MediaKeys}=require('./media-keys.cjs');
 const uuid=v=>typeof v==='string' && /^[a-f0-9-]{36}$/.test(v);
 const roomDoor=v=>typeof v==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
+const ringKey=(card,id)=>card.id+'/'+card.device+'/'+id;
+const MAX_EARLY_ANSWERS=256,MAX_RING_AGE=60000;
 const ROOM_PROBE_GRACE=8000,ROOM_LINK_STALE=25000,ROOM_LINK_FRESH=12000;
 class DirectService {
-  constructor({store,gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,roomToken=()=>null,busy=()=>false,dhtFactory,nics=interfaces,relayOptions={}}){
+  constructor({store,boardChanged=()=>{},gameEvent=()=>{},chatEvent=()=>{},attachmentIO,changed=()=>{},incoming=()=>{},notice=()=>{},hostRoom,roomInfo=()=>null,roomToken=()=>null,busy=()=>false,dhtFactory,nics=interfaces,relayOptions={}}){
     Object.assign(this,{store,changed,incoming,notice,hostRoom,roomInfo,roomToken,busy,nics});
     this.profile=store.read();this.links=new Set();this.allSockets=new Set();this.near=new Map();this.requests=new Map((this.profile?.requests||[]).map(c=>[c.id,c]));
     this.grants=new Map();this.returning=new Map();this.tunnels=new Map();this.nextLookup=new Map();this.lastDial=new Map();this.lastRing=new Map();
+    this.earlyAnswers=new Map();
     this.roomRouteChecks=new WeakMap();
+    this.clearPlayAdmissions();
     this.audience={mode:'friends',ids:new Set()};
     this.pendingAvatars=new Map();this.pendingStyles=new Map();
     this.roomPeople=new (require('./room-people.cjs').RoomPeople)(this);
+    this.assistance=new (require('../assistance/contact.cjs').AssistanceContacts)(this);
+    this.board=new (require('../assistance/room.cjs').RoomBoard)(this,boardChanged);
+    this.playPairs=new (require('./play-pairs.cjs').PlayPairs)(this);
     this.voiceChannels=new GroupVoice(this);
     this.groupChanged=()=>this.voiceChannels.reconcile();
     this.groups=new (require('../groups/service.cjs').Groups)(this,store);
@@ -67,10 +74,17 @@ class DirectService {
     if(this.profile.lan&&this.network.canDiscover())this.network.startLan(this.profile.lan).catch(()=>{this.issue=tr('Выбранная сеть недоступна.');this.update();});
     this.lastScan=Date.now();this.timer=setInterval(()=>this.tick(),5000);this.timer.unref();this.tick();
   }
-  update(){if(this.dirty)return;this.dirty=setTimeout(()=>{this.dirty=null;this.peerMedia.reconcile();this.changed();},90);}
+  update(){if(this.dirty)return;this.dirty=setTimeout(()=>{this.dirty=null;this.peerMedia.reconcile();this.playPairs.reconcile();this.board.reconcile();this.changed();},90);}
   save(next){
     if(!next.dht)delete next.discoverySeeds;
-    this.store.write(next);this.profile=next;this.me=publicCard(next);this.update();
+    this.store.write(next);this.profile=next;this.me=publicCard(next);
+    // Removing a friend or a device ends continuity even if it is added back.
+    for(const entry of [this.guestAppearance,...this.grants.values()]){
+      const pin=this.playAdmissions.get(entry);
+      if(pin&&!this.playContactCurrent(pin))this.playAdmissions.delete(entry);
+    }
+    this.playPairs.pruneAdmissions();
+    this.assistance.reconcile();this.board.reconcile();this.update();
   }
   rememberDiscoveryNodes(replies){
     if(!this.profile?.dht)return;
@@ -100,6 +114,7 @@ class DirectService {
     if(this.paused||owner!==this.me?.id||!validPrivacy(options))throw Error(tr('Не удалось сохранить настройки приватности.'));
     const old=privacyOf(this.profile.privacy),next=privacyOf(options);
     this.save({...this.profile,privacy:next});
+    if(this.hidden||!next.friendRequests||!next.invites)this.playPairs.clear();
     if(this.pending && !this.pending.taken && (this.hidden || (this.pending.roomInvitation||this.pending.admit?!next.invites:!next.calls)))this.reject();
     if(this.hidden && old.status!=='invisible'){
       this.cancel();this.near.clear();void this.chats.files.clear();
@@ -196,22 +211,54 @@ class DirectService {
     const room=this.roomInfo(),token=this.roomToken();
     if(this.strict||this.paused||!this.profile||!this.me||!token||!room||room.groupVoice||
       typeof peer!=='string'||peer===room.selfId||!room.peers?.some(p=>p.id===peer))return null;
-    let link,wire;
+    let link,wire,admission;
     if(room.role==='host'&&this.publishRoom&&room.invite){
       const tunnel=[...this.tunnels.values()].find(t=>t.peer===peer&&t.invite===room.invite&&!t.raw.destroyed);
       const grant=tunnel&&this.grants.get(tunnel.device);
       if(!tunnel||!grant?.joined||grant.id!==tunnel.id||grant.invite!==room.invite||grant.person!==tunnel.person)return null;
       ({link,wire}=tunnel);
+      admission=grant;
       if(link?.card.id!==tunnel.person||link?.card.device!==tunnel.device)return null;
     }else if(room.role==='guest'&&peer===room.hostId&&this.guestAppearance){
       const guest=this.guestAppearance;
+      admission=guest;
       wire=token.getLinkWire?.();
       link=wire&&this.linksTo(guest.person).find(l=>l.card.device===guest.device&&l.wire===wire);
     }else return null;
     if(!link||!wire||wire.destroyed||link.wire!==wire||!this.links.has(link)||link.socket.destroyed||
       this.blocked(link.card.id)||this.contact(link.card.id)?.state!=='friend'||
       !this.contact(link.card.id).devices.includes(link.card.device))return null;
-    return {room:token,link,wire,role:room.role};
+    // A replacement wire keeps the admission object. A new invitation or a
+    // return after goodbye creates another one, even for the same device.
+    let pin=this.playAdmissions.get(admission);
+    if(!pin||pin.room!==token||pin.role!==room.role||pin.person!==link.card.id||pin.device!==link.card.device||
+      pin.owner!==this.me.id||pin.localDevice!==this.me.device){
+      pin={room:token,role:room.role,person:link.card.id,device:link.card.device,owner:this.me.id,
+        localDevice:this.me.device,tag:admission.room,continuity:Object.freeze({})};
+      this.playAdmissions.set(admission,pin);
+    }
+    return {room:token,link,wire,role:room.role,continuity:pin.continuity};
+  }
+  clearPlayAdmissions(){this.playAdmissions=new WeakMap();}
+  playContactCurrent(pin){
+    const friend=this.contact(pin.person);
+    return pin.owner===this.me?.id&&pin.localDevice===this.me?.device&&friend?.state==='friend'&&
+      !this.blocked(pin.person)&&friend.devices.includes(pin.device);
+  }
+  // Only for retaining a suspended permission. Sending or applying input
+  // still requires a fresh, authenticated roomControlRoute.
+  mayRestorePlay(scope){
+    if(!scope?.room||!scope.continuity||this.strict||this.paused||!this.profile||!this.me||
+      this.roomToken()!==scope.room)return false;
+    const room=this.roomInfo();
+    if(!room||room.groupVoice||scope.role!==room.role)return false;
+    const {role,person,device}=scope;
+    const entry=role==='host'?this.grants.get(device):this.guestAppearance;
+    const pin=this.playAdmissions.get(entry);
+    if(!pin||pin.continuity!==scope.continuity||pin.room!==scope.room||pin.role!==role||
+      pin.person!==person||pin.device!==device||entry.person!==person||!this.playContactCurrent(pin))return false;
+    if(role==='host')return !!(this.publishRoom&&room.invite&&entry.invite===room.invite&&entry.joined&&entry.until>=Date.now());
+    return role==='guest'&&entry.device===device&&!!pin.tag&&entry.room===pin.tag;
   }
   mediaRoute(peer){
     if(!this.profile?.dht)return null;
@@ -460,7 +507,7 @@ class DirectService {
       }
       if(!f){const t=setTimeout(()=>{if(!this.contact(l.card.id))s.destroy();},45000);t.unref();s.once('close',()=>clearTimeout(t));}
       this.update();
-    },(l,m)=>this.message(l,m),l=>{this.links.delete(l);this.library?.network.wire.disconnected(l);this.groups.lost(l);this.groups.files?.disconnected(l);this.game.files.disconnected(l);this.chats.files.disconnected(l);this.update();});
+    },(l,m)=>this.message(l,m),l=>{this.links.delete(l);this.assistance.reconcile();this.board.reconcile();this.library?.network.wire.disconnected(l);this.groups.lost(l);this.groups.files?.disconnected(l);this.game.files.disconnected(l);this.chats.files.disconnected(l);this.update();});
   }
   reach(f,{alternate=false}={}){
     if(!this.network.canDiscover())return;
@@ -601,6 +648,7 @@ class DirectService {
   }
   dialOK(key){if(Date.now()-(this.lastDial.get(key)||0)<12000)return false;this.lastDial.set(key,Date.now());return true;}
   tick(){
+    this.assistance.reconcile();this.board.reconcile();
     if(!this.profile||this.paused)return;this.game.tick();const now=Date.now();
     if(this.profile.chatMutes){
       const active=require('./chat-mutes.cjs').readChatMutes(this.profile.friends,this.profile.chatMutes,now);
@@ -624,7 +672,8 @@ class DirectService {
     }
     for(const [k,v] of this.near)if(now-v.time>80000){this.near.delete(k);this.update();}
     for(const [k,t] of this.lastDial)if(now-t>180000)this.lastDial.delete(k);
-    for(const [k,t] of this.lastRing)if(now-t>60000)this.lastRing.delete(k);
+    for(const [k,t] of this.lastRing)if(now-t>MAX_RING_AGE)this.lastRing.delete(k);
+    for(const [k,until] of this.earlyAnswers)if(now>until)this.earlyAnswers.delete(k);
     // Wall clock corrections must not simultaneously expire every friend link.
     const clock=performance.now();
     for(const l of this.links)if(this.contact(l.card.id)?.state==='friend'){
@@ -635,11 +684,11 @@ class DirectService {
     this.announceRooms();this.groups.tick();this.library?.tick();this.chats.tick();this.voiceChannels.reconcile();
     for(const l of this.links)if(l.remoteRoom && l.remoteRoom.until<=now){delete l.remoteRoom;this.update();}
     for(const f of this.profile.friends)this.reach(f);
-    if(this.pending?.expires<now)this.reject();
-    if(this.out?.expires<now)this.cancel(tr('Друг не ответил.'));
+    if(this.pending?.expires<now)this.reject(true);
+    if(this.out?.expires<now)this.cancel(tr('Друг не ответил.'),'timeout');
     for(const [id,g] of this.grants)if(this.roomInfo()?.invite!==g.invite)this.grants.delete(id);else if(this.linksTo(g.person).some(l=>l.card.device===id && l.wire))g.until=now+150000;else if(g.until<now)this.grants.delete(id);
   }
-  friendSignal(kind){return {kind,library:this.library?1:0,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,fileWindows:1,fileResume:1,largeGroupFiles:1,largeFiles:1,appearance:1,cardStyle:1,roomPeople:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
+  friendSignal(kind){return {kind,library:this.library?1:0,groups:1,groupAppearance:1,groupPalettes:1,lanFiles:this.game.files.io?1:0,chat:this.chats.usable()?1:0,files:this.chats.files.available?1:0,captions:1,readReceipts:1,replies:1,fileChunks:1,fileWindows:1,fileResume:1,largeGroupFiles:1,largeFiles:1,extendedFiles:1,lanChunks:1,appearance:1,cardStyle:1,roomPeople:1,playPairs:1,assistBoard:1,mediaRelay:require('../media/peer-turn.cjs').available()?1:0};}
   message(l,m){
     const c=l.card,f=this.contact(c.id);
     if(this.strict||this.paused||!this.links.has(l)||l.socket.destroyed||this.blocked(c.id))return;
@@ -666,6 +715,9 @@ class DirectService {
       if(f.state==='invited')this.setFriend({...f,state:'friend'});
       l.library=!!this.library&&m.library===1;
       l.roomPeople=m.roomPeople===1;
+      l.playPairs=m.playPairs===1;
+      l.assistBoard=m.assistBoard===1;
+      this.board.reconcile();
       l.mediaRelay=m.mediaRelay===1;
       l.groupAppearance=m.groupAppearance===1;
       l.groupPalettes=l.groupAppearance&&m.groupPalettes===1;
@@ -684,7 +736,9 @@ class DirectService {
       this.announceRooms();
       const capable=m.chat===1;
       const files=capable && m.files===1;
-      const filesChanged=l.filesCapable!==files || l.largeFiles!==(m.largeFiles===1);
+      const filesChanged=l.filesCapable!==files || l.largeFiles!==(m.largeFiles===1)||l.extendedFiles!==(m.extendedFiles===1);
+      l.extendedFiles=m.extendedFiles===1;
+      l.lanChunks=l.lanFiles&&m.lanChunks===1;
       l.largeGroupFiles=m.largeGroupFiles===1;
       l.largeFiles=m.largeFiles===1;
       l.filesCapable=files;
@@ -700,7 +754,14 @@ class DirectService {
     if(f?.state!=='friend')return;
     l.lastSeen=performance.now();
     if(m.kind==='media-key'){this.mediaKeys.receive(l,m);return;}
-    if(m.kind==='room-person'||m.kind==='room-people'){this.roomPeople.receive(l,m);return;}
+    if(m.kind==='assist-board'){this.board.receive(l,m);return;}
+    if(m.kind==='assist-doc'){if(this.assistance.receive(l,m))this.board.refresh();return;}
+    if(m.kind==='play-pair'){this.playPairs.receive(l,m);return;}
+    if(m.kind==='room-person'||m.kind==='room-people'){
+      this.roomPeople.receive(l,m);
+      if(m.kind==='room-people')this.playPairs.reconcile();
+      return;
+    }
     if(m.kind==='group-voice'){this.voiceChannels.receive(l,m);return;}
     if(m.kind==='library'){if(l.library&&this.library)void this.library.network.wire.receive(l,m).catch(()=>{});return;}
     if(m.kind==='group-file'){if(this.groups.fileAllowed(l))void this.groups.files?.receive(l,m).catch(()=>{});return;}
@@ -750,7 +811,7 @@ class DirectService {
           this.seenTimer=setTimeout(()=>this.flushSeen(),60000);this.seenTimer.unref();
         }
       }
-      if(status!==l.contactStatus){l.contactStatus=status;this.update();}
+      if(status!==l.contactStatus){l.contactStatus=status;this.assistance.reconcile();this.board.reconcile();this.update();}
       const b=m.back;
       const back=b && roomDoor(b.id) && typeof b.title==='string' && b.title.trim() && b.title.length<=48 && Number.isInteger(b.count)&&b.count>=1&&b.count<=17?{id:b.id,title:b.title,count:b.count,again:b.again===true}:null;
       l.remoteRoom={door:m.door,count:m.count,inCall:status!=='offline'&&m.inCall===true,again:m.again===true,back,game:m.game===1,until:Date.now()+50000};
@@ -758,6 +819,8 @@ class DirectService {
       return;
     }
     if(m.kind==='ring'&&uuid(m.id)){
+      const key=ringKey(c,m.id);
+      if(this.earlyAnswers.get(key)>=Date.now())return;
       const current=this.roomInfo();
       if(m.resume!==undefined && (m.resume!==true || !roomDoor(m.door))){l.send({kind:'busy',id:m.id});return;}
       if(m.door!==undefined && (!roomDoor(m.door) || !this.publishRoom || this.listedRoom?.door!==m.door ||
@@ -772,29 +835,42 @@ class DirectService {
       if(m.resume && !returning || admission&&!returning&&!this.allows(c.id)){l.send({kind:'busy',id:m.id});return;}
       const full=admission && current.peers?.length>=LIMITS.participants;
       if(this.dnd||full||this.busy()&&!current||this.pending||this.out){if(this.pending?.id!==m.id)l.send({kind:'busy',id:m.id});return;}
-      if(!Number.isSafeInteger(m.expires)||m.expires<Date.now()||m.expires>Date.now()+60000||this.lastRing.has(m.id))return;
+      if(!Number.isSafeInteger(m.expires)||m.expires<Date.now()||m.expires>Date.now()+MAX_RING_AGE||this.lastRing.has(key))return;
       if(returning){
         if(this.linksTo(c.id).some(link=>link.card.device===c.device&&link.wire)){l.send({kind:'busy',id:m.id});return;}
-        this.lastRing.set(m.id,Date.now());
+        this.lastRing.set(key,Date.now());
         this.grants.set(c.device,{id:m.id,person:c.id,invite:current.invite,until:Date.now()+150000});
         l.send({kind:'join-here',id:m.id,invite:current.invite});this.announceRooms();this.update();return;
       }
       if(Date.now()-(this.lastRing.get(c.id)||0)<3000){l.send({kind:'busy',id:m.id});return;}
-      this.lastRing.set(m.id,Date.now());
-      this.lastRing.set(c.id,Date.now());this.pending={id:m.id,peer:c.id,device:c.device,admit:admission?current.invite:null,roomInvitation:!m.door&&m.roomInvitation===true,switchCall:!!current,expires:Math.min(m.expires,Date.now()+30000)};this.incoming();this.update();return;
+      this.lastRing.set(key,Date.now());
+      this.lastRing.set(c.id,Date.now());this.pending={id:m.id,peer:c.id,device:c.device,admit:admission?current.invite:null,roomInvitation:!m.door&&m.roomInvitation===true,switchCall:!!current,expires:Math.min(m.expires,Date.now()+30000),
+        localOwner:this.me?.id,localDevice:this.me?.device,friendship:this.chats.epoch(f)};
+      this.incoming();this.update();return;
     }
     if(m.kind==='cancel'||m.kind==='decline'){
       const grant=this.grants.get(c.device);
       if(grant && !grant.joined && grant.person===c.id && grant.id===m.id)this.dropGrant(c.device);
       if(m.kind==='cancel' && this.pending?.id===m.id && this.pending.peer===c.id && this.pending.device===c.device){
-        this.pending=null;this.update();return;
+        // A legacy early cancel may mean another device answered this call.
+        const missed=m.outcome==='hangup'||m.outcome==='timeout'||(m.outcome===undefined&&this.pending.expires<=Date.now());
+        this.finishRinging(missed);return;
+      }
+      // A call rings on one route per device, but an answer on a sibling
+      // device cancels it over all routes. A faster route can win the race.
+      if(m.kind==='cancel'&&m.outcome==='answered'&&roomDoor(m.id)){
+        const key=ringKey(c,m.id);
+        if(!this.lastRing.has(key)&&!this.earlyAnswers.has(key)){
+          if(this.earlyAnswers.size>=MAX_EARLY_ANSWERS)this.earlyAnswers.delete(this.earlyAnswers.keys().next().value);
+          this.earlyAnswers.set(key,Date.now()+MAX_RING_AGE);
+        }
       }
     }
     const out=this.out;
     if(out && out.id===m.id && out.peer===c.id && out.wait.has(c.device)){
       if(m.kind==='join-here'&&!out.taken&&out.canJoin&&(!this.busy() || !!out.door)&&out.expires>=Date.now()){
         decodeInvite(m.invite);
-        for(const other of this.linksTo(out.peer))if(other.card.device!==c.device)other.send({kind:'cancel',id:out.id});
+        for(const other of this.linksTo(out.peer))if(other.card.device!==c.device)other.send({kind:'cancel',id:out.id,outcome:'answered'});
         this.out=null;this.pending={id:out.id,peer:c.id,device:c.device,expires:out.expires,taken:true,joining:true,resume:out.resume,door:out.door,invite:m.invite};
         this.incoming('join');this.update();return;
       }
@@ -802,7 +878,14 @@ class DirectService {
         out.taken=l;
         this.accepted(out,l).catch(()=>{if(this.out===out)this.cancel(tr('Не удалось открыть комнату.'));});return;
       }
-      if(['decline','busy'].includes(m.kind)&&!out.taken){out.wait.delete(c.device);if(!out.wait.size)this.cancel(out.resume?tr('Эта комната уже недоступна.'):m.kind==='busy'?tr('Друг занят.'):tr('Вызов отклонён.'));return;}
+      if(['decline','busy'].includes(m.kind)&&!out.taken){
+        out.wait.delete(c.device);
+        if(!out.wait.size){
+          if(m.kind==='decline'&&m.outcome==='timeout')this.cancel(tr('Друг не ответил.'),'timeout');
+          else this.cancel(out.resume?tr('Эта комната уже недоступна.'):m.kind==='busy'?tr('Друг занят.'):tr('Вызов отклонён.'));
+        }
+        return;
+      }
     }
     if(m.kind==='invite'&&this.pending?.taken && this.pending.id===m.id&&this.pending.peer===c.id && this.pending.device===c.device && this.pending.expires>=Date.now() && !this.pending.joining){
       decodeInvite(m.invite);this.pending.joining=true;this.pending.invite=m.invite;this.pending.device=c.device;this.incoming('join');return;
@@ -842,7 +925,7 @@ class DirectService {
   async accepted(out,link){
     const room=this.roomInfo();
     if(out.hostInvite ? room?.role!=='host'||room.invite!==out.hostInvite : this.busy())throw Error(tr('Вызов завершён.'));
-    for(const l of this.linksTo(out.peer))if(l.card.device!==link.card.device)l.send({kind:'cancel',id:out.id});
+    for(const l of this.linksTo(out.peer))if(l.card.device!==link.card.device)l.send({kind:'cancel',id:out.id,outcome:'answered'});
     const info=await this.hostRoom(link.route,()=>this.out===out&&!link.socket.destroyed,out.peer);if(this.out!==out || !info?.invite)return;
     this.grants.set(link.card.device,{id:out.id,person:out.peer,invite:info.invite,until:Date.now()+150000});
     link.send({kind:'invite',id:out.id,invite:info.invite});this.touch(out.peer);this.out=null;this.update();
@@ -891,8 +974,28 @@ class DirectService {
       return wire;
     }};
   }
-  reject(){if(this.pending)for(const l of this.linksTo(this.pending.peer))l.send({kind:'decline',id:this.pending.id});this.pending=null;this.update();}
-  cancel(msg){if(this.out)for(const l of this.linksTo(this.out.peer))l.send({kind:'cancel',id:this.out.id});this.out=null;if(msg)this.notice(msg);this.update();}
+  finishRinging(missed){
+    const p=this.pending;
+    this.pending=null;
+    if(missed&&p&&!p.taken&&!p.joining&&!p.roomInvitation&&!p.admit&&!p.door&&!p.resume&&
+       this.me&&p.localOwner===this.me.id&&p.localDevice===this.me.device&&!this.paused&&!this.strict&&!this.hidden){
+      const friend=this.chats.friend(p.peer);
+      if(friend?.devices.includes(p.device)&&this.chats.epoch(friend)===p.friendship&&!this.chats.missedCall(p.peer))
+        this.notice(tr('Пропущенный вызов · ')+friend.name);
+    }
+    this.update();
+  }
+  reject(expired=false){
+    if(this.pending)for(const l of this.linksTo(this.pending.peer))l.send({kind:'decline',id:this.pending.id,...(expired?{outcome:'timeout'}:{})});
+    this.finishRinging(expired);
+  }
+  cancel(msg,outcome){
+    if(this.out){
+      const reason=this.out.taken?'answered':outcome??(msg?'closed':'hangup');
+      for(const l of this.linksTo(this.out.peer))l.send({kind:'cancel',id:this.out.id,outcome:reason});
+    }
+    this.out=null;if(msg)this.notice(msg);this.update();
+  }
   forget(id,block=false){
     let blocked=this.profile.blocked||[];
     if(block&&!this.blocked(id)){
@@ -900,6 +1003,7 @@ class DirectService {
       if(!name||!hex32(id)||blocked.length>=256)throw Error(tr('Не удалось добавить контакт в список блокировки.'));
       blocked=[...blocked,{id,name}];
     }
+    for(const key of this.earlyAnswers.keys())if(key.startsWith(id+'/'))this.earlyAnswers.delete(key);
     this.game.remove(id);this.audience.ids.delete(id);for(const [device,g] of this.returning)if(g.person===id)this.returning.delete(device);
     const contactAvatars={...this.profile.contactAvatars};delete contactAvatars[id];this.pendingAvatars.delete(id);
     const contactStyles={...this.profile.contactStyles};delete contactStyles[id];this.pendingStyles.delete(id);
@@ -929,8 +1033,11 @@ class DirectService {
     try{this.store.write(this.profile);}catch{this.issue=tr('Не удалось сохранить профиль.');this.update();}
   }
   async stop(preserveDownloads=true){
+    this.board.clear();this.assistance.clear();
+    this.earlyAnswers.clear();this.lastRing.clear();
+    this.playPairs.clear();
     this.lastRefresh=0;this.lastRouteChange=0;this.lastRouteChangeKind=null;this.lastRouteChangeReason=null;this.routeEventRevision=0;
-    this.roomRouteChecks=new WeakMap();this.lastUnboundRouteHint=undefined;
+    this.roomRouteChecks=new WeakMap();this.clearPlayAdmissions();this.lastUnboundRouteHint=undefined;
     const mediaClosed=this.peerMedia.close();
     this.relay.stop();this.relayWait.clear();
     this.flushSeen();

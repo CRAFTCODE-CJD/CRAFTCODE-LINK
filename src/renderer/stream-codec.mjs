@@ -8,6 +8,17 @@ const maxCandidates=16, maxCache=8;
 const maxRestoreAttempts=3;
 const maxAdviceAttempts=3, maxProbeAttempts=2, retryDelayMs=1500;
 
+const aboveFullHD=(width,height)=>width*height>1920*1080;
+function vp8Behind(video){
+  const p=video?.pipeline;
+  // The host must actually be feeding moving frames. A low rate in the
+  // guest's report, a static menu or congestion alone is not CPU evidence.
+  return video?.codec==='VP8'&&video.reason==='none'&&p?.seconds>=.5&&p.seconds<=4&&
+    Number.isFinite(p.captureFps)&&p.captureFps>=30&&Number.isFinite(p.encodedFps)&&
+    p.encodedFps>=0&&p.encodedFps<Math.min(24,p.captureFps*.6)&&
+    Number.isFinite(video.workMs)&&video.workMs>=30;
+}
+
 export function primaryCodec(codec){
   return typeof codec?.mimeType==='string' && families.has(codec.mimeType.toLowerCase()) && codec.clockRate===90000 &&
     (codec.sdpFmtpLine===undefined||typeof codec.sdpFmtpLine==='string'&&codec.sdpFmtpLine.length<=256&&validFmtp.test(codec.sdpFmtpLine));
@@ -176,6 +187,7 @@ export class ScreenSenderCodec{
     if(!requested||!current()||this.closed)return;
     let state=this.states.get(sender);
     if(!state){state={track,applied:false,override:false,failed:false,restorePending:false,restoreAttempts:0,adviceAttempts:0,retryAt:0};this.states.set(sender,state);}
+    state.largeGame=requested.framerate>=55&&aboveFullHD(requested.width,requested.height);
     // At most one parameter write. A prior incomplete capability observation
     // is not a parameter write and can be retried a small bounded number of
     // times, including the case where negotiation exposes alternatives late.
@@ -230,6 +242,26 @@ export class ScreenSenderCodec{
   async reviewGame(sender,sample,current){
     const s=this.states.get(sender);
     if(this.closed||!s?.applied||s.failed||s.explicitOriginal||s.track!==sender.track||!current())return;
+    const video=sample.video,now=this.clock(),testingVP8=s.kept||s.game?.trial;
+    // At 1440p60 a VP8 experiment can stall the entire interactive path.
+    // Keep an already confirmed efficient selection even if the network
+    // inflated the playout buffer. Also handle a resize on the same track.
+    if(s.largeGame||aboveFullHD(video?.sourceWidth,video?.sourceHeight)||aboveFullHD(video?.width,video?.height)){
+      s.game=null;
+      if(testingVP8)await this.fallback(sender,current);
+      return;
+    }
+    if(testingVP8){
+      // Some encoders keep reporting "none" while spending 60-100 ms per
+      // frame. Stop the experiment even if no valid guest feedback arrives.
+      const slow=sample.pairId&&vp8Behind(video),prev=s.slowVP8;
+      if(slow&&prev?.pair===sample.pairId&&now-prev.at>=500&&now-prev.at<=4500){
+        s.game=null;
+        await this.fallback(sender,current);
+        return;
+      }
+      s.slowVP8=slow?{pair:sample.pairId,at:now}:null;
+    }
     if(s.kept){
       // A software win on a single connection does not justify adding CPU
       // load after a second guest joins or when the encoder falls behind.
@@ -240,7 +272,7 @@ export class ScreenSenderCodec{
     }
     if(s.reviewed||s.original?.mimeType.toLowerCase()!=='video/vp8'||(!s.game?.trial&&s.selected.mimeType.toLowerCase()!=='video/h264'))return;
     s.game??=new GameLatency();
-    const action=s.game.sample({...sample,now:this.clock()});
+    const action=s.game.sample({...sample,now});
     if(!action)return;
     if(action==='keep'){
       s.kept=sample.turn.grant;s.game=null;

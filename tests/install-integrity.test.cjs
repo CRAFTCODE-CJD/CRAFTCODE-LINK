@@ -96,8 +96,18 @@ test('mixed library builds report missing renderer, changed importer and missing
 
 test('play permissions, helper and receiver modules are mandatory in the installed payload',()=>{
   for(const name of ['bin/link-play.exe','bin/link-wgc.node','src/game-capture.cjs','src/renderer/game-capture.mjs','src/play/device.cjs','src/play/session.cjs','src/play/ipc.cjs','src/play/protocol.cjs',
+     'src/play/adapter-control.cjs','src/play/adapter-setup.cjs','src/renderer/play-adapter.mjs','src/renderer/play-adapter.css','src/renderer/play-controller-test.mjs',
+     'src/play/xbox.cjs','src/renderer/play-xbox.mjs','src/renderer/play-overlay.mjs','src/renderer/play-overlay.css',
+     'src/assistance/consent.cjs','src/assistance/document.cjs','src/assistance/room.cjs','src/assistance/channel.cjs','src/assistance/contact.cjs',
+     'src/assistance/controller.cjs','src/assistance/window.cjs','src/assistance/board-preload.cjs','src/assistance/board.html',
+     'src/assistance/board.css','src/assistance/board.js','src/renderer/help-board.mjs',
+     'src/renderer/chat-view.mjs','src/renderer/conversation-search.mjs','src/renderer/transfer-center.mjs',
+     'src/files/storage.cjs','src/files/offer-check.cjs','src/game/files.cjs','src/files/file-wire.cjs','src/direct/personal-attachments.cjs',
+     'src/files/chat-bandwidth.cjs',
+     'src/play/ownership.cjs','src/play/pairs.cjs','src/direct/play-pairs.cjs','src/direct/room-people.cjs','src/renderer/play-direct.mjs',
+     'src/renderer/play-ownership.mjs','src/renderer/play-seats.mjs','src/renderer/screen-subscriptions.mjs',
      'src/window-sources.cjs','src/renderer/play-input.mjs','src/renderer/play-controller.mjs','src/renderer/play-wire.mjs','src/renderer/play-panel.mjs',
-     'src/renderer/game-latency.mjs','src/renderer/link-quality.mjs','src/renderer/stream-codec.mjs','src/renderer/video-stats.mjs']){
+     'src/renderer/game-latency.mjs','src/renderer/game-path.mjs','src/renderer/link-quality.mjs','src/renderer/stream-codec.mjs','src/renderer/video-stats.mjs']){
     assert.ok(integrityComponentNames.includes('resources/app/'+name),name);
   }
 });

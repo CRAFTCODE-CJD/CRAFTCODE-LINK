@@ -111,6 +111,7 @@ async function run(){
         if(process.env.LINK_QA_WGC){
           const native=ownRequire('./bin/link-wgc.node'),{start,release,stop}=native;
           const stats=globalThis.wgcMetrics={frames:0,stops:0,starts:0,leased:0};
+          globalThis.wgcIdle=()=>native.idle();
           native.start=(...args)=>{
             const cb=args.pop();
             stats.starts++;
@@ -126,6 +127,23 @@ async function run(){
         }
         // Deliver only the toggle event in-process. The real helper must
         // first confirm the fixture is foreground and its hotkey is bound.
+        if(process.env.LINK_QA_PLAY_LAUNCHER==='1'){
+          // Exercise real registration. Dispatch its callback without injecting
+          // keyboard events into Windows or the foreground application.
+          const bridge=ownRequire('./src/play/ipc.cjs'),createIPC=bridge.playIPC;
+          const launcherKey='Shift+'+String.fromCharCode(96);
+          bridge.playIPC=options=>createIPC({...options,shortcut:{
+            register(key,fn){
+              const ok=options.shortcut.register(key,fn);
+              if(ok&&key===launcherKey)globalThis.qaLauncher=fn;
+              return ok;
+            },
+            unregister(key){
+              if(key===launcherKey)globalThis.qaLauncher=null;
+              options.shortcut.unregister(key);
+            }
+          }});
+        }
         const devices=ownRequire('./src/play/device.cjs'),watch=devices.watchGame;
         devices.watchGame=(owner,receive)=>watch(owner,(kind,data)=>{
           const events=globalThis.qaPanelHistory??=[];
@@ -204,7 +222,22 @@ async function run(){
           return child;
         };
       }
-      if(process.env.LINK_QA_LIBRARY_ZIP||process.env.LINK_QA_GROUPS==='1')dialog.showOpenDialog=async()=>({canceled:!globalThis.testChosenFile,filePaths:globalThis.testChosenFile?[globalThis.testChosenFile]:[]});
+      if(process.env.LINK_QA_DROP==='1'&&process.env.LINK_QA_FILE_CHECK==='1'){
+        const storage=require('node:fs/promises'),openFile=storage.open;
+        // Only a test file selected in this isolated profile reads slowly.
+        storage.open=async function(name,...options){
+          const file=await openFile.call(this,name,...options);
+          if(name===globalThis.qaSlowSelection){
+            const read=file.read;
+            file.read=async function(...args){
+              await new Promise(resolve=>setTimeout(resolve,35));
+              return read.apply(this,args);
+            };
+          }
+          return file;
+        };
+      }
+      if(process.env.LINK_QA_LIBRARY_ZIP||process.env.LINK_QA_GROUPS==='1'||process.env.LINK_QA_FILE_CHECK==='1')dialog.showOpenDialog=async()=>({canceled:!globalThis.testChosenFile,filePaths:globalThis.testChosenFile?[globalThis.testChosenFile]:[]});
       if(process.env.LINK_QA_LIVE_CAMERA==='1'){
         globalThis.qaCameraAllow=false;globalThis.qaCameraPrompts=[];
         dialog.showMessageBox=async(_win,options)=>{globalThis.qaCameraPrompts.push(options);return {response:globalThis.qaCameraAllow?1:0};};
@@ -301,7 +334,7 @@ async function run(){
       assert(address,'unknown isolated test profile');
       const base=path.join(temp,id); await fs.mkdir(base,{recursive:true});
       const app=await _electron.launch({executablePath:testRuntime(),
-        args:[launcher,...(id==='boris'&&process.env.LINK_QA_PLAY_EARLY==='1'?require('../src/graphics.cjs').playbackArgs({isPackaged:true},null,true):[]),'--mute-audio','--no-error-dialogs',...(process.env.LINK_QA_LINK_MEDIA==='1'?[]:['--allow-loopback-in-peer-connection']),...(process.env.LINK_QA_PLAY_DESKTOP==='1'?['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']:['--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream'])]),'--craftlink-profile='+id],
+        args:[launcher,...(id===(process.env.LINK_QA_PLAY_TRIO==='1'?'vera':process.env.LINK_QA_PLAY_HANDOFF==='1'?'alice':'boris')&&process.env.LINK_QA_PLAY_EARLY==='1'?require('../src/graphics.cjs').playbackArgs({isPackaged:true},null,true):[]),'--mute-audio','--no-error-dialogs',...(process.env.LINK_QA_LINK_MEDIA==='1'?[]:['--allow-loopback-in-peer-connection']),...(process.env.LINK_QA_PLAY_DESKTOP==='1'?['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']:['--use-fake-device-for-media-stream',...(process.env.LINK_QA_LIVE_CAMERA==='1'?[]:['--use-fake-ui-for-media-stream'])]),'--craftlink-profile='+id],
         env:{...process.env,...(process.env.LINK_QA_LIBRARY_ZIP||process.env.LINK_QA_GAME_MEDIA==='1'?{APPDATA:base,LOCALAPPDATA:base}:{}),LINK_CHAT_TEST_DATA:base,LINK_CHAT_TEST_IP:address,XDG_CONFIG_HOME:base}});
       apps.add(app);
       if(process.env.LINK_QA_PLAY_DESKTOP==='1')app.process().stderr?.on('data',data=>{if(String(data).includes('Isolated LINK test main process failed:'))console.error('Isolated play launcher failed');});
@@ -313,7 +346,7 @@ async function run(){
       const cdp=await page.context().newCDPSession(page);
       await cdp.send('Emulation.setFocusEmulationEnabled',{enabled:true});
       await page.setViewportSize({width:1440,height:900});
-      if(process.env.LINK_QA_ROOM_CONTROLS==='1'||process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'){
+      if(process.env.LINK_QA_ROOM_CONTROLS==='1'||process.env.LINK_QA_GROUP_VOICE==='1'||process.env.LINK_QA_LIVE_CAMERA==='1'||process.env.LINK_QA_BOARD==='1'){
         await page.waitForFunction(()=>!!document.querySelector('#bookQuery')?.oninput);
         await page.waitForLoadState('load');
         await page.addInitScript(process.env.LINK_QA_LIVE_CAMERA==='1'?require('./live-camera-desktop.cjs').instrument:require('./room-controls-desktop.cjs').instrument);
@@ -358,7 +391,8 @@ async function run(){
       assert.deepEqual(errors,[]);console.log('PASS one isolated desktop client, no Windows adapter started.');return;
     }
     let b=await open('boris');
-    await create(a,'Анна'); await create(b,'Борис');
+    const playTrio=process.env.LINK_QA_PLAY_DESKTOP==='1'&&process.env.LINK_QA_PLAY_TRIO==='1';
+    await create(a,playTrio?'Алиса':'Анна'); await create(b,'Борис');
     await b.page.click('#bookCopy');
     const card=await b.app.evaluate(()=>globalThis.testClipboard);
     assert.match(card,/^CCF1:/);
@@ -378,6 +412,10 @@ async function run(){
     await a.page.click('#navFriends');
     await a.page.locator('#workspaceContacts .open-person-chat').click();
     await a.page.waitForFunction(()=>document.querySelector('#dmTitle').textContent==='Борис' && !document.querySelector('#dmInput').disabled);
+    if(process.env.LINK_QA_BOARD==='1'){
+      await require('./board-desktop.cjs')({a,b,errors,root});
+      assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_FRIEND_ACTIONS==='1'){
       await a.page.click('#navFriends');
       const quick=a.page.locator('#quickPeople [data-person]').first();
@@ -394,7 +432,9 @@ async function run(){
       assert.deepEqual(errors,[]);console.log('PASS real private network: send, cancel on both PCs, send again, accept; sidebar keyboard, DM list, profile and DM menu, remove confirmed.');return;
     }
     if(process.env.LINK_QA_PLAY_DESKTOP==='1'){
-      await require('./play-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
+      if(playTrio)await require('./play-trio-desktop.cjs')({a,b,open,create,bounded});
+      else await require('./play-desktop.cjs')(a,b);
+      assert.deepEqual(errors,[]);return;
     }
     if(process.env.LINK_QA_LIBRARY_ZIP){
       await require('./library-desktop.cjs')(a,b);assert.deepEqual(errors,[]);return;
@@ -463,6 +503,30 @@ async function run(){
     if(process.env.LINK_QA_DM_ATTACHMENTS==='1'){
       await require('./private-attachment-desktop.cjs')({a,b});
       assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_MISSED_CALLS==='1'){
+      await b.page.click('#navFriends');
+      await a.page.click('#dmCall');
+      await b.page.locator('#peerAccept').waitFor();
+      await a.page.click('#peerReject');
+      await b.page.locator('#peerCallDialog').waitFor({state:'hidden'});
+      await b.page.locator('#dmBadge').waitFor();
+      assert.equal(await b.page.locator('#dmBadge').innerText(),'1');
+      await b.page.click('#navChats');
+      await b.page.locator('#dmList .dm-entry').first().click();
+      const missed=b.page.locator('#dmLog .dm-missed-call');
+      await missed.waitFor();assert.equal(await missed.count(),1);
+      assert.match(await missed.innerText(),/Пропущенный вызов/);
+      assert(await missed.locator('time').getAttribute('datetime'));
+      await missed.getByRole('button',{name:'Перезвонить'}).press('Enter');
+      await a.page.locator('#peerAccept').waitFor();
+      await a.page.click('#peerReject');
+      await b.page.locator('#peerCallDialog').waitFor({state:'hidden'});
+      assert.equal(await a.page.locator('#dmLog .dm-missed-call').count(),0);
+      assert.equal(await missed.count(),1);
+      assert.deepEqual(errors,[]);
+      console.log('PASS missed call and keyboard callback on two isolated LINK clients, decline excluded');
+      return;
     }
     if(process.env.LINK_QA_TRANSFER_CENTER==='1'){
       await require('./transfer-center-desktop.cjs')({a,b});

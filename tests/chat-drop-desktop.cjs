@@ -18,6 +18,7 @@ module.exports=async({a,b})=>{
   const sender=a.page,viewer=b.page;
   await viewer.click('#navChats');await viewer.locator('#dmList button').click();
   await sender.waitForFunction(()=>!document.querySelector('#dmFile').disabled);
+  if(process.env.LINK_QA_BATCH==='1')return require('./batch-attachments-desktop.cjs')({sender:a,recipient:b,scope:'dm'});
   const png=await sender.evaluate(async()=>{
     const canvas=document.createElement('canvas');canvas.width=16;canvas.height=8;
     const g=canvas.getContext('2d');g.fillStyle='#21936b';g.fillRect(0,0,16,8);
@@ -30,9 +31,10 @@ module.exports=async({a,b})=>{
     },png);
   }
   const draft=sender.locator('#attachmentDraft');
-  if(process.env.LINK_QA_LARGE_FILE_MIB){
-    const count=Number(process.env.LINK_QA_LARGE_FILE_MIB);
-    assert(Number.isSafeInteger(count)&&count>256&&count<=4200);
+  const check=process.env.LINK_QA_FILE_CHECK==='1';
+  if(process.env.LINK_QA_LARGE_FILE_MIB||check){
+    const count=check?33:Number(process.env.LINK_QA_LARGE_FILE_MIB);
+    assert(check||Number.isSafeInteger(count)&&count>256&&count<=4200);
     const name='large-test-archive.iso',source=path.join(a.base,name),size=count*1024**2+37;
     const expected=crypto.createHash('sha256');
     async function* blocks(){
@@ -42,7 +44,37 @@ module.exports=async({a,b})=>{
       }
     }
     await pipeline(blocks(),createWriteStream(source,{flags:'wx'}));
+    if(check){
+      await a.app.evaluate((_,value)=>{globalThis.qaSlowSelection=value;},source);
+      await sender.click('#dmAttach summary');await require('./pick-attachments.cjs')(sender,'#dmFile',source,{send:false});
+      await sender.click('#attachmentDraftSend');
+      await draft.locator('progress').waitFor();
+      assert.equal(await draft.locator('bdi').innerText(),name);
+      assert(!(await draft.innerText()).includes(a.base));
+      await sender.focus('#attachmentDraftCancel');await sender.keyboard.press('Enter');
+      await sender.waitForFunction(()=>!document.querySelector('#attachmentDraftSend').disabled);
+      assert.equal(await draft.locator('bdi').innerText(),name);
+      await sender.click('#attachmentDraftCancel');
+      await draft.waitFor({state:'hidden'});
+      assert.equal(await viewer.locator('#dmLog article').count(),0);
+    }
     await dropFile(sender,'#dmLog',source);
+    if(check){
+      await sender.fill('#attachmentCaption','Retry after check');
+      await draft.locator('#attachmentDraftSend').click();
+      const meter=draft.locator('#attachmentDraftProgress progress');
+      await meter.waitFor();
+      assert(await meter.evaluate((e,size)=>e.max===size&&e.value>0&&e.value<size,size));
+      await sender.keyboard.press('Escape');
+      await sender.waitForFunction(()=>!document.querySelector('#attachmentDraftSend').disabled);
+      assert(await draft.isVisible());assert(!await meter.isVisible());
+      assert.equal(await sender.inputValue('#attachmentCaption'),'Retry after check');
+      assert.match(await draft.locator('#attachmentDraftStatus').innerText(),/отменена|canceled/);
+      assert.equal(await viewer.locator('#dmLog article').count(),0);
+      assert.equal(await sender.locator('#dmLog article').count(),0);
+      await a.app.evaluate(()=>{globalThis.qaSlowSelection=null;});
+      console.log('PASS picker and draft cancellation by keyboard, no message, caption ready for retry');
+    }
     await draft.locator('#attachmentDraftSend').click();
     const row=viewer.locator('#dmLog article').filter({hasText:name});
     const download=row.locator('[data-action=download]');
@@ -55,6 +87,7 @@ module.exports=async({a,b})=>{
     catch(error){throw Error('Large transfer did not finish: '+await row.innerText()+' / '+await sender.locator('#dmLog article').last().innerText(),{cause:error});}
     const saved=(await fs.readdir(root,{recursive:true})).find(p=>path.basename(p)===name);
     assert(saved);
+    if(check)assert.equal(await viewer.locator('#dmLog article').count(),1);
     const actual=crypto.createHash('sha256'),filename=path.join(root,saved);
     assert.equal((await fs.stat(filename)).size,size);
     for await(const bytes of createReadStream(filename))actual.update(bytes);

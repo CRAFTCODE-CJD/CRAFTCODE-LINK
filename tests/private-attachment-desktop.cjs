@@ -19,7 +19,6 @@ module.exports=async({a,b})=>{
   await b.page.waitForFunction(()=>!document.querySelector('#dmInput').disabled);
   const downloads=await b.app.evaluate(({app})=>app.getPath('downloads'));assert.equal(downloads,path.join(b.base,'Downloads'));
   await a.app.evaluate(({BrowserWindow,dialog})=>{
-    dialog.showOpenDialog=async()=>({canceled:!globalThis.testPicked,filePaths:globalThis.testPicked?[globalThis.testPicked]:[]});
     const win=BrowserWindow.getAllWindows()[0];
     // The native production check requires a visible foreground window before prompting.
     // The test simulates this one observation; show/showInactive/focus stay suppressed.
@@ -35,8 +34,8 @@ module.exports=async({a,b})=>{
     await a.page.click('#dmAttach summary');await a.page.click('#'+id);
   }
   async function choose(name,bytes){
-    const file=path.join(a.base,name);await fs.writeFile(file,bytes);await a.app.evaluate((_,f)=>{globalThis.testPicked=f;},file);
-    await attach('dmFile');await last.locator('.link-chat-body').filter({hasText:name}).waitFor();
+    const file=path.join(a.base,name);await fs.writeFile(file,bytes);
+    await a.page.click('#dmAttach summary');await require('./pick-attachments.cjs')(a.page,'#dmFile',file);await last.locator('.link-chat-body').filter({hasText:name}).waitFor();
   }
   const downloaded=()=>fs.readdir(downloads,{recursive:true,withFileTypes:true}).then(rows=>rows.filter(r=>r.isFile()).map(r=>path.join(r.parentPath,r.name)));
   const doc=crypto.randomBytes(2*1024**2+31),name='Общий документ '+'с длинным именем '.repeat(4)+'к матчу.bin';

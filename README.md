@@ -2,38 +2,45 @@
   <img src="src/renderer/assets/craftlink.png" width="104" alt="CRAFTCODE LINK logo">
 </p>
 <h1 align="center">CRAFTCODE LINK</h1>
-<p align="center"><strong>Chat, talk, share your screen and play LAN games with friends.</strong></p>
+<p align="center"><strong>Chat, share your screen and play games with friends on Windows.</strong></p>
 <p align="center">
-  Free &amp; open source · Windows x64 · MIT License<br>
+  Free &amp; open source · Windows x64 · <a href="LICENSE">MIT License</a><br>
   <a href="https://github.com/CRAFTCODE-CJD/CRAFTCODE-LINK/releases/latest"><strong>Download latest release</strong></a> ·
   <a href="README_RU.md">Русская версия</a> ·
+  <a href="docs/RELEASE_0.9.2.md">What’s new in 0.9.2</a> ·
   <a href="QA_REPORT.md">Test results</a>
 </p>
 
 LINK is a desktop messenger for small, trusted groups of friends. Create a local profile, exchange a contact card once and accept the friend request. The same contact can then receive messages, files, calls and game invitations. There is no mandatory LINK cloud account or central message-history service.
 
-[What's new in 0.9.1](docs/RELEASE_0.9.1.md) · [Measured results and known limitations](QA_REPORT.md)
+[Get started](#get-started) · [Play together](#play-together) · [Game LAN](#game-lan) · [Game library](#games-and-private-playtests) · [Build from source](#build-from-source)
 
-![Direct chat in CRAFTCODE LINK with a demonstration conversation](docs/media/readme/chat.webp)
+| What do you want to do? | Where to start |
+| --- | --- |
+| Share one local game | **Play together** (beta). The game runs on one PC. Friends watch and can request controls. |
+| Play a LAN match | **Game LAN**. Each player runs a compatible copy of the game on their own PC. |
+| Send a build to testers | **Games**. Share a private release with selected friends and publish updates. |
 
-*Illustrations were recorded on LINK 0.7.30 (Russian interface), using isolated demonstration profiles. They show the basic workflows; the current version includes additional controls described below and in Help.*
+![Selecting two files to send in a direct chat in LINK 0.9.2](src/renderer/assets/tutorials/chat.jpg)
+
+*Screenshots and demos use isolated demo profiles. Some examples show the Russian interface in LINK 0.7.30. See the in-app guide for the current controls.*
 
 ## Get started
 
 1. Download **Setup-x64.exe** from [GitHub Releases](https://github.com/CRAFTCODE-CJD/CRAFTCODE-LINK/releases/latest), install LINK and create a local profile. Choose a name, photo and theme if you like. Alternatively, extract the complete Portable ZIP to a writable folder and run `CRAFTCODE-LINK.exe`.
 2. Open **Friends → Copy contact card** and share the card privately with your friend. They open **Add friend**, paste the card and send a request. Accept it in **Requests**.
-3. Open your friend's chat or use the phone button to start a call. For a group, use **+** in the group rail; for a game, open **Game LAN** and invite your friends.
+3. Open your friend’s chat or select the phone icon to call. Use **+** in the group sidebar to create a group.
 
-Use **? → Help** for the searchable Russian and English guide and four short, built-in video walkthroughs with subtitles. They play locally on request. The optional first-steps guide helps new users get started.
+Open **Settings → Updates and help** for updates, connection checks and the built-in guide. The **?** button also opens Help. Six short video walkthroughs with subtitles play locally on request. The first-steps guide is optional.
 
 ## What you can do
 
 | Feature | How it works |
 | --- | --- |
-| **Private conversations** | Text, emoji, photos, voice messages, round video messages, link previews, drag-and-drop and clipboard images. Search saved messages and file names locally; use a message's context menu to send a text reply with a quotation. Delivery and read marks reflect recipient acknowledgments. |
+| **Private conversations** | Send text, emoji, photos, voice messages and round video messages. Paste or drag images, preview links and reply with a quote from the context menu. Check marks show delivery and read receipts. Use **Ctrl + F** to search messages and file names in a direct chat, room or Game LAN. |
 | **Offline messages and files** | Pending direct messages stay in your encrypted local queue until the relevant devices can connect. Recipients choose when to download attachments; large file offers require the original file to remain available. |
-| **File transfers** | The File transfers window above Help brings together permitted offers and current or recent transfers across chats, rooms and Game LAN, with progress, speed and relevant actions. On compatible versions, a previously approved direct-chat download can resume after a disconnect or app restart, after checking the saved portion against its recorded integrity data. The original sender device and unchanged file must still be available. Media-room downloads support in-session pause/resume; they do not have persistent direct-chat download recovery. |
-| **Voice and video calls** | Accept an invitation, choose your own microphone, camera and screen. Adjust each friend's voice and stream volume independently and set local digital output limits. Two-person video calls have a movable self-preview. |
+| **File transfers** | Select up to 12 files at once. **File transfers** above Help shows progress, speed and recent transfers. Direct chats can resume an approved download after a disconnect or restart once LINK verifies the saved part. Keep the original file unchanged and the sending device online. Media rooms support pause and resume within the current session. |
+| **Voice and video calls** | Call back missed direct LINK calls from **Chats**. Each participant chooses their own microphone, camera and screen. Adjust voice and stream volume independently, set local output limits and move your self-preview in a video call. |
 | **Screen sharing** | Share an open window or screen, with system sound on supported Windows systems. Choose targets up to 1440p60 and a bitrate ceiling up to 32 Mbps. Compatible clients send screen and system sound only where viewing is requested; fullscreen shows speaking participants and receive statistics. Measured capture, encode and send rates help identify bottlenecks. Your own screen preview can pause in the background or be turned off without stopping the stream. |
 | **Groups and channels** | Host a private group on your computer, create text/voice channels, set permissions, invite friends and customize the group picture and theme. Personal conversations remain accessible beside group channels in a wide window. |
 | **Game LAN** | A separate virtual game network, invitation flow, participant list and match chat. Chat works even while the game adapter is off. |
@@ -58,9 +65,9 @@ Open **Games** to browse the library, choose a drive or switch to **Big screen**
 5. Players can opt in to sharing verified blocks. The publisher must be online to authorize downloads. Revoking access stops new transfers and leaves installed copies on other devices.
 6. In **Games → Storage & network**, choose **Check cache** and review the estimate. **Clear cache** verifies each duplicate before deleting it. Saves and rollback versions stay on disk. Repairing damaged files later may require the publisher to be online.
 
-Click a local photo thumbnail in chat to open it. Scroll to zoom, use the arrows to browse, and press Esc to close.
+### Calls and chat
 
-### Example: start a call and keep chatting
+Click a local photo thumbnail in chat to open it. Scroll to zoom, use the arrows to browse, and press Esc to close.
 
 Accept a friend's call, return to their private chat while the room stays connected, and switch back to the call.
 
@@ -68,23 +75,45 @@ Accept a friend's call, return to their private chat while the room stays connec
 
 Choose **Watch** on the participant's card to receive their screen and system audio; **Stop watching** leaves the voice conversation connected. This selective delivery is available between compatible clients, while older clients retain their original behavior. In compatible direct rooms, LINK can restore an explicitly watched host screen after an authenticated reconnect to the same room and device, while the view remains open and the host is still sharing it. This does not automatically open cameras or other participants' screens.
 
-Screen sharing adjusts quality to real network and encoder conditions; screen-audio degradation alone is not a reason to add an extra video quality limit. For demanding high-frame-rate shares, LINK can choose an efficient codec from the already negotiated native formats, when local capabilities confirm it. See **Settings → Stream → Preview my screen** for Auto, Always and Off; the setting affects only the local presentation of your own screen. 1440p60 is a target, not a guarantee. A media room supports up to eight people including the host; two- and three-person media scenarios have the most extensive coverage. Larger media rooms are experimental. The host forwards streams and must be reachable.
+In a one-to-one call, choose **Help board** on your friend’s card for shared notes. The guest accepts the invitation and the owner confirms edits. Access is confined to the board.
 
-## Play together · Windows beta
+Open **Stream** next to chat for sharing settings. Move the pointer to the bottom of the video. Full screen shows resolution and frame rate below the presenter’s name. Pin the controls to keep them visible. LINK attempts to recover local playback of a regular screen share automatically. Select **Restore audio** next to the volume slider to retry manually. Video and voice continue. If the presenter’s source has no sound, check it on their device.
 
-For a private playtest, invite friends to a LINK room. Select **Play together → Choose game**, pick the game window and decide whether to share game audio. Guests can watch without installing the game or receiving its files.
+LINK adapts screen quality to network and encoder conditions. Actual resolution and frame rate may fall below 1440p60. **Settings → Stream → Preview my screen** affects only your own preview. A media room supports up to eight people including the host. Most tests cover two or three participants. Larger media rooms are experimental. The room host normally forwards streams and must be reachable.
 
-Press **Shift + Backquote** (above Tab) in the selected game to invite a friend to the room. Offer a turn separately by choosing a friend, seat and controls. The guest accepts while watching. A green border indicates control. Press **F** to toggle full screen. In exclusive full screen, the panel may be unavailable. Use Play together in the room instead. The host can press **Ctrl + Shift + F9** to stop control. The guest can press **Esc** to give it back. Stop sharing and leave the call separately.
+## Play together
 
-Minimizing the game releases inputs and keeps seats reserved until the host switches back. If sharing was stopped, choose **Resume sharing** and pick the same window again. Guests can press **P** to pause their own input and select **Resume** to return. Both sides need pause support. Switching games, revoking control or losing the connection requires a new invitation.
+![The host choosing a guest seat, mouse and keyboard access in LINK 0.9.2](src/renderer/assets/tutorials/play.jpg)
 
-**Play together is in beta.** Under **Customize** you can create local game profiles, remap a button, tune stick dead zones and show a small live controller during your turn. The last selected profile is remembered. Choose the appropriate profile when you change games.
+**Windows beta.** Share game controls only for local games without anti-cheat. LINK cannot identify every protected game or guarantee compatibility with anti-cheat software. Before playing online, revoke controls (**Ctrl + Shift + F9**), stop sharing and leave the room. Pausing keeps player seats reserved.
+
+Press **Shift + Backquote** in the room or during a full-screen stream to open the Play together panel over the dimmed view. This pauses guest controls. Dismiss with Esc and select **Resume**.
+
+Open **Play together** next to **Chat** in a LINK room. As a guest, request a seat (P1–P8) and choose keys, mouse, both or a controller. The host can decline or suggest a different seat. You see the final offer and accept it while watching. Changing tabs keeps your chat draft.
+
+As host, select **Choose window**, pick a game or application, and decide whether to share audio. Select **Review** on a request to check the seat and controls. You can also offer a turn directly. Guests can watch without installing the game or receiving its files. The host must return to the selected window before play. Enable **Play options → Use player preferences** to suggest free seats when requests overlap. If the game is on a guest’s PC, they can select **Offer to host**. The room creator selects **Hand over**.
+
+A green border indicates control. With both apps updated and keys granted, **Esc** goes to the selected window. Press **Ctrl + Shift + F8** as the guest to return the turn or **Ctrl + Shift + F9** as the host to stop control. Press **F** to toggle full screen. Stop sharing and leave the call separately.
+
+Minimizing the game releases input and keeps seats reserved. If sharing stopped, select **Resume sharing** and pick the same window. Press **P** to pause input and select **Resume** to return. During an outage, LINK can reserve seats for up to two minutes and attempts to reconnect each player when the game host returns on the same device. Keep the room open and wait for a fresh frame and the green border. Changing windows or revoking control requires a new invitation.
+
+Under **Customize** you can create local game profiles, remap a button, tune stick dead zones and show a small live controller during your turn. The last selected profile is remembered. Choose the appropriate profile when you change games.
 
 Check the live controller diagram or the 104/105-key keyboard in **Settings → Stream → Test controls**. **Button layout** in an invitation opens the same local test. Changing the diagram does not remap inputs. Press Esc to return.
 
-In games that accept window key events, guests can map a controller to the offered keys. Separate controller slots require [game integration](native/play/sdk/README.md). Before a call, guests can select **Settings → Stream → Restart for gaming** to request shorter buffering for all incoming video for one launch. Restart normally if video stutters or audio drifts. [Demo](src/renderer/assets/tutorials/play.mp4) · [Test coverage (Russian)](docs/REMOTE_PLAY_QA_RU.md).
+For hotseat play, add players in the game and turn on **Take turns** in LINK. Select trusted friends. They can take and return an available turn with **Ctrl + Shift + F8**. Only one guest controls the window at a time. The host and viewers see a second pointer. For simultaneous play, the host can use a controller while the guest uses keys if the game supports that combination. A guest controller can map to the granted keys. Games that require Raw Input may ignore window messages.
 
-## Play together with Game LAN
+**XInput controller** requires ViGEmBus 1.21.442.0 x64 already installed on the host. The public release does not install a controller driver. Both parties confirm the invitation. The virtual controller is system-wide. Windows assigns an XInput number independently of LINK seats P1–P8. If unavailable, choose **Use keys**.
+
+### Help in one window
+
+Choose **Help a friend → Control one window** in your friend’s menu. On a regular stream, select **Share control**. Pick a window, choose **Mouse and keys** and enable **Allow typing until paused**. In supported editors and web fields, the guest can type Russian and English letters, printable ASCII, Space and Backspace. Enter adds a line in a multiline editor or runs a search in a recognized search field. Recognized password fields are excluded.
+
+For Google Chrome, also enable **Search in the Chrome address bar**. The guest can click the address bar, type search terms and press Enter. Direct URLs are excluded. If LINK cannot recognize Chrome search mode, use a search field on the page. Suggestions can reveal history. Share only trusted pages without private information. Use **Ctrl + Shift + F** for full screen or **Ctrl + Shift + P** to pause while typing. Pausing revokes typing permission.
+
+Before a call, guests can select **Settings → Stream → Restart for gaming** to request shorter buffering for all incoming video for one launch. Restart normally if video stutters or audio drifts. [Demo](src/renderer/assets/tutorials/play.mp4) · [Test coverage (Russian)](docs/REMOTE_PLAY_QA_RU.md).
+
+## Game LAN
 
 1. Open **Game LAN**, create a room and invite confirmed LINK friends.
 2. Each player joins and chooses **Enable Windows game network**, confirming the Windows prompt. Only the game adapter needs this additional permission; ordinary chat and calls do not require administrator rights.
@@ -109,17 +138,18 @@ Compatibility depends on the game, its transport, game version and the network. 
 
 Read the [security model](SECURITY.md), [privacy guide (RU)](docs/PRIVACY_RU.md) and [relay deployment guide](docs/RELAY_DEPLOYMENT_EN.md). LINK is under active development; it has not received an independent security audit.
 
-0.7.32 adds more robust codec selection, frame-pipeline diagnostics, quicker measured video-quality recovery and local-preview controls. On an isolated two-client WebRTC test, a generated QHD scene reached roughly **56–57 decoded FPS at 2560×1440** with normally negotiated H.264, including with the local preview off. A separate controlled 5 Mbps bottleneck reduced picture quality; after restoring the route, QHD returned and the final measured receive rate was about 54 FPS. These are generated-source tests, not physical game-capture or real WAN/VPN benchmarks. The real Windows window test was limited to 1920×1040; the matched candidate's H.264 result was not confirmed. Physical QHD60 and extended calls on real networks remain field tests. See [QA report](QA_REPORT.md) for precise results and limits.
+See [QA results and limitations](QA_REPORT.md) for codec and network measurements. Synthetic scenes and local tests cannot predict sustained 1440p60 capture or latency in a particular game over the internet.
 
 ## Data, limits and updates
 
 | Item | Current behavior |
 | --- | --- |
-| Files from disk | Up to 64 GiB per attachment in direct chats, media rooms and Game LAN on compatible versions. Keep the sender online while downloading and large source files unchanged. Offline encrypted copies (up to 256 MiB per file) and recordings have separate quotas. |
-| Hosted groups | Up to 32 members and 24 channels; group file storage is limited to 32 MiB per file, 64 files and 256 MiB total. Larger files up to 64 GiB are shared separately while the sender and group owner are online. Downloads can be paused and resumed. The owner's running LINK hosts the saved group history and files. |
+| Files from disk | Up to 256 GiB per attachment in direct chats, media rooms and Game LAN. For files over 64 GiB, update all participating clients, including the host. Keep the sender online and the source file unchanged. Encrypted offline copies (up to 256 MiB per file) and recordings have separate quotas. |
+| Hosted groups | Up to 32 members and 24 channels. Group storage holds up to 64 files of up to 32 MiB each, 256 MiB total. Larger files up to 256 GiB are shared separately on compatible versions while the sender and group owner are online. Downloads can be paused and resumed. The owner’s running LINK hosts the saved group history and files. |
+| Transfer speed | **Settings → Storage → Shared speed limit** caps combined uploads and downloads across chats. Turn on **File transfers → Prioritize files** for faster transfers during calls. Turn it off if voice or video breaks up. |
 | Storage | New installations normally create `CRAFTCODE LINK Data` beside the application; upgrades keep the previous location. In **Settings → Storage** you can choose a different location, open folders, clean cache and explicitly delete verified unfinished downloads. Clearing a private chat can optionally remove its downloaded copies. Ordinary media room and Game LAN chats belong to the current session. Uninstall lets you keep the profile; separately saved downloads remain. If unresolved cleanup records remain, complete profile deletion stops rather than guessing which files to delete. |
 | Another PC | Export/import a password-protected `.cclprofile` to retain your identity and contacts. It creates a new device identity. Live cross-device history synchronization and Android are not released. |
-| Updates | **Open updates** appears above Help when a new release is available and is also always accessible from Help. The manager shows progress and speed, resumes interrupted downloads and verifies SHA-256. From 0.7.32, online update checks also authenticate the publisher's signed metadata from the official `.linkupdate` header before offering a newer official release. Installation is a separate confirmed action. |
+| Updates | Go to **Settings → Updates and help**. **Open updates** also appears above Help when a new release is available. LINK checks signed release metadata, shows download speed and progress, resumes interrupted downloads and verifies SHA-256. Select **Install** to confirm. |
 
 The release includes Setup, Portable, signed offline update, source archive and checksums. Finish calls and file transfers before installing an update; active Game LAN sessions show a separate leave confirmation. The Windows application and installer do not yet have a CRAFTCODE Authenticode signature; the offline package signature and SHA-256 checksums are separate mechanisms. Windows may present a SmartScreen warning. Use official release files, and verify checksums. Use **Repair** in the installed app's Windows maintenance wizard or the matching official Setup if critical files are inconsistent.
 
@@ -131,6 +161,10 @@ For Windows x64 development, install Node.js 24 LTS and Go 1.25 or newer. For th
 
 ```powershell
 npm ci
+Push-Location native/play
+go mod download
+go mod verify
+Pop-Location
 Push-Location native/peer-turn
 go mod download
 go mod verify

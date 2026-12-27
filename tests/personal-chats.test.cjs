@@ -116,6 +116,7 @@ test('measured private attachment transfer over loopback TLS verifies every rece
   }finally{await file.close();}
   const io={downloads:()=>temp,choose:async()=>source,reveal:p=>p};
   const a=open('a','Sender',io),b=open('b','Recipient',io);await befriend(a,b);
+  if(process.env.LINK_QA_FILE_PRIORITY==='1')a.preferFiles=b.preferFiles=true;
   const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
   await action(a,b,'offer');await wait(()=>history(b,a).messages.length,Math.max(6000,mib*20));
   const messageId=history(b,a).messages[0].id,start=performance.now();
@@ -249,7 +250,7 @@ test('personal file windows admit only granted blocks, retain bounded out-of-ord
   assert.deepEqual(fs.readdirSync(folder),['sample.bin']);assert.deepEqual(fs.readFileSync(source),data);
 });
 
-test('four concurrent windows share one paced TLS link without growing its write queue or losing chat',async t=>{
+for(const priority of [false,true])test('four concurrent windows share one paced TLS link without growing its write queue or losing chat, priority='+priority,async t=>{
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'link-dm-window-many-')),open=lab(t);
   t.after(()=>fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const data=crypto.randomBytes(2*1024**2+3),source=path.join(temp,'sample.bin'),downloads=path.join(temp,'downloads');
@@ -257,6 +258,7 @@ test('four concurrent windows share one paced TLS link without growing its write
   const io={downloads:()=>downloads,choose:async()=>source,reveal:p=>p};
   const a=open('a','Sender',io),b=open('b','Recipient',io);await befriend(a,b);
   const action=(s,peer,action,more={})=>chatCommand(s,{op:'chat-attachment',profileId:s.me.id,id:peer.me.id,action,...more});
+  a.preferFiles=b.preferFiles=priority;
   const sender=a.linksTo(b.me.id)[0],transmit=sender.send.bind(sender),times=[],queues=[];
   sender.send=m=>{
     if(m.kind==='friend-file'&&m.op==='chunk'){times.push(performance.now());queues.push(sender.socket.writableLength);}
@@ -272,7 +274,10 @@ test('four concurrent windows share one paced TLS link without growing its write
   for(const messageId of messageIds)assert.deepEqual(fs.readFileSync(await action(b,a,'reveal',{messageId})),data);
   await wait(()=>!b.chats.files.transfers.size);
   assert.equal(times.length,messageIds.length*Math.ceil(data.length/FILE_CHUNK));
-  assert(times.every((at,n)=>n===0||at-times[n-1]>=14),'shared link does not release a burst after several senders wake from drain');
+  if(priority){
+    const duration=(times.at(-1)-times[0])/1000;
+    assert(messageIds.length*data.length*4/3<=1024**2*(1.1+duration*20),'the contact budget must cover all parallel files');
+  }else assert(times.every((at,n)=>n===0||at-times[n-1]>=14),'shared link does not release a burst after several senders wake from drain');
   assert(Math.max(...queues)<=128*1024);assert(!sender.socket.destroyed);
 });
 

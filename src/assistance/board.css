@@ -1,0 +1,104 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{
+  color-scheme:dark;--mint:#8fe8d4;--ink:#f0f7fc;--soft:#b1c2d1;--line:#354555;
+  --pad:clamp(16px,4vw,32px);--gap:clamp(8px,2vh,14px);
+  font:14px/1.4 "Segoe UI",sans-serif;color:var(--ink);background:#101720
+}
+body{margin:0;height:100dvh;min-height:426px;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+header,footer,.section-head,.write,.hint,#stop,#status{display:flex;align-items:center;gap:12px}
+h1,h2,p{margin:0}
+header,footer{padding:14px var(--pad)}
+header{border-bottom:1px solid var(--line);background:radial-gradient(ellipse at 0% 0%,#204441,transparent 72%),#15212d}
+h1{font-size:19px;font-weight:650;line-height:1.25}
+.identity{min-width:0;flex:1}
+#peer{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--soft);font-size:13px;margin-top:2px}
+#peerName{color:var(--ink);font-weight:600}
+.logo,.badge,.lock{flex:none;color:var(--mint);stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.logo{width:37px;height:37px;padding:6px;border-radius:11px;background:#74dcc71a}
+#status{flex:none;font-size:12px;font-weight:600;color:#ffdc94;gap:8px;white-space:nowrap}
+#status::before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+[data-phase=agreed] #status{color:var(--mint)}
+[data-phase=closed] :is(#status,.badge,.lock){color:var(--soft)}
+main{padding:var(--gap) var(--pad);display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);min-width:0;overflow:auto;scrollbar-width:thin}
+#gate{display:grid;justify-items:center;align-content:center;gap:var(--gap);text-align:center}
+.badge{height:clamp(58px,15vh,88px);stroke-width:2.5}
+.badge circle{fill:#63ffe309;stroke:#8fe8d428;stroke-width:1.5}
+.badge .check{stroke-width:3}
+#gateTitle{font-size:clamp(20px,3.8vw,25px);line-height:1.24;font-weight:650;text-wrap:balance}
+#scope{max-width:49ch;color:var(--soft);font-size:15px;line-height:1.5;text-wrap:pretty}
+button,input{font:inherit;color:inherit;border:1px solid transparent;border-radius:9px}
+button{background:#203040;padding:8px 14px;font-weight:600;cursor:pointer}
+button:disabled,button[aria-disabled=true]{cursor:default}
+.primary{color:#082b26;background:var(--mint)}
+#gate .primary{padding:11px 22px;margin-top:6px}
+.primary:not(:disabled):hover{background:#b4ffed}
+.primary:disabled{background:#2b4149;color:#a8bdc6}
+button:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+#work{display:grid;gap:var(--gap);min-height:0;min-width:0;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(112px,1.3fr) auto minmax(70px,1fr)}
+#work:has(#editor:not([hidden])){grid-template-rows:auto minmax(112px,1.3fr) auto auto minmax(70px,1fr)}
+.section-head,.hint{justify-content:space-between;font-size:12px;color:var(--soft)}
+.section-head h2{color:var(--ink);font-size:15px;font-weight:600}
+#lines{display:flex;flex-direction:column;gap:5px;min-height:0;overflow:auto;scrollbar-width:thin;padding:4px;margin:-4px}
+#lines button{
+  display:flex;align-items:center;gap:12px;padding:4px 10px;text-align:left;background:#192634;
+  border-color:#2b3c4e;font-weight:450;flex:1 0 auto;min-height:32px
+}
+#lines button[aria-pressed=true]{border-color:#65c6b3;background:#193b3c}
+#lines button:enabled:hover,#point:enabled:hover{border-color:var(--mint)}
+#lines button span{font-size:12px;font-variant-numeric:tabular-nums;color:var(--soft)}
+#lines button[aria-pressed=true] span{font-weight:700;color:var(--mint)}
+#lines bdi{flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.35}
+#lines bdi:empty::after{content:attr(data-empty);color:#99acbd}
+#editor{display:grid;gap:4px}
+#text{min-width:0;flex:1;height:38px;padding:4px 12px;border-color:#455969;background:#0d141e;caret-color:var(--mint)}
+#text:disabled{background:#15202b}
+#text::placeholder{color:#9baebf}
+#text[aria-invalid=true]{border-color:#ed939e}
+#append{height:38px;padding:6px 17px}
+#feedback[data-error]{color:#ffb6b8}
+#count{font-variant-numeric:tabular-nums;white-space:nowrap}
+#point{
+  position:relative;display:grid;min-width:0;min-height:0;cursor:crosshair;touch-action:manipulation;
+  padding:0;background:radial-gradient(circle,#3c5765 1px,transparent 1.4px) center/18px 18px,#122330;
+  border-color:#3a5261
+}
+#map{display:block;width:calc(100% - 24px);height:calc(100% - 24px);position:absolute;inset:12px;overflow:visible}
+#marker{fill:var(--mint);stroke:var(--mint)}
+#marker circle:first-of-type{fill:#77ffe222;stroke-width:1.25}
+#marker line{stroke-dasharray:4 4;stroke-opacity:.55}
+#marker.preview circle{fill:#122330;stroke-dasharray:3 2}
+#coordinates{
+  position:absolute;bottom:5px;right:6px;color:#d7e8f3;background:#101720d9;padding:2px 6px;
+  font:12px/1.2 Consolas,monospace;border-radius:4px;pointer-events:none
+}
+#coordinates:empty{display:none}
+#coordinates.left{right:auto;left:6px}
+footer{padding-block:12px;border-top:1px solid var(--line);background:#131e29;color:var(--soft);font-size:13px}
+.lock{width:17px}
+#privacy{flex:1;line-height:1.36}
+#stop{flex:none;color:#ffb9bc;background:#fa787812;border:1px solid #774852;padding:7px 10px;gap:9px}
+#stop:hover{background:#613640;border-color:#ffa5a9}
+kbd{font:12px/1.15 "Segoe UI",sans-serif;padding:2px 5px;background:#11172070;border:1px solid #ffffff36;border-radius:4px}
+@media(max-height:500px){
+  :root{--gap:6px}
+  header,footer{padding-block:9px}
+  h1{font-size:17px}
+  #gate .primary{padding:9px 16px}
+  #scope{font-size:14px}
+  #text,#append{height:34px}
+  #stop{padding:6px 9px}
+  .section-head h2{font-size:14px}
+  #lines button{padding-block:3px}
+}
+@media(max-width:600px){
+  :root{--pad:16px}
+  footer{font-size:12px;gap:8px}
+  .section-head{gap:6px}
+  .section-head span{text-align:right}
+}
+@media(prefers-reduced-motion:no-preference){
+  button{transition:background-color .15s,border-color .15s}
+  body:not([data-phase=closed]) #status::before{animation:pulse 2.4s ease-in-out infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 3px #ffffff0b}50%{box-shadow:0 0 0 5px #ffffff18}}
+}

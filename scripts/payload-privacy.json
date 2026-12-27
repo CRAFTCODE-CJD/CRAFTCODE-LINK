@@ -10,6 +10,6 @@
     "storage-paths-v1.json",
     "active-process-v1.json"
   ],
-  "filePrefixes": ["link-game-library-v1-", "craftlink-account-v1.bin", "link-direct-v1.bin", "link-personal-chats"],
+  "filePrefixes": ["link_diag_", "link-game-library-v1-", "craftlink-account-v1.bin", "link-direct-v1.bin", "link-personal-chats"],
   "fileSuffixes": [".cclprofile", ".pfx", ".p12", ".jks", ".keystore"]
 }

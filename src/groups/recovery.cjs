@@ -1,5 +1,6 @@
 'use strict';
 const fs=require('node:fs/promises');
+const {PREVIOUS_MAX}=require('../files/attachment-meta.cjs');
 const {ShelfStorage,MAX:LIMIT,BLOCK}=require('../files/storage.cjs');
 const {fileIdentity}=require('../files/saved-download.cjs');
 const {MAX,validMeta,invalid}=require('./file-blobs.cjs');
@@ -135,7 +136,7 @@ class GroupRecovery{
       if(!files.transferContext(row)){this.release(row);continue;}
       const own=this.groups.authority(group);
       const link=own?null:this.groups.link(row.scopeOwner,row.scopeDevice);
-      if(!own&&!link?.largeGroupFiles)continue;
+      if(!own&&(!link?.largeGroupFiles||meta.size>PREVIOUS_MAX&&!link.extendedFiles))continue;
       let job;
       if(row.kind==='share'){
         if(files.live.has(meta.id))continue;
@@ -144,7 +145,7 @@ class GroupRecovery{
           job=this.reopenSource(row,link);
         }else{
           const source=this.groups.link(row.author,row.sourceDevice);
-          if(!source?.largeGroupFiles)continue;
+          if(!source?.largeGroupFiles||meta.size>PREVIOUS_MAX&&!source.extendedFiles)continue;
           job=this.probe(row,source);
         }
       }else if(row.kind==='download'&&row.paused){

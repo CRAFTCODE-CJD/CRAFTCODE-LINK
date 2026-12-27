@@ -1,43 +1,94 @@
 WEBVTT
 
 00:00.000 --> 00:03.500
-Choose Play together in your LINK room.
+Select Play together next to Chat in your LINK room.
 
 00:03.500 --> 00:07.000
-Choose a game. Your friend does not need to install it.
+Help a friend → Control one window. Allow typing and Chrome address bar search separately.
 
-00:07.000 --> 00:11.750
-Choose the window and audio. Low latency requests up to 60 fps.
+00:07.000 --> 00:10.500
+If the guest has the game, they can choose Offer to host.
 
-00:11.750 --> 00:16.500
-Choose a friend, seat and controls. Select Offer a turn. In game, press Shift + Backquote to open the panel.
+00:10.500 --> 00:14.000
+The room creator chooses Hand over. Previous turns end.
 
-00:16.500 --> 00:21.250
+00:14.000 --> 00:17.500
+The new host chooses a window. Here we hand back and stay on the call.
+
+00:17.500 --> 00:21.000
+Pick your controls and preferred seat. Select Request seat P2.
+
+00:21.000 --> 00:24.500
+The host sees the request below Choose window. Select that button to set up sharing.
+
+00:24.500 --> 00:28.000
+Press Shift + Backquote above Tab to open the same panel over your room. Press again to go back.
+
+00:28.000 --> 00:32.750
+Choose the game or app window and audio. Low latency requests up to 60 fps.
+
+00:32.750 --> 00:36.250
+Enable Use player preferences. Offer P2 or select Adjust manually.
+
+00:36.250 --> 00:39.750
+Select Review. If P2 is not suitable, try P3 instead.
+
+00:39.750 --> 00:43.250
+XInput requires a compatible driver on the host. The virtual controller is system-wide. Here we will use keys.
+
+00:43.250 --> 00:46.750
+For turn-based play, choose Mouse. Your guest can press Ctrl + Shift + F8 to return the turn.
+
+00:46.750 --> 00:51.500
+Check the controls and select Offer seat P3. In game, press Shift + Backquote to open the panel.
+
+00:51.500 --> 00:55.000
+Guests can decline a different seat. Here the host then offers P2.
+
+00:55.000 --> 00:59.750
 Your friend opens the invitation and selects Watch game. This does not grant control.
 
-00:21.250 --> 00:24.750
+00:59.750 --> 01:03.250
 Open Button layout. Check highlighted buttons, sticks and trigger pressure.
 
-00:24.750 --> 00:28.250
+01:03.250 --> 01:06.750
 Click a button on the diagram and choose an action. Profiles keep their own bindings, dead zones and overlay.
 
-00:28.250 --> 00:31.750
+01:06.750 --> 01:10.250
 Test several keys at once. No test input reaches the game. Press Esc to close.
 
-00:31.750 --> 00:35.250
+01:10.250 --> 01:13.750
 For keyboard controls, optionally choose a controller. Check the buttons, layout and stick threshold.
 
-00:35.250 --> 00:38.750
+01:13.750 --> 01:17.250
 Check the preview and controls. Optionally select Start in full screen. Choose Take control to begin.
 
-00:38.750 --> 00:43.500
+01:17.250 --> 01:22.000
 The host switches back to the game. A green border means it is the guest’s turn.
 
-00:43.500 --> 00:48.250
-F toggles full screen. Esc returns the turn. Check the incoming format at the top and adjust volume at the bottom.
+01:22.000 --> 01:26.750
+F toggles full screen. Esc goes to the game. To return your turn, press Ctrl + Shift + F8.
 
-00:48.250 --> 00:53.000
+01:26.750 --> 01:31.500
+The speaker at the bottom mutes the stream for you only. Voice chat and controls stay active.
+
+01:31.500 --> 01:35.000
+Move to the top of the game. Select Overlay or press Shift + Backquote to open the player panel.
+
+01:35.000 --> 01:38.500
+Select the participant count to see the roster. Press Esc to return to the game.
+
+01:38.500 --> 01:43.250
 P pauses input. Select Resume. Minimizing the game also keeps your seat.
 
-00:53.000 --> 00:57.750
+01:43.250 --> 01:48.000
 The host can stop control with Ctrl + Shift + F9. Sharing continues.
+
+01:48.000 --> 01:51.500
+For a hotseat game, choose Take turns.
+
+01:51.500 --> 01:55.000
+Select the friends allowed to use the mouse and keys. Select a friend again to revoke access.
+
+01:55.000 --> 01:58.500
+Select Take turn. Ctrl + Shift + F8 takes or returns the turn.

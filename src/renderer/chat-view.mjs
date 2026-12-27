@@ -2,6 +2,8 @@ import {language,tr} from './locale.mjs';
 import {chatLinks} from './chat-links.mjs';
 import {chatContext} from './chat-context.mjs';
 import {appendChatText,singleEmoji} from './chat-glyphs.mjs';
+import {bindChatTools} from './chat-record.mjs';
+import {conversationSearch} from './conversation-search.mjs';
 
 const clock=new Intl.DateTimeFormat(language,{hour:'2-digit',minute:'2-digit'});
 const dayAndTime=new Intl.DateTimeFormat(language,{dateStyle:'medium',timeStyle:'short'});
@@ -16,16 +18,30 @@ export function chatTimestamp(time){
   stamp.textContent=clock.format(date);stamp.title=dayAndTime.format(date);return stamp;
 }
 
-function messageCard({id,author,text,attachment,file,own=false,time,status,replyTo},links){
-  const card=document.createElement('article');
+function frame(card,{id,author,own=false,time,status}){
   card.tabIndex=0;
-  card.className='link-chat-message chat-message'+(own?' is-own self':'');
+  card.classList.add('link-chat-message');
+  if(own)card.classList.add('is-own','self');
   if(id!=null)card.dataset.id=String(id);
   if(author){
     const name=document.createElement('strong');
     name.className='link-chat-author chat-author';name.textContent=author;
-    card.append(name);
+    if(card.classList.contains('chat-attachment'))name.classList.add('file-author');
+    card.prepend(name);
   }
+  const meta=document.createElement('footer');
+  meta.className='link-chat-meta';
+  const stamp=chatTimestamp(time);
+  if(stamp){card.dataset.day=stamp.dataset.day;meta.append(stamp);}
+  card.append(meta);
+  if(own&&status)updateReceipt(meta,status);
+  return card;
+}
+function messageCard(message,links){
+  const {text,attachment,file,replyTo}=message;
+  const card=document.createElement('article');
+  card.className='chat-message';
+  if(attachment)card.dataset.filename=attachment.name;
   const body=document.createElement('p');
   body.className='link-chat-body chat-body';
   if(attachment)appendChatText(body,text);
@@ -34,13 +50,7 @@ function messageCard({id,author,text,attachment,file,own=false,time,status,reply
   if(!attachment&&!file&&!preview&&!replyTo)card.classList.add('text-message');
   card.append(body);
   if(preview)card.append(preview);
-  const meta=document.createElement('footer');
-  meta.className='link-chat-meta';
-  const stamp=chatTimestamp(time);
-  if(stamp){card.dataset.day=stamp.dataset.day;meta.append(stamp);}
-  card.append(meta);
-  if(own&&status)updateReceipt(meta,status);
-  return card;
+  return frame(card,message);
 }
 function updateReceipt(meta,status){
   const old=meta.querySelector('.link-chat-status');
@@ -59,11 +69,29 @@ function updateReceipt(meta,status){
   }else old?.remove();
 }
 
-export function createChatView({log,input,form,send,onSend,maxLength=600,onError,empty,scroll=log,maxMessages=300,dayDividers=false,decorate,rowVersion,updateRow,messageActions}){
+export function createChatView({log,input,form,send,onSend,maxLength=600,onError,empty,scroll=log,maxMessages=300,dayDividers=false,decorate,rowVersion,updateRow,messageActions,tools,searchOptions,quoteText=false}){
   const events=new AbortController();
   const options={signal:events.signal};
   const links=chatLinks(log,onError,options);
-  const context=chatContext(log,onError,options,messageActions);
+  const controls=tools&&bindChatTools({...tools,...options,form,input,onError});
+  const search=searchOptions&&conversationSearch({...searchOptions,log:searchOptions.local?log:null,prefix:tools.prefix});
+  // Session transports carry plain text, never a trusted reference to another user's message.
+  function quoteAction(card,add){
+    if(input.disabled)return;
+    const text=card.querySelector('.attachment-caption,.link-chat-body:not([hidden])')?.textContent||
+      card.querySelector('.file-name')?.textContent||card.dataset.filename;
+    if(!text)return;
+    const author=card.querySelector('.link-chat-author')?.textContent;
+    const excerpt=Array.from(text.trim().replace(/\s+/gu,' '));
+    const quote='› '+(author?author+' · ':'')+excerpt.slice(0,160).join('')+(excerpt.length>160?'…':'')+'\n';
+    add(tr('Вставить цитату'),()=>{
+      if(input.disabled)return;
+      if(input.value.length+quote.length>maxLength)throw Error(tr('Для цитаты не хватает места. Сократите черновик.'));
+      input.setRangeText(quote,0,0,'end');
+      input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});
+    });
+  }
+  const context=chatContext(log,onError,options,messageActions??(quoteText?quoteAction:undefined));
   const metadataSize=new ResizeObserver(entries=>{
     for(const {target} of entries)target.closest('article')?.style.setProperty('--chat-meta-width',Math.ceil(target.getBoundingClientRect().width)+'px');
   });
@@ -106,10 +134,12 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
     send.disabled=input.disabled||draft.pending||!text||input.value.length>maxLength;
     renderEmpty();
   }
-  function addCard(parent,message){
-    const card=messageCard(message,links),day=card.dataset.day;
-    decorate?.(card,message);
+  function place(parent,card,previous){
     observeCard(card);
+    if(previous?.parentElement===parent){
+      forgetCard(previous);previous.replaceWith(card);return card;
+    }
+    const day=card.dataset.day;
     if(dayDividers&&day&&parent.lastElementChild?.dataset.day!==day){
       const line=document.createElement('div');
       line.className='link-chat-day';line.textContent=day;
@@ -118,15 +148,22 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
     parent.append(card);
     return card;
   }
+  function addCard(parent,message){
+    const card=messageCard(message,links);
+    decorate?.(card,message);
+    return place(parent,card);
+  }
+  function removeCard(card){
+    const before=card.previousElementSibling,next=card.nextElementSibling;
+    forgetCard(card);card.remove();
+    if(before?.classList.contains('link-chat-day')&&next?.dataset.day!==card.dataset.day)before.remove();
+  }
   function append(message){
     const follow=nearBottom()||message.own;
     const card=addCard(log,message);
-    const messages=log.querySelectorAll(':scope > .link-chat-message');
-    if(messages.length>maxMessages){
-      const first=messages[0],before=first.previousElementSibling,next=first.nextElementSibling;
-      forgetCard(first);first.remove();
-      if(before?.classList.contains('link-chat-day')&&next?.dataset.day!==first.dataset.day)before.remove();
-    }
+    // Files live as long as their session shelf and do not evict text messages.
+    const messages=log.querySelectorAll(':scope > .chat-message');
+    if(messages.length>maxMessages)removeCard(messages[0]);
     renderEmpty();
     if(follow)scroll.scrollTop=scroll.scrollHeight;
     return card;
@@ -173,6 +210,7 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
   }
   // The caller can keep this draft in memory and restore it on return to its conversation.
   function reset(next){
+    closeTools();
     refresh();
     const previous=draft;
     draft=next||blankDraft();
@@ -206,10 +244,18 @@ export function createChatView({log,input,form,send,onSend,maxLength=600,onError
     }
   },options);
   form.addEventListener('submit',event=>{event.preventDefault();void submit();},options);
+  function closeTools(){context.close();controls?.close();search?.close();}
   refresh();
-  return {append,replace,reset,refresh,
+  return {append,replace,reset,refresh,closeTools,
+    placeFile(card,message,previous){
+      card.classList.add('chat-attachment');
+      place(log,frame(card,message),previous);renderEmpty();
+    },
+    removeFile(card){removeCard(card);renderEmpty();},
+    pickFiles(){controls?.pick();},
+    validateTools(){controls?.validate();search?.sync();},
     invalidateDraft(){draft.clientId=null;},
-    setEnabled(enabled){input.disabled=!enabled;refresh();},
-    destroy(){draft=blankDraft();events.abort();metadataSize.disconnect();positionObserver.disconnect();down.remove();},
+    setEnabled(enabled,canAttach){input.disabled=!enabled;controls?.setEnabled(enabled&&canAttach);refresh();},
+    destroy(){closeTools();search?.destroy();draft=blankDraft();events.abort();metadataSize.disconnect();positionObserver.disconnect();down.remove();},
   };
 }

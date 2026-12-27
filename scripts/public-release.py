@@ -213,16 +213,17 @@ def main():
         def run(*command):
             subprocess.run(command, cwd=source, env=env, check=True)
         run(npm, 'ci', '--no-audit', '--no-fund', '--include=dev')
-        # Current releases compile the local, session-scoped TURN helper offline.
-        # Fetch only its locked Go modules in this isolated source snapshot first;
-        # older tags without the helper retain their previous build procedure.
-        turn_module = source / 'native' / 'peer-turn'
-        if (turn_module / 'go.mod').is_file():
+        # Windows helpers are compiled offline. Prime and verify the locked
+        # modules of each helper present in the selected release first.
+        for module in ('peer-turn', 'play'):
+            directory = source / 'native' / module
+            if not (directory / 'go.mod').is_file():
+                continue
             go = shutil.which('go')
             if not go:
-                raise ValueError('Add the supported Go toolchain to PATH for the local media helper.')
+                raise ValueError('Add the supported Go toolchain to PATH for the Windows helpers.')
             for command in ('download', 'verify'):
-                subprocess.run([go, 'mod', command], cwd=turn_module, env=env, check=True)
+                subprocess.run([go, 'mod', command], cwd=directory, env=env, check=True)
         run(npm, 'run', 'check')
         run(npm, 'test')
         pack = ['node', 'scripts/package-win.cjs']

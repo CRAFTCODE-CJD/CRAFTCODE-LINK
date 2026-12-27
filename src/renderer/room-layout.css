@@ -17,8 +17,8 @@
 @media(prefers-reduced-motion:reduce){.stream-speaker {transition:none;transform:none}}
 #roomPage {position:relative}
 .app-shell.in-call #roomPage {padding:0;gap:0;grid-template-rows:minmax(0,1fr)}
-.app-shell.in-call:not(.cinema) #roomPage:has(#roomSidebar:not([hidden])):not(:has(#studioDock:not([hidden]))) {
-  grid-template-columns:minmax(0,1fr) clamp(248px,21vw,340px);
+.app-shell.in-call:not(.cinema) #roomPage:has(#roomSidebar:not([hidden])) {
+  grid-template-columns:minmax(0,1fr) clamp(272px,22vw,350px);
 }
 .app-shell.in-call #roomPage .stage-column {min-height:0;padding:0 14px 12px;overflow:hidden}
 #roomPage .room-bar {justify-content:flex-start;min-height:56px;flex-shrink:0;gap:10px;margin:0;border-bottom:1px solid var(--border-soft)}
@@ -127,8 +127,80 @@
 #hostAccess label {display:flex;align-items:center;gap:7px;margin:10px 0 4px;font-size:13px}
 #hostAccess p {margin:5px 0 12px;color:var(--muted);font-size:12px;line-height:1.4}
 #hostAccess select {max-width:100%;width:100%}
-#roomPage #studioDock {padding:8px}
-.app-shell.in-call:not(.cinema) #roomPage.compact-room:has(#roomSidebar:not([hidden])):not(:has(#studioDock:not([hidden]))) {
+#roomSidebar .room-chat-heading {container:room-head / inline-size}
+#roomSidebar .room-chat-heading > button {flex:none}
+#roomSidebar #closeSettingsDialog {width:29px;height:29px;padding:5px}
+#roomSidebar #chatFind {width:28px;height:28px;padding:6px;flex:none;margin-inline-end:4px}
+#roomPage #roomSidebar .room-tabs [role=tab] {padding-inline:4px;min-height:35px}
+#roomPage #roomSidebar .room-tabs [role=tab][aria-selected=true]::after {bottom:-5px}
+#roomPage #roomSidebar .room-tabs #chatHeading .icon {display:block}
+@container room-head (max-width:305px){
+  #roomPage #roomSidebar .room-tabs {gap:2px}
+  #roomPage #roomSidebar .room-tabs [role=tab] {padding:8px 3px}
+  #roomPage #roomSidebar .room-tabs [role=tab] .icon,
+  #roomPage #roomSidebar .room-tabs #chatHeading .icon {display:none}
+}
+@container room-head (max-width:232px){
+  #roomPage #roomSidebar .room-tabs [role=tab] {font-size:11px;white-space:normal;line-height:1.2}
+}
+#roomSidebar #studioDock {container:studio / inline-size;flex:1;min-width:0;min-height:0;
+  padding:12px 5px 16px;scroll-padding:8px;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;overflow-wrap:anywhere}
+/* One settings panel lives either in the room dock or the Settings dialog. */
+#pref-stream{container:stream-settings / inline-size}
+#pref-stream .studio-section{
+  min-width:0;margin:0 0 12px;padding:13px;border:1px solid var(--border-soft);border-radius:14px;
+  background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 4%,var(--panel)),var(--panel) 62%)
+}
+#pref-stream .studio-section:last-child{margin-bottom:0}
+#pref-stream .studio-section:focus-within{border-color:color-mix(in srgb,var(--accent) 46%,var(--border))}
+:is(#studioDock,#settingsDialog:modal) #pref-stream .studio-section>h3{
+  display:flex;align-items:center;gap:8px;margin:0 0 12px;font-weight:650;font-size:15px;line-height:1.28;
+  color:var(--text);letter-spacing:-.01em
+}
+#pref-stream .studio-section>h3 svg{
+  width:29px;height:29px;padding:5px;border-radius:9px;flex:none;color:var(--accent);background:var(--soft);
+  stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round
+}
+#pref-stream .studio-live{background:var(--soft);border-color:var(--border);margin-bottom:13px;padding:10px}
+#pref-stream .studio-send{border-color:var(--border);max-height:24vh;overflow:auto;scrollbar-width:thin}
+#pref-stream .studio-received:not([hidden]){
+  display:flex;gap:8px;align-items:center;margin-bottom:12px;padding:7px 10px;font-size:12px;font-weight:600;
+  color:var(--accent);background:var(--soft);border-radius:9px;font-variant-numeric:tabular-nums
+}
+#pref-stream .studio-received::before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+#pref-stream .field{min-width:0;margin:0 0 12px;gap:5px}
+#pref-stream .range-label{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#pref-stream .range-label output{color:var(--accent);font-weight:600;font-size:13px;font-variant-numeric:tabular-nums}
+#pref-stream .field>span,#pref-stream .range-label>span,#pref-stream .switch-row strong{color:var(--text);font-weight:600;font-size:13px;line-height:1.4}
+#pref-stream .field-help,#pref-stream .switch-row small{font-size:12px;line-height:1.45;color:var(--muted)}
+#pref-stream .field-help:last-child{margin-bottom:0}
+#pref-stream #qualityFeedback{margin:-3px 0 14px}
+#pref-stream .field-row{display:grid;grid-template-columns:minmax(0,1fr);gap:0;margin:0}
+#pref-stream select{width:100%;min-width:0;max-width:100%;padding:7px 10px;font-size:13px;min-height:36px}
+#pref-stream .button{white-space:normal;max-width:100%;height:auto}
+#pref-stream .graphics-options{margin:12px 0 0;padding-top:9px;border-color:var(--border-soft)}
+#pref-stream .graphics-options summary{min-height:28px}
+#pref-stream .switch-row{gap:8px;margin-block:12px}
+#studioDock #pref-stream #inputLabLink .button{width:100%}
+#studioBtn[aria-expanded=true]{background:var(--soft);color:var(--accent)}
+@container stream-settings (max-width:285px){
+  #pref-stream .studio-section{padding:10px 9px}
+  #pref-stream select{font-size:12px;padding-inline:6px}
+  #pref-stream .capture-readout{gap:4px 6px}
+}
+@container stream-settings (min-width:300px) and (max-width:450px){
+  #pref-stream .field-row .field{display:grid;grid-template-columns:minmax(0,1fr) minmax(159px,56%);align-items:center}
+  #pref-stream .field-row select{padding-inline:7px;font-size:12px}
+}
+@container stream-settings (min-width:451px){
+  #pref-stream .studio-section{padding:18px}
+  #pref-stream .field-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.reduce-motion) #pref-stream .studio-section{transition:border-color .15s ease}
+}
+.app-shell.in-call:not(.cinema) #roomPage.compact-room:has(#roomSidebar:not([hidden])) {
   grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:visible;
 }
 #roomPage.compact-room #roomSidebar:not([hidden]) {position:absolute;top:0;right:0;bottom:0;z-index:5;width:min(310px,100%);box-sizing:border-box;box-shadow:-8px 0 24px #0003;border-top:0;border-left:1px solid var(--border)}
@@ -142,3 +214,19 @@
   #roomPage .room-toolbar #togglePanelBtn {width:32px;padding:0}
   #roomPage .room-toolbar #roomConversation {max-width:85px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
+
+/* A passive room invitation. It never opens a window on arrival. */
+#participantSoundMenu #openHelpBoard{width:100%;margin-top:7px;min-height:34px;background:var(--soft);color:var(--accent)}
+#boardInvite:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none;margin-top:8px;padding:9px 12px;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+#boardInvite [role=status]{flex:1 1 190px;min-width:0;display:grid;gap:3px}
+#boardInvite strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+#boardInvite span{font-size:12px;color:var(--muted)}
+#boardInvite button,#boardDialog button{min-height:35px;font-size:13px}
+#boardDialog{width:min(424px,calc(100vw - 32px));margin:auto;max-height:calc(100vh - 40px);padding:24px;
+  color:var(--text);background:var(--panel);border:1px solid var(--border);border-radius:18px;box-shadow:0 12px 64px #0006}
+#boardDialog::backdrop{background:#0309149c}
+#boardDialog h2{margin:0 0 16px;font-size:21px;letter-spacing:-.02em}
+#boardFriend{display:block;color:var(--accent);font-size:16px;overflow-wrap:anywhere}
+#boardDialog p{margin:8px 0;line-height:1.55;font-size:14px}
+#boardDialog #boardBoundary{padding:10px 12px;margin:14px 0 19px;font-size:13px;color:var(--muted);background:var(--surface);border-left:3px solid var(--accent);border-radius:7px}
+#boardDialog footer{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}

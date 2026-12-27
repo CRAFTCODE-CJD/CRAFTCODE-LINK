@@ -75,7 +75,6 @@ summary .icon,.close-button .icon {width:17px;height:17px;display:block;margin:a
 .contact-avatar{background:#294440;color:#c3f3e9}
 #roomPage{padding:14px 16px 14px;gap:16px;grid-template-columns:minmax(0,1fr) clamp(245px,22vw,340px)}
 #roomPage:has(#roomSidebar[hidden]),#roomPage:has(#lobbyActions:not([hidden])){grid-template-columns:minmax(0,1fr)}
-#roomPage:has(#studioDock:not([hidden])){grid-template-columns:minmax(0,1fr) clamp(270px,24vw,370px)}
 #roomPage:has(#lobbyActions:not([hidden])) #roomSidebar{display:none}
 #roomPage .room-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
 .room-bar h1{font-size:24px;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
@@ -215,10 +214,6 @@ summary .icon,.close-button .icon {width:17px;height:17px;display:block;margin:a
 .source-placeholder::before {content:"";width:26px;height:17px;border:1.5px solid currentColor;border-radius:4px}
 @media(max-width:550px){#directEdit {grid-template-columns:1fr}#directEdit .button{justify-self:start}}
 
-#studioDock {container-type:inline-size}
-@container (max-width:310px) {
-  #studioDock .field-row {grid-template-columns:1fr;gap:0}
-}
 .modal[aria-labelledby="confirmActionTitle"] .modal-description {margin:8px 0 20px}
 
 /* Keep native keyboard and type-ahead behavior inside styled pickers. */
@@ -304,26 +299,139 @@ dialog #requestNotice {position:static;width:auto;margin:0 0 14px;box-shadow:non
 #stageEmpty p{font-size:14px;line-height:1.5;color:var(--muted);margin:0}
 #lobbyActions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;padding:0;margin:20px 0 0}
 #lobbyActions .button{min-height:40px;margin:0}
-#streamStage .stage-caption{bottom:10px;left:10px;right:10px;min-height:40px;border-radius:10px;border:1px solid #34414d;background:#111922f5;color:#d4dfe4;padding:6px 10px;gap:10px;justify-content:flex-start;pointer-events:auto;transition:opacity .16s ease}
-#stageName{flex:1}
-#playerBar .player-volume{font-size:12px;color:var(--text)}
-#pinPlayer[aria-pressed=true]{color:var(--accent);background:var(--soft)}
-#streamStage.controls-asleep .stage-caption{opacity:0;pointer-events:none}
-#streamStage.controls-asleep .stage-caption *{pointer-events:none}
-#streamStage:fullscreen #playerBar{left:max(16px,calc((100% - 1150px)/2));right:max(16px,calc((100% - 1150px)/2));bottom:16px}
-#streamStage .watch-note{flex-basis:100%;order:2}
-@media(max-width:1180px){.rail-lists{display:none}}
-@media(max-width:950px){#playerBar{flex-wrap:wrap}#playerBar #stageName{flex-basis:45%}#playerBar #broadcastStatus{max-width:100%}}
-@media(max-height:630px){#stageEmpty .empty-emblem{width:56px;height:45px}#stageEmpty .emblem-screen{width:48px;height:42px}#stageEmpty .emblem-screen svg{width:26px}#lobbyActions{margin-top:12px}#navRail{gap:12px}}
-@media(prefers-reduced-motion:reduce){#streamStage .stage-caption{transition:none}}
-
+/* Keep video controls readable on top of a changing image, regardless of app theme. */
 .stream-stage{container-type:inline-size}
-@container (max-width:560px){
-  #playerBar #stageName{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
-  #streamStage #playerBar{gap:6px 10px}
-  #playerBar #pinPlayer{margin-inline-start:auto}
-  #playerBar .player-volume{gap:5px}
+#streamStage #playerBar{
+  --bar-line:#435260;--bar-ink:#f2f7fa;--bar-info:#b8cbd7;
+  --bar-accent:color-mix(in srgb,var(--accent) 64%,#c9ffef);
+  anchor-name:--player-controls;inset:auto 10px 10px;align-items:center;justify-content:flex-start;flex-wrap:wrap;
+  gap:8px 11px;padding:9px 12px;min-height:56px;border:1px solid #536576aa;border-radius:16px;
+  background:linear-gradient(112deg,#192933fa,#121c27fa 60%,#111a24fa);
+  box-shadow:0 6px 24px #0004,inset 0 1px #ffffff08;color:var(--bar-ink);
+  font-size:13px;pointer-events:auto;transition:opacity .16s ease;
 }
+:root:is([data-theme=light],[data-theme=paper]) #streamStage #playerBar{
+  --bar-accent:color-mix(in srgb,var(--accent) 32%,#c9ffef);
+}
+#streamStage:fullscreen #playerBar{
+  left:max(16px,calc((100% - 1260px)/2));right:max(16px,calc((100% - 1260px)/2));bottom:18px;
+}
+#streamStage.voice-stage #playerBar,#streamStage #playerBar[hidden],#streamStage #playerBar [hidden]{display:none}
+#streamStage.controls-asleep #playerBar{opacity:0;pointer-events:none}
+#streamStage.controls-asleep #playerBar *{pointer-events:none}
+#playerBar .icon{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#playerSoundNotice:not([hidden]){
+  position:absolute;z-index:11;bottom:92px;bottom:calc(anchor(--player-controls top,82px) + 10px);
+  inset-inline:12px;width:fit-content;max-width:calc(100% - 24px);margin-inline:auto;
+  padding:8px 14px;pointer-events:none;color:#edf9fc;background:#12212bf7;
+  border:1px solid #536576aa;border-radius:12px;box-shadow:0 3px 14px #0004;font-size:13px;
+}
+#playerBar .player-source{display:flex;flex:1 1 190px;align-items:center;gap:10px;min-width:0}
+#playerBar .player-source>.icon{width:36px;height:36px;padding:8px;color:var(--bar-accent);background:color-mix(in srgb,var(--bar-accent) 11%,transparent);border-radius:11px}
+#playerBar .player-source>div{display:grid;min-width:0;gap:3px}
+#stageName,#playerFormat{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stageName{font-weight:650;font-size:14px;line-height:18px}
+#playerFormat{display:none}
+#streamStage:fullscreen #playerFormat:not(:empty){display:block;font-size:12px;line-height:16px;font-family:inherit;font-weight:400;font-variant-numeric:tabular-nums;color:var(--bar-info)}
+#playerBar .watch-buffer{display:grid;grid-template-rows:auto 25px;align-items:center;gap:2px;flex:none;font-size:11px;line-height:14px;color:var(--bar-info)}
+#playerBar .watch-buffer select{
+  font-size:12px;line-height:18px;font-family:inherit;font-weight:600;min-height:25px;padding:1px 18px 1px 7px;
+  background-color:#233240;color:var(--bar-ink);border:1px solid var(--bar-line);border-radius:7px;cursor:pointer
+}
+#playerBar #playerQuality{min-width:76px}
+#playerBar #watchBuffer:disabled{opacity:.7;cursor:default}
+#playerBar .watch-note{flex-basis:100%;order:2;max-width:none;color:var(--bar-info)}
+#streamStage:has(#playSurface:not([hidden])) #playerBar :is(.watch-buffer,.watch-note){display:none}
+#playerBar .player-volume{
+  display:grid;grid-template-columns:auto minmax(100px,125px) auto;grid-template-rows:16px 25px;
+  align-items:center;gap:0 6px;font-size:12px;color:var(--bar-ink)
+}
+#playerBar #playerMute{grid-row:1/3;grid-column:1}
+#playerVolumeLabel{grid-column:2;white-space:nowrap;font-size:11px;color:var(--bar-info);line-height:15px}
+#playerBar #playerVolume{
+  grid-column:2;grid-row:2;width:100%;height:25px;margin:0;cursor:pointer;
+  background:linear-gradient(to right,var(--bar-accent) var(--filled,50%),#526371 var(--filled,50%)) center/100% 4px no-repeat
+}
+#playerBar #playerVolume::-webkit-slider-thumb{background:var(--bar-accent);box-shadow:0 0 0 2px #172631}
+#playerBar #playerVolume:disabled{opacity:.5;cursor:default}
+#playerVolumeValue{grid-row:1/3;grid-column:3;text-align:right;min-width:34px;font-variant-numeric:tabular-nums;font-weight:600}
+#playerBar #broadcastStatus{flex:0 1 auto;max-width:35%;overflow-wrap:anywhere;line-height:1.35}
+#playerBar .player-actions{display:flex;gap:5px;align-items:center;border-inline-start:1px solid var(--bar-line);padding-inline-start:10px;margin-inline-start:auto}
+#streamStage #playerBar button{
+  flex:none;justify-content:center;align-items:center;gap:6px;min-height:34px;height:34px;min-width:34px;padding:0 9px;
+  font-size:12px;font-weight:600;white-space:nowrap;border:1px solid transparent;border-radius:10px;
+  color:var(--bar-ink);background:#ffffff0b;box-shadow:none;
+}
+#streamStage #playerBar :is(#pinPlayer,#playerMute){padding:0;color:var(--bar-info);background:transparent}
+#streamStage #playerBar #pinPlayer[aria-pressed=true],#streamStage #playerBar #recoverStreamSound,#streamStage #playerBar #playerMute{
+  color:var(--bar-accent);background:color-mix(in srgb,var(--bar-accent) 9%,transparent)
+}
+#streamStage #playerBar #playerMute[aria-pressed=true],#streamStage #playerBar #closeScreenView{color:#ffb9b8;background:#ff797914}
+#playerMute[aria-pressed=true] .volume-on,#playerMute:not([aria-pressed=true]) .volume-off{display:none}
+#streamStage #playerBar #exitPlayer{border-color:var(--bar-line)}
+#streamStage #playerBar #recoverStreamSound[aria-busy=true]{cursor:progress;opacity:.85}
+#streamStage #playerBar button:enabled:hover,#streamStage #playerBar select:enabled:hover{border-color:currentColor;background-color:#ffffff20}
+#streamStage #playerBar #closeScreenView:hover{background:#ff79792b;border-color:#ee9d9a}
+#streamStage #playerBar :is(button,input,select):focus-visible{outline:2px solid var(--bar-accent);outline-offset:2px}
+@container (max-width:1260px){
+  #streamStage #playerBar{gap:7px 10px;padding:8px 11px}
+  #playerBar #recoverStreamSound span{display:none}
+  #streamStage #playerBar #recoverStreamSound{padding:0}
+}
+@container (max-width:1150px){
+  #playerBar #exitPlayer span{display:none}
+  #streamStage #playerBar #exitPlayer{padding:0}
+  #playerBar .player-volume{grid-template-columns:auto 105px auto;gap:0 5px}
+  #playerBar .player-actions{gap:4px;padding-inline-start:8px}
+}
+@container (max-width:990px){
+  #playerBar #closeScreenView span{display:none}
+  #streamStage #playerBar #closeScreenView{padding:0}
+}
+@container (max-width:860px){
+  #playerBar .player-source{flex-basis:158px}
+  #playerBar .player-source>.icon{display:none}
+  #playerBar #broadcastStatus{max-width:100%}
+}
+@container (max-width:770px){
+  #streamStage #playerBar{gap:5px;padding:7px}
+  #playerBar .player-volume{grid-template-columns:auto 74px auto;gap:0 3px;grid-template-rows:auto}
+  #playerBar #playerVolume{grid-row:1;height:32px}
+  #playerBar #playerMute,#playerVolumeValue{grid-row:1}
+  #playerVolumeLabel{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #playerBar .player-actions{border:none;padding:0;gap:2px}
+  #playerBar .watch-buffer{font-size:10px}
+  #playerBar #playerQuality{min-width:69px}
+  #streamStage:fullscreen #playerFormat:not(:empty){font-size:11px}
+  #playerBar .player-source{flex-basis:138px}
+  #streamStage:fullscreen #playerBar{inset-inline:9px;bottom:10px}
+}
+@container (max-width:658px){
+  #playerBar .player-source{flex-basis:calc(100% - 190px)}
+  #playerBar .player-source>.icon{display:block}
+  #playerBar .player-volume{flex:1;grid-template-columns:auto minmax(65px,158px) auto;justify-content:start;gap:0 6px}
+  #playerBar #broadcastStatus{flex-basis:100%}
+}
+@container (max-width:460px){
+  #playerBar .player-source>.icon{display:none}
+  #streamStage #playerBar{padding:6px 7px;column-gap:5px}
+  #playerBar .player-volume{gap:0 3px;grid-template-columns:auto minmax(42px,130px) auto}
+  #streamStage #playerBar button{min-width:32px;height:32px;min-height:32px}
+}
+@container (max-width:355px){
+  #streamStage #playerBar{inset-inline:5px;padding-inline:5px}
+  #playerBar .player-source{flex-basis:120px}
+  #playerBar .player-volume{grid-template-columns:auto minmax(36px,86px) auto}
+  #streamStage #playerBar button{min-width:29px;height:30px;min-height:30px}
+}
+@media(prefers-reduced-motion:no-preference){
+  #streamStage #playerBar button{transition:background-color .15s,border-color .15s,color .15s}
+  #recoverStreamSound[aria-busy=true] .icon{animation:repair-sound .8s linear infinite}
+  @keyframes repair-sound{to{transform:rotate(360deg)}}
+}
+@media(prefers-reduced-motion:reduce){#streamStage #playerBar{transition:none}}
+@media(max-width:1180px){.rail-lists{display:none}}
+@media(max-height:630px){#stageEmpty .empty-emblem{width:56px;height:45px}#stageEmpty .emblem-screen{width:48px;height:42px}#stageEmpty .emblem-screen svg{width:26px}#lobbyActions{margin-top:12px}#navRail{gap:12px}}
 .game-page{display:grid;gap:16px}.game-page [hidden]{display:none!important}.game-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.game-row strong,.game-row h2,.game-row input,.game-row span:first-child{flex:1;min-width:0}.game-row code{font-variant-numeric:tabular-nums}.game-row+.game-row{margin-top:8px}#gameInvites:empty{display:none}
 .room-options{margin:8px 0;padding:8px 10px;border:1px solid var(--line,#344450);border-radius:8px}.room-options summary{cursor:pointer}.room-options[open]>:not(summary){margin-top:10px}.room-options label,.commentary-choice{display:flex;align-items:center;gap:8px}.room-options input[type=checkbox],.commentary-choice input{width:auto}.room-options p{font-size:.85rem;margin:4px 0}.file-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:5px 0;overflow-wrap:anywhere}.file-row strong{flex:1}.file-row small{overflow-wrap:anywhere}.room-options .button{min-height:30px;padding:4px 8px}#shelfItems,#audiencePeople{max-height:190px;overflow:auto}.commentary-choice{order:3;font-size:.85rem}
 .game-page input,.game-page select,#audienceMode{background:var(--bg,#121a23);color:var(--text,#e6eff3);border:1px solid var(--line,#344450);border-radius:7px;padding:9px 12px;font:inherit;min-height:36px}.game-page select,#audienceMode{padding-right:26px}.game-page input:focus-visible,.game-page select:focus-visible{outline:2px solid #84dbcc;outline-offset:2px}.game-row small{display:block;color:var(--muted,#a3b1b8);font-size:.8em}.game-page .surface{align-content:start}.game-page .button-primary{justify-self:start}
@@ -337,9 +445,7 @@ dialog #requestNotice {position:static;width:auto;margin:0 0 14px;box-shadow:non
 .presence-hint .entry-link {min-height:28px;padding:3px 0;color:var(--accent)}
 .presence-hint[hidden] { display: none; }
 
-#playerFormat{display:none}
-#streamStage:fullscreen #playerFormat{display:inline-block;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text)}
-#streamStage:fullscreen #playerBar{flex-wrap:wrap}
+
 
 /* Game room and friends' rooms use the same page width and type scale as Contacts. */
 #gamePage,#roomsDirectory{width:100%;max-width:1260px;margin-inline:auto}
@@ -479,6 +585,22 @@ dialog #requestNotice {position:static;width:auto;margin:0 0 14px;box-shadow:non
 #transferCenter {width:min(740px,calc(100vw - 32px));background:var(--panel);border-color:var(--border);padding:clamp(16px,2vw,26px)}
 #transferCenter .modal-header {align-items:center;margin-bottom:8px}
 #transferCenter .transfer-intro,#transferCenter .transfer-footnote {color:var(--muted);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+#transferCenter .transfer-priority:not([hidden]) {display:flex;align-items:center;gap:12px;margin-top:12px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:11px;background:var(--surface);cursor:pointer}
+#transferCenter .transfer-priority:has(:checked) {background:var(--soft);border-color:var(--accent)}
+#transferCenter .transfer-priority span {display:grid;gap:3px;line-height:1.4;font-size:13px}
+#transferCenter .transfer-priority small {font-size:12px;color:var(--muted)}
+#transferCenter .transfer-limit:not([hidden]) {display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:11px;background:var(--surface);margin-top:8px}
+#transferCenter .transfer-limit span {display:grid;gap:3px;flex:1 1 270px;line-height:1.4;font-size:13px}
+#transferCenter .transfer-limit small {font-size:12px;color:var(--muted)}
+#transferCenter #chatFileLimit {width:auto;min-width:135px;max-width:100%;margin:0;cursor:pointer;background-color:var(--panel);color:var(--text);border-color:var(--border)}
+#transferCenter #chatFileLimit:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+#transferCenter #preferFiles {appearance:none;flex:none;width:36px;height:21px;padding:2px;margin:0;border:1px solid var(--muted);border-radius:16px;background:var(--panel);cursor:pointer}
+#transferCenter #preferFiles::before {content:"";display:block;width:15px;height:15px;border-radius:50%;background:var(--muted)}
+#transferCenter #preferFiles:checked {background:var(--accent);border-color:var(--accent)}
+#transferCenter #preferFiles:checked::before {background:var(--panel);transform:translateX(15px)}
+#transferCenter #preferFiles:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+@media (prefers-reduced-motion:no-preference){#transferCenter #preferFiles::before {transition:transform .15s ease}}
+@media (forced-colors:active){#transferCenter #preferFiles {appearance:auto}#transferCenter #preferFiles::before {display:none}}
 #transferCenter .transfer-filters {display:flex;flex-wrap:wrap;gap:6px;margin-block:16px 10px}
 #transferCenter .transfer-filters button {min-height:32px;padding:7px 10px;font-size:12px;color:var(--text);border-color:var(--border)}
 #transferCenter .transfer-filters button[aria-pressed=true] {color:var(--accent);border-color:var(--accent);background:var(--soft)}

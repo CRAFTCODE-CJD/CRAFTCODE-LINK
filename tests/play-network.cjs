@@ -8,8 +8,10 @@ const percentile=(numbers,p)=>[...numbers].sort((a,b)=>a-b)[Math.ceil(numbers.le
 const ms=(xs,p=.5)=>Math.round(percentile(xs,p));
 module.exports=async function playNetwork(){
   const nat=await localNat(),events=[];
+  const usePad=process.env.LINK_QA_PLAY_NETWORK_PAD==='1';
   let held=false,lane=1;
   function input(state,display){
+    if(usePad)assert([0,16].includes(state[0]),'opposed left stick must never steer the game');
     const down=!!(state[0]&16);
     if(held===down)return;
     held=down;events.push({down,at:performance.now()});
@@ -36,17 +38,19 @@ module.exports=async function playNetwork(){
         }
         return result;
       };
+      const latest=(rows,type,key)=>rows.filter(s=>s.type===type&&s.kind==='video'&&s[key]>0)
+        .sort((a,b)=>(b.lastPacketReceivedTimestamp??b.timestamp)-(a.lastPacketReceivedTimestamp??a.timestamp))[0];
       window.measureSender=async()=>{
         const rows=[...await qaPC.getStats()].map(([,s])=>s);
-        const tx=rows.find(s=>s.type==='outbound-rtp'&&s.kind==='video'&&s.framesEncoded>0);
+        const tx=latest(rows,'outbound-rtp','framesEncoded');
         const {id,totalPacketSendDelay,packetsSent,totalEncodeTime,framesEncoded,encoderImplementation,powerEfficientEncoder,keyFramesEncoded}=tx;
         const params=qaPC.getSenders().find(s=>s.track?.kind==='video').getParameters();
         return {id,totalPacketSendDelay,packetsSent,totalEncodeTime,framesEncoded,encoderImplementation,powerEfficientEncoder,keyFramesEncoded,
-          mode:tx.scalabilityMode,cap:params.encodings[0].maxBitrate,first:params.codecs[0]?.mimeType};
+          mode:tx.scalabilityMode,cap:params.encodings[0].maxBitrate,codec:rows.find(s=>s.id===tx.codecId)?.mimeType};
       };
       window.measureVideo=async()=>{
         const rows=[...await qaPC.getStats()].map(([,s])=>s);
-        const rx=rows.find(s=>s.type==='inbound-rtp'&&s.kind==='video'&&s.framesDecoded>0);
+        const rx=latest(rows,'inbound-rtp','framesDecoded');
         const {framesDecoded,frameWidth,frameHeight,bytesReceived,packetsLost,freezeCount,codecId,timestamp,jitterBufferDelay,jitterBufferEmittedCount}=rx;
         return {framesDecoded,frameWidth,frameHeight,bytesReceived,packetsLost,freezeCount,timestamp,
           id:rx.id,decoder:rx.decoderImplementation,decode:rx.totalDecodeTime,minimum:rx.jitterBufferMinimumDelay,
@@ -128,18 +132,31 @@ module.exports=async function playNetwork(){
     const phases=[['clear',null,16],['weak',{mbps:8,latencyMs:32,ordered:true},5],
       ['poor',{mbps:1.6,latencyMs:45,ordered:true},8],['recovered',null,15]];
     for(const [name,shape,settle] of phases){
+      const startRx=await guest.evaluate(()=>measureVideo()),startTx=await host.evaluate(()=>measureSender());
       nat.shape(shape);
       console.log('Settling',name);
       await wait(settle*1000);
       if(name==='clear')console.log('Guest startup',JSON.stringify(await guest.evaluate(()=>playStats.startup)));
       const tx0=await host.evaluate(()=>measureSender());
       const before=await guest.evaluate(()=>measureVideo()),base=nat.stats(),lag=[],input=[];
+      assert.equal(startRx.id,before.id,'receiver changed during adaptation');
+      console.log('PHASE',JSON.stringify({name,tx:startTx.codec,rx:startRx.codec,settled:before.codec,
+        frames:before.framesDecoded-startRx.framesDecoded,bytes:before.bytesReceived-startRx.bytesReceived,
+        freezes:before.freezeCount-startRx.freezeCount}));
       for(let i=0;i<24;i++){
         const count=events.length,expected=(lane+1)%5;
         await guest.waitForSelector('#playSurface:visible',{timeout:1500});
         await guest.evaluate(n=>nextLane(n),expected);
         const sent=performance.now();
-        await guest.keyboard.press('ArrowRight',{delay:4});
+        if(usePad){
+          // Simulate a 50 ms stick flick at the Gamepad API boundary. Use
+          // opposite sticks so the selected profile matters end to end.
+          await guest.evaluate(()=>{
+            window.downAt=performance.now();
+            window.qaPad.axes=[-.9,0,.9,0];
+            setTimeout(()=>{window.qaPad.axes=[0,0,0,0];},50);
+          });
+        }else await guest.keyboard.press('ArrowRight',{delay:4});
         await guest.waitForFunction(()=>window.measured>0,null,{timeout:5000,polling:15});
         lag.push(await guest.evaluate(()=>window.measured));
         await wait(85);
@@ -154,14 +171,15 @@ module.exports=async function playNetwork(){
       const emitted=after.jitterBufferEmittedCount-before.jitterBufferEmittedCount;
       const elapsed=after.timestamp-before.timestamp,bytes=after.bytesReceived-before.bytesReceived,
         frames=after.framesDecoded-before.framesDecoded;
-      const stats={name,codec:after.codec,bytes,frames,size:[after.frameWidth,after.frameHeight],fps:+(frames*1000/elapsed).toFixed(1),
-        encoder:tx.encoderImplementation,efficient:tx.powerEfficientEncoder,decoder:after.decoder,mode:tx.mode,first:tx.first,cap:tx.cap,
+      const stats={name,control:usePad?'right-stick':'key',codec:after.codec,bytes,frames,size:[after.frameWidth,after.frameHeight],fps:+(frames*1000/elapsed).toFixed(1),
+        encoder:tx.encoderImplementation,efficient:tx.powerEfficientEncoder,decoder:after.decoder,mode:tx.mode,sending:tx.codec,cap:tx.cap,
         keys:tx.keyFramesEncoded-tx0.keyFramesEncoded,encodeMs:average(tx.totalEncodeTime-tx0.totalEncodeTime,tx.framesEncoded-tx0.framesEncoded),
         sendMs:average(tx.totalPacketSendDelay-tx0.totalPacketSendDelay,tx.packetsSent-tx0.packetsSent),decodeMs:average(after.decode-before.decode,frames),
         minimumMs:average(after.minimum-before.minimum,emitted),targetMs:average(after.target-before.target,emitted),dropped:after.dropped-before.dropped,
         loss:after.packetsLost-before.packetsLost,freezes:after.freezeCount-before.freezeCount,
         jitterBufferMs:Math.round(1000*(after.jitterBufferDelay-before.jitterBufferDelay)/(after.jitterBufferEmittedCount-before.jitterBufferEmittedCount)),
-        networkDrops:route.dropped-base.dropped,inputMs:ms(input),inputP95:ms(input,.95),displayMs:ms(lag),displayP95:ms(lag,.95)};
+        networkDrops:route.dropped-base.dropped,inputMs:ms(input),inputP95:ms(input,.95),inputP99:ms(input,.99),
+        samples:lag.length,displayMs:ms(lag),displayP95:ms(lag,.95),displayP99:ms(lag,.99)};
       console.log('PLAY',JSON.stringify(stats));
       assert(bytes>0&&frames>=24&&route.forwarded>base.forwarded);
       const forced=process.env.LINK_QA_PLAY_CODEC;
@@ -175,5 +193,5 @@ module.exports=async function playNetwork(){
     assert(changes.length<=4,'codec must not oscillate');
     assert.equal(events.length,192);
   }
-  return {input,install,source,measure,close:()=>nat.close()};
+  return {usePad,input,install,source,measure,nat,close:()=>nat.close()};
 };

@@ -86,8 +86,7 @@ async function libraryFixture(a,b){
 async function personalFixture(a,b){
   const name='demo-payload.bin',source=path.join(a.base,name),bytes=randomBytes(4*1024**2+19);
   await fs.writeFile(source,bytes);
-  await a.app.evaluate(({dialog},f)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[f]});},source);
-  await a.page.click('#dmAttach summary');await a.page.click('#dmFile');
+  await a.page.click('#dmAttach summary');await require('./pick-attachments.cjs')(a.page,'#dmFile',source);
   await a.page.locator('#dmLog article').filter({hasText:name}).waitFor();
   return ()=>receivePersonal(b,name,bytes);
 }

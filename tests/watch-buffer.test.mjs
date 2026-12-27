@@ -203,32 +203,125 @@ test('a distorted soundtrack or sparse picture withdraws the automatic display h
   buffers.close();assert.equal(audio.jitterBufferTarget,null);
 });
 
-test('output calibration waits for a manual buffer to fill, preserves its audio target and clears on drain',async t=>{
+test('a frozen picture with fresh sound withdraws one step per interval and restarts the clean streak',t=>{
+  const {room,ts}=fixture(true);
+  room.peers.pop();ts.forEach((item,i)=>{item.mid=String(i);});
+  const buffers=new WatchBuffer(()=>52),ep=room.endpoints.get('g1');
+  t.after(()=>buffers.close());
+  const video=ts[4].receiver,audio=ts[5].receiver;
+  const track=audio.track={kind:'audio',readyState:'live'};
+  buffers.select('g1',0);buffers.update(room);
+  const step=(time,frames,videoTime=time)=>{
+    const common={type:'inbound-rtp',timestamp:time*1000};
+    buffers.alignOutput(ep,new Map([
+      ['v',{...common,id:'v',mid:'4',ssrc:17,timestamp:videoTime*1000,framesDecoded:frames,framesPerSecond:30,
+        jitterBufferEmittedCount:frames,jitterBufferDelay:frames*.25,jitterBufferMinimumDelay:frames*.025}],
+      ['a',{...common,id:'a',mid:'5',ssrc:18,bytesReceived:time*9000,totalSamplesReceived:time*48000,
+        concealedSamples:0,silentConcealedSamples:0,jitterBufferEmittedCount:time*48000,
+        jitterBufferDelay:time*48000*.08,jitterBufferMinimumDelay:time*48000*.025}]
+    ]),[{slot:1,estimatedScreenSkewMs:-100}]);
+    return video.jitterBufferTarget;
+  };
+  step(1,30);assert.equal(step(2,60),144);
+  assert.equal(step(3,60),120);
+  assert.equal(step(3,60),120,'cached audio cannot withdraw twice');
+  assert.equal(step(4,60,3),96,'the frozen video timestamp may repeat');
+  assert.equal(step(5,90),72);
+  assert.equal(step(6,120),48);
+  assert.equal(step(7,120),null,'a second freeze restarts recovery');
+  assert.equal(step(8,150),null);assert.equal(step(9,180),null);
+  assert.equal(step(10,210),144);
+  assert.equal(buffers.recoverSound('other',track),false);
+  assert.equal(buffers.recoverSound('g1',{...track}),false);
+  buffers.select('host');
+  assert.equal(buffers.recoverSound('g1',track),false,'selection changed before the receiver update');
+  buffers.select('g1');
+  assert.equal(video.jitterBufferTarget,144);
+  assert.equal(buffers.recoverSound('g1',track),true);
+  assert.equal(video.jitterBufferTarget,null);
+  assert.equal(step(11,240),null);assert.equal(step(12,270),null);
+  assert.equal(step(13,300),144);
+  assert.equal(audio.jitterBufferTarget,80);
+  room.peers.push({id:'g2',slot:2});buffers.update(room);
+  assert.equal(buffers.recoverSound('g1',track),false);
+  assert.equal(video.jitterBufferTarget,null);
+  room.peers.pop();buffers.interactive='g1';buffers.update(room);
+  assert.equal(buffers.recoverSound('g1',track),false);
+  assert.equal(audio.jitterBufferTarget,0);assert.equal(video.jitterBufferTarget,0);
+  buffers.interactive=null;room.videoSource=()=> 'camera';buffers.update(room);
+  assert.equal(buffers.recoverSound('g1',track),false);
+  assert.equal(audio.jitterBufferTarget,null);assert.equal(video.jitterBufferTarget,null);
+});
+
+test('loss of sound or replacement of the frozen source releases immediately even with a cached partner',t=>{
+  const {room,ts}=fixture();
+  ts.forEach((item,i)=>{item.mid=String(i);});
+  let output=52;
+  const buffers=new WatchBuffer(()=>output),ep=room.endpoints.get('host');
+  t.after(()=>buffers.close());
+  buffers.select('host');buffers.update(room);
+  const sample=(n,change)=>{
+    const common={type:'inbound-rtp',timestamp:n*1000,jitterBufferEmittedCount:n,
+      jitterBufferDelay:n*.25,jitterBufferMinimumDelay:n*.025};
+    const video={...common,id:'v',mid:'1',ssrc:1,framesDecoded:n,framesPerSecond:30};
+    const audio={...common,id:'a',mid:'2',ssrc:2,bytesReceived:n*300};
+    const rows=new Map([['v',video],['a',audio]]);
+    change?.(video,audio,rows);
+    buffers.alignOutput(ep,rows,[{slot:0,estimatedScreenSkewMs:-100}]);
+    return ts[1].receiver.jitterBufferTarget;
+  };
+  for(const change of [
+    (v,a)=>{a.bytesReceived=600;},
+    (v,a)=>{a.jitterBufferEmittedCount=2;},
+    (v,a)=>{a.timestamp=NaN;},
+    (v,a)=>{a.timestamp=20000;},
+    (v,a)=>{a.ssrc++;v.timestamp=2000;},
+    (v,a)=>{v.id='new';a.timestamp=2000;},
+    (v,a,rows)=>{rows.delete('a');v.timestamp=2000;},
+    (v,a)=>{output=null;a.timestamp=2000;}
+  ]){
+    output=52;sample(1);assert.equal(sample(2),144);
+    assert.equal(sample(3,(v,a,rows)=>{v.framesDecoded=2;change(v,a,rows);}),null);
+    buffers.select(null);buffers.update(room);buffers.select('host');buffers.update(room);
+  }
+});
+
+for(const requested of [500,1000,2000])test('recovery preserves a '+requested+' ms manual buffer during calibration and drain',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {room,ts}=fixture();
   ts.forEach((item,i)=>{item.mid=String(i);});
   const buffers=new WatchBuffer(()=>50),ep=room.endpoints.get('host');
   t.after(()=>buffers.close());
-  let count=1,delay=0;
+  let count=1,delay=0,frames=1;
   const audio=ts[2].receiver,video=ts[1].receiver,report=()=>new Map([
-    ['a',{type:'inbound-rtp',kind:'audio',mid:'2',id:'a',ssrc:21,bytesReceived:count*500,
+    ['a',{type:'inbound-rtp',kind:'audio',mid:'2',id:'a',ssrc:21,bytesReceived:count*500,timestamp:count*500,
+      totalSamplesReceived:count*24000,concealedSamples:0,silentConcealedSamples:0,
       jitterBufferDelay:delay,jitterBufferMinimumDelay:.06*count,jitterBufferEmittedCount:count}],
-    ['v',{type:'inbound-rtp',kind:'video',mid:'1',id:'v',ssrc:22,bytesReceived:count*900,framesDecoded:count,
-      jitterBufferDelay:delay,jitterBufferMinimumDelay:.01*count,jitterBufferEmittedCount:count}]
+    ['v',{type:'inbound-rtp',kind:'video',mid:'1',id:'v',ssrc:22,bytesReceived:frames*900,framesDecoded:frames,
+      jitterBufferDelay:frames*.25,jitterBufferMinimumDelay:.01*frames,jitterBufferEmittedCount:frames}]
   ]);
+  const track=audio.track={kind:'audio',readyState:'live'};
   audio.getStats=async()=>report();
-  const sample=async buffer=>{
+  const sample=async (buffer=requested-5,frozen=false)=>{
     count++;delay+=buffer/1000;
+    if(!frozen)frames++;
     t.mock.timers.tick(500);await Promise.resolve();
     buffers.alignOutput(ep,report(),[{slot:0,estimatedScreenSkewMs:-30}]);
   };
-  buffers.select('host',500);buffers.update(room);await Promise.resolve();
+  buffers.select('host',requested);buffers.update(room);await Promise.resolve();
   await sample(130);assert.equal(video.jitterBufferTarget,130);
   await sample(300);assert.equal(video.jitterBufferTarget,300);
-  await sample(495);assert.equal(video.jitterBufferTarget,500);
-  await sample(495);assert.equal(video.jitterBufferTarget,532);
-  await sample(495);assert.equal(video.jitterBufferTarget,564);
-  assert.equal(audio.jitterBufferTarget,500);
+  await sample();assert.equal(video.jitterBufferTarget,requested);
+  await sample();assert.equal(video.jitterBufferTarget,requested+32);
+  await sample();assert.equal(video.jitterBufferTarget,requested+64);
+  await sample(requested,true);assert.equal(video.jitterBufferTarget,requested+40);
+  const timing=buffers.timing;
+  assert.equal(buffers.recoverSound('host',track),true);
+  assert.equal(video.jitterBufferTarget,requested);
+  assert.equal(buffers.timing,timing);
+  await sample();await sample();assert.equal(video.jitterBufferTarget,requested);
+  await sample();assert.equal(video.jitterBufferTarget,requested+32);
+  assert.equal(audio.jitterBufferTarget,requested);
   buffers.select('host',0);buffers.update(room);await Promise.resolve();
   await sample(200);assert.equal(video.jitterBufferTarget,200);
   await sample(55);assert.equal(video.jitterBufferTarget,null);
@@ -246,4 +339,60 @@ test('playing uses the lowest requested buffer only on host video and screen aud
   buffers.select('host');buffers.update(room);buffers.interactive=null;
   buffers.update(room);
   assert.deepEqual(values(),[60,1000,1000,60,null,null,60,null,80]);
+});
+
+test('direct video of another guest releases the old room video and manual sound delay, then restores it on fallback',async t=>{
+  const {room,ts,values}=fixture();
+  const buffers=new WatchBuffer(()=>65);
+  t.after(()=>buffers.close());
+  room.videoSource=()=> 'screen';
+  room.peers[1].sharing=true;
+  const sub=room.screenSubscriptions={local:{peerId:'g1',slot:1},audioOnly:false};
+  buffers.select('g1',2000);buffers.update(room);
+  assert.deepEqual(values().slice(3,6),[60,2000,2000]);
+  let finish;
+  ts[5].receiver.getStats=()=>new Promise(resolve=>{finish=resolve;});
+  buffers.select('g1',1000);buffers.update(room);
+  assert(buffers.timing&&buffers.alignment);
+  sub.audioOnly=true;
+  const result=buffers.update(room);
+  assert.equal(result.interactive,true);assert.equal(result.requested,0);
+  assert.equal(buffers.timing,null);assert.equal(buffers.alignment,null);
+  const directSound=ts[5].receiver.track={kind:'audio',readyState:'live'};
+  assert.equal(buffers.recoverSound('g1',directSound),false);
+  assert.deepEqual(values().slice(3,6),[60,null,0]);
+  finish(new Map());await Promise.resolve();
+  assert.deepEqual(values().slice(3,6),[60,null,0]);
+  delete ts[5].receiver.getStats;
+  sub.audioOnly=false;buffers.update(room);
+  assert.deepEqual(values().slice(3,6),[60,1000,1000]);
+  assert(buffers.alignment);
+  sub.audioOnly=true;buffers.update(room);
+  buffers.select('host',500);buffers.update(room);
+  assert.deepEqual(values(),[60,500,500,60,null,null,60,null,80]);
+});
+
+test('direct sound override cannot follow a stale slot or device, a camera or a room creator',()=>{
+  const {room,ts,buffers,values}=fixture();
+  room.videoSource=()=> 'screen';room.peers[1].sharing=true;
+  const sub=room.screenSubscriptions={audioOnly:true};
+  buffers.select('g1',500);
+  for(const local of [{peerId:'g1',slot:2},{peerId:'other',slot:1},null]){
+    sub.local=local;
+    assert(!buffers.update(room).interactive);
+    assert.deepEqual(values().slice(3,6),[60,500,500]);
+  }
+  sub.local={peerId:'host',slot:0};
+  room.peers[0].sharing=true;buffers.select('host',1000);
+  assert(!buffers.update(room).interactive);
+  assert.deepEqual(values().slice(0,3),[60,1000,1000]);
+  sub.local={peerId:'g1',slot:1};
+  buffers.select('g1');room.videoSource=()=> 'camera';
+  assert(buffers.update(room).camera);
+  room.videoSource=()=> 'screen';
+  delete ts[5].receiver.jitterBufferTarget;
+  assert.equal(buffers.update(room).available,false);
+  assert.equal(values()[3],60);
+  assert.equal(values()[5],undefined);
+  buffers.close();
 });

@@ -52,6 +52,138 @@
 .chat-file small {color:var(--muted)}
 .chat-file-actions {display:flex;flex-wrap:wrap;gap:6px}
 .chat-file-actions button {min-height:30px;border:1px solid var(--border);border-radius:8px;padding:3px 9px;color:var(--text);background:var(--panel);font:inherit;font-size:12px;cursor:pointer}
+/* File artwork is independent of the current theme and has no external assets. */
+.chat-file-badge {
+  --paper:#bed0e2;--ink:#17263a;
+  position:relative;display:inline-block;flex:none;width:var(--file-badge-size,44px);aspect-ratio:1;
+  color:var(--ink);vertical-align:middle;line-height:1;pointer-events:none;user-select:none
+}
+.chat-file-badge[data-kind=archive] {--paper:#ffd282}
+.chat-file-badge[data-kind=app] {--paper:#bcb0ff}
+.chat-file-badge[data-kind=code] {--paper:#96d8ff}
+.chat-file-badge[data-kind=image] {--paper:#8fe5cf}
+.chat-file-badge[data-kind=audio] {--paper:#e4b7fb}
+.chat-file-badge[data-kind=video] {--paper:#ffb5ce}
+.chat-file-badge[data-kind=table] {--paper:#a2e8ad}
+.chat-file-badge[data-kind=pdf] {--paper:#ffada2}
+.chat-file-badge[data-kind=text] {--paper:#9fcaff}
+.chat-file-badge>svg:first-child {position:absolute;inset:0;width:100%;height:100%;fill:var(--paper);stroke:none}
+.chat-file-badge>svg:first-child path+path {fill:var(--ink);opacity:.2}
+.chat-file-badge>svg+svg {
+  position:absolute;inset:16% auto auto 18%;width:50%;height:50%;
+  fill:none;stroke:var(--ink);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round
+}
+.chat-file-badge:not([data-ext])>svg+svg {inset:27% auto auto 22%;width:55%;height:55%}
+.chat-file-badge[data-ext]::after {
+  content:attr(data-ext);position:absolute;inset:auto 0 11%;text-align:center;
+  font:800 calc(var(--file-badge-size,44px) * .21)/1 var(--font);letter-spacing:.015em;color:var(--ink)
+}
+.chat-document {
+  --document-muted:color-mix(in srgb,var(--text) 36%,var(--muted));
+  display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;max-width:100%;
+  padding-block:4px 1px;line-height:1.4;overflow-wrap:anywhere;container:document / inline-size
+}
+:is(#dmLog,#gameHistory) .link-chat-message:has(.chat-document) {width:min(360px,91%)}
+.chat-file:has(.chat-document) {grid-template-columns:minmax(0,1fr)}
+#groupLog .link-chat-message>.chat-document {
+  grid-column:2/-1;justify-self:start;box-sizing:border-box;width:min(366px,100%);margin-block:5px 2px;padding:11px 12px;
+  border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:13px;
+  background:color-mix(in srgb,var(--panel) 90%,var(--text) 4%)
+}
+.chat-document-head {display:flow-root;min-width:0;text-align:start}
+.chat-document-head .chat-file-badge {float:inline-start;margin-inline-end:10px}
+.chat-document .chat-document-head .file-name,.chat-document .chat-document-head p.link-chat-body.file-name {
+  display:block;margin:0;padding:1px 0 0;min-width:0;width:100%;border:0;
+  font:650 var(--document-name-size,max(13px,var(--chat-text-size,14px)))/1.35 var(--font);
+  color:var(--text);overflow-wrap:anywhere;text-align:start;white-space:normal;unicode-bidi:plaintext
+}
+#groupLog .chat-document button.file-name {
+  width:auto;max-width:calc(100% - var(--file-badge-size,44px) - 10px);min-height:0;
+  background:transparent;box-shadow:none;border-radius:4px
+}
+#groupLog .chat-document button.file-name:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:3px}
+.chat-document .chat-document-head .file-details {
+  display:flex;flex-wrap:wrap;gap:2px 9px;min-width:0;margin-top:3px;align-items:baseline
+}
+.chat-document .chat-document-head .file-details small,.chat-document small.document-note,.chat-document .chat-transfer small {
+  font-size:12px;color:var(--document-muted);line-height:1.4;overflow-wrap:anywhere;font-variant-numeric:tabular-nums
+}
+.chat-document .document-size {flex:none;max-width:100%}
+.chat-document .document-state {min-width:0}
+.chat-document .document-state::before {content:"";display:inline-block;width:4px;height:4px;border-radius:50%;margin:0 6px 2px 0;background:currentColor}
+.chat-document[data-state=saved] .file-details small.document-state,
+.chat-document:is([data-state=receiving],[data-state=downloading],[data-state=uploading],[data-state=sending]) .file-details small.document-state {
+  color:color-mix(in srgb,var(--accent) 72%,var(--text))
+}
+.chat-document[data-state=saved] .document-state::before {
+  width:9px;height:5px;transform:rotate(-45deg);border:solid currentColor;border-width:0 0 1.7px 1.7px;border-radius:0;background:none;margin-bottom:3px
+}
+.chat-document:is([data-state=failed],[data-state=disk-full]) .file-details small.document-state {color:color-mix(in srgb,var(--danger) 78%,var(--text))}
+.chat-document .chat-transfer:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr);width:100%;gap:5px}
+.chat-document .chat-transfer small {text-wrap:balance}
+.chat-document .chat-transfer small>span {white-space:nowrap}
+#groupLog .chat-document .group-chat-transfer {grid-column:1}
+.chat-document .chat-transfer progress {
+  display:block;appearance:none;width:100%;height:6px;border:0;border-radius:9px;overflow:hidden;
+  background:color-mix(in srgb,var(--text) 14%,transparent)
+}
+.chat-document .chat-transfer progress::-webkit-progress-bar {background:transparent}
+.chat-document .chat-transfer progress::-webkit-progress-value {background:var(--accent);border-radius:9px}
+.chat-document:is([data-state=paused],[data-state=reconnecting]) progress::-webkit-progress-value {background:var(--document-muted)}
+.chat-document :is(.file-actions,.chat-file-actions) {display:flex;flex-wrap:wrap;align-items:center;margin:0;gap:5px}
+.chat-document :is(.file-actions,.chat-file-actions) button[data-file-op] {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;max-width:100%;min-width:0;min-height:30px;
+  margin:0;padding:5px 10px;border:1px solid transparent;border-radius:8px;box-shadow:none;
+  font:600 12px/1.35 var(--font);text-align:start;white-space:normal;overflow-wrap:anywhere;
+  background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)
+}
+.chat-document button[data-file-op]>svg {flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round}
+.chat-document :is(.file-actions,.chat-file-actions) button:is([data-file-op=download],[data-file-op=accept],[data-file-op=resume]) {
+  background:var(--accent);color:var(--accent-ink)
+}
+.chat-document :is(.file-actions,.chat-file-actions) button:is([data-file-op=cancel],[data-file-op=withdraw]) {
+  background:transparent;color:var(--document-muted)
+}
+.chat-document :is(.file-actions,.chat-file-actions) button[data-file-op]:enabled:hover {
+  background:color-mix(in srgb,var(--text) 15%,transparent)
+}
+.chat-document :is(.file-actions,.chat-file-actions) button:is([data-file-op=download],[data-file-op=accept],[data-file-op=resume]):enabled:hover {
+  background:var(--accent-hover);color:var(--accent-ink)
+}
+.chat-document :is(.file-actions,.chat-file-actions) button:is([data-file-op=cancel],[data-file-op=withdraw]):enabled:hover {
+  background:color-mix(in srgb,var(--danger) 14%,transparent);color:color-mix(in srgb,var(--danger) 76%,var(--text))
+}
+.chat-document button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+:is(#dmLog,#chatMessages,#gameHistory) article:has(.chat-document) {container:file-message / inline-size}
+@container file-message (min-width:236px) {
+  .chat-document :is(.file-actions,.chat-file-actions):not(:has(:nth-child(2))) {
+    padding-inline-end:calc(var(--chat-meta-width,70px) + 10px)
+  }
+  :is(#dmLog,#chatMessages,#gameHistory) article:has(.chat-document :is(.file-actions,.chat-file-actions)>:only-child):not(:has(.chat-media-preview))>.link-chat-meta {
+    position:absolute;bottom:10px;inset-inline-end:10px;margin:0
+  }
+}
+@container document (max-width:250px) {
+  .chat-document-head {--file-badge-size:38px;--document-name-size:clamp(13px,calc(var(--chat-text-size,14px) - 1px),18px)}
+  .chat-document :is(.file-actions,.chat-file-actions) button[data-file-op] {padding-inline:7px;gap:4px}
+}
+@container document (max-width:188px) {
+  .chat-document-head {display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;align-items:center;--document-name-size:clamp(13px,var(--chat-text-size,14px),16px)}
+  .chat-document .chat-document-head .file-name {grid-row:1;grid-column:1/-1}
+  #groupLog .chat-document button.file-name {max-width:100%;justify-content:start}
+  .chat-document-head .chat-file-badge {margin:0}
+  .chat-document .chat-document-head .file-details {margin:0}
+  .chat-document :is(.file-actions,.chat-file-actions) button[data-file-op] {width:100%}
+}
+@container document (max-width:132px) {
+  .chat-document-head {grid-template-columns:minmax(0,1fr);--document-name-size:13px}
+  .chat-document :is(.file-actions,.chat-file-actions) button[data-file-op] {padding-inline:3px}
+  .chat-document button[data-file-op]>svg {display:none}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .chat-document .chat-transfer progress::-webkit-progress-value {transition:width .18s linear}
+  .chat-document button[data-file-op] {transition:color .14s,background-color .14s}
+}
 :is(.chat-file-actions,.file-actions,.group-attachment-preview) .clip-preview-trigger {position:relative;isolation:isolate;display:grid;place-items:center;overflow:hidden;border:0;padding:0;order:-1}
 .group-attachment-preview {grid-column:2/-1;display:grid;justify-items:start;gap:5px;max-width:100%}
 .clip-preview-trigger canvas {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
@@ -177,18 +309,21 @@
 #roomChat .chat-attachment.is-own {align-self:flex-end;background:var(--bubble-out,#21433f);border-color:#335853;border-radius:13px 13px 4px 13px}
 #roomChat .chat-attachment.is-own .file-author {color:var(--accent)}
 
+.link-chat-log .chat-search-hit {outline:2px solid var(--accent);outline-offset:-2px;scroll-margin:10px}
+.lan-tabs #gameFind {display:grid;place-items:center;min-height:32px;width:32px;padding:5px;border-radius:6px;flex:none}
+.lan-tabs:has(#gameNetworkTab[aria-selected=true]) #gameFind {display:none}
 #gameHistory {padding:10px 0;overscroll-behavior:contain}
 #gameHistory:empty {padding:0}
 #gameComposer {margin-top:auto;padding:5px 6px;border:1px solid var(--border-soft)}
 #gameFileHint {padding:3px 8px;font-size:11px;color:var(--muted);white-space:normal}
 @media(max-width:900px) {
-  .app-shell.in-call:not(.cinema) #roomPage:has(#roomSidebar:not([hidden])):not(:has(#studioDock:not([hidden]))) {
+  .app-shell.in-call:not(.cinema) #roomPage:has(#roomSidebar:not([hidden])) {
     grid-template-columns:minmax(0,1fr) clamp(232px,34vw,290px);
   }
   #roomSidebar {padding-left:9px}
 }
 @media(max-width:640px) {
-  .app-shell.in-call:not(.cinema) #roomPage:has(#roomSidebar:not([hidden])):not(:has(#studioDock:not([hidden]))) {
+  .app-shell.in-call:not(.cinema) #roomPage:has(#roomSidebar:not([hidden])) {
     grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(130px,.8fr) minmax(180px,1fr);overflow-y:auto;
   }
   #roomSidebar {border:0;border-top:1px solid var(--border);padding:0;gap:3px}

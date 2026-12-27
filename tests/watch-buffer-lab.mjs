@@ -12,6 +12,8 @@ const mixer = new AudioMixer();
 const peers = ['host','g1','g2'].map((id,slot)=>({id,slot}));
 let room, ctx, player, selectedSlot;
 let timingControls=false, videoClockBias=0, soundDelay;
+let soundTest=false, recovery, monitor;
+const mixId=slot=>soundTest?peers[slot].id:String(slot);
 const pilotBins=[4,7,10,13], pulseStates=new Map();
 function pulseAt(now) { return now%1500<350 ? Math.floor(now/1500)%4 : -1; }
 function stampVideo() {
@@ -39,7 +41,7 @@ function stampAudio(role) {
   }
   gain.gain.value=.15;osc.connect(gain).connect(input);
   function set(){
-    const now=clock();osc.frequency.value=400+64*(Math.floor(now/100)%96);
+    const now=clock();osc.frequency.value=soundTest?(role==='voice'?750:1500):400+64*(Math.floor(now/100)%96);
     if(pilot){
       const pulse=pulseAt(now);
       if(pulse>=0)pilot.frequency.value=pilotBins[pulse]*ctx.sampleRate/2048;
@@ -50,6 +52,10 @@ function stampAudio(role) {
   const track=dest.stream.getAudioTracks()[0];generatedTracks.push(track);return track;
 }
 async function got({slot,role,track}) {
+  // The legacy offer reserves lanes for all room slots. Only host produces
+  // a stream in this test. Never bind empty slots to a participant.
+  if(soundTest&&(id==='host'||slot!==0))return;
+  if(role==='camera')return;
   if(role==='screen'){
     if (player) {
       if (slot === selectedSlot) attachVideo(player,track);
@@ -60,17 +66,19 @@ async function got({slot,role,track}) {
     frames.set(slot,video);attachVideo(video,track);
   }else{
     if(!track)return;
-    await mixer.attach(String(slot),role,track);
+    await mixer.attach(mixId(slot),role,track);
     const a=mixer.context.createAnalyser();a.fftSize=2048;a.smoothingTimeConstant=0;
-    mixer.sources.get(slot+':'+role).gain.connect(a);audios.set(slot+':'+role,a);
+    mixer.sources.get(mixId(slot)+':'+role).gain.connect(a);audios.set(slot+':'+role,a);
   }
 }
-export async function init(port, count, sendMedia, pulses=false) {
+export async function init(port, count, sendMedia, pulses=false, onStats, subscriptions=false) {
+  if(subscriptions)for(const peer of peers)peer.sharing=peer.id!=='g2';
   timingControls=pulses;
-  ctx=new AudioContext({sampleRate:48000});await ctx.resume();await mixer.start();
+  ctx=new AudioContext({sampleRate:48000,...(soundTest?{sinkId:{type:'none'}}:{})});await ctx.resume();await mixer.start();
+  if(soundTest)await mixer.setOutput({type:'none'});
   const permission=await navigator.mediaDevices.getUserMedia({audio:true});permission.getTracks().forEach(t=>t.stop());
-  room=new RoomMedia({session:{selfId:id,hostId:'host',role:id==='host'?'host':'guest',internet:true},
-    screenOutputDelay:peerId=>mixer.screenOutputDelay(String(peers.find(p=>p.id===peerId).slot)),
+  room=new RoomMedia({onStats,screenSubscriptions:subscriptions,session:{selfId:id,hostId:'host',role:id==='host'?'host':'guest',internet:true},
+    screenOutputDelay:peerId=>mixer.screenOutputDelay(mixId(peers.find(p=>p.id===peerId).slot)),
     peerFactory:()=>new RTCPeerConnection({iceServers:port?[{urls:'stun:127.0.0.1:'+port}]:[],bundlePolicy:'max-bundle'}),
     onTrack:x=>got(x).catch(e=>failures.push(String(e))),onError:x=>failures.push(x),
     sendSignal(msg){
@@ -89,6 +97,10 @@ export function calibration({legacyStampMs=0,delayAudioMs=0}) {
 }
 export function roster(count) {return room.updatePeers(peers.slice(0,count));}
 export function watch(source,ms) {return room.watch(source,ms);}
+export async function roomSound(source,direct=false) {
+  await room.setScreenViewer(source,direct);
+  return room.watch(source);
+}
 export function targets() {
   return Array.from(room.endpoints.values(),ep=>ep.pc.getTransceivers().map(t=>t.receiver.jitterBufferTarget));
 }
@@ -147,7 +159,7 @@ function pairPulse(slot,pilot,now) {
 export function canObserve(slot) {
   return Boolean(frames.get(slot)?.videoWidth && audios.has(slot+':voice') && audios.has(slot+':system'));
 }
-export async function observe(slot,ms) {
+export async function observe(slot,ms,includeAges=false) {
   const readings=[],pulses=[],v=player ? (slot === selectedSlot ? player : null) : frames.get(slot);
   if(!v)throw Error('No live screen');
   const start=await stats(slot);
@@ -172,6 +184,7 @@ export async function observe(slot,ms) {
   }
   const end=await stats(slot),out={samples:readings.length,longestPictureMs:Math.round(Math.max(gap,performance.now()-lastChange,0)),issues:[...failures]};
   if(timingControls)out.pulseSkewMs=pulses;
+  if(includeAges)out.videoAgesMs=readings.map(row=>row.video);
   for(const k of ['voice','system','video','skew']){
     const list=readings.map(r=>r[k]).sort((a,b)=>a-b);out[k+'Ms']=list.length?Math.round(list[Math.floor(list.length/2)]):null;
   }
@@ -191,12 +204,112 @@ export function selectShow(slot, milliseconds) {
     frames.clear();
   }
   selectedSlot=slot;
-  for (const source of room.peers) mixer.setSetting(String(source.slot),'system',{active:source.slot===slot});
+  for (const source of room.peers) mixer.setSetting(mixId(source.slot),'system',{active:source.slot===slot});
   attachVideo(player,room.getTrack(slot,'screen'));
   return watch(peers[slot].id, milliseconds);
 }
 
+// Opt-in recovery test. Only the local generator and two silent viewers.
+// Audio and video are real receiver tracks. No fake RTC stats or clock.
+export async function initSoundTest(port) {
+  soundTest=true;
+  for(const p of peers)p.sharing=p.id==='host';
+  mixer.onError=e=>failures.push(String(e));
+  if(id!=='host'){
+    const {ScreenAudioRecovery}=await import('../src/renderer/screen-audio-recovery.mjs');
+    recovery=new ScreenAudioRecovery({mixer});
+  }
+  await init(port,3,id==='host',false,report=>{
+    if(!monitor||report.peerId!=='host')return;
+    const mid=monitor.receiver.mid;
+    const lane=report.audio.find(a=>a.mid===mid);
+    if(lane?.receivedBytes>0)monitor.intervals++;
+    const attempt=recovery.observe(room,report);
+    if(attempt)attempt.then(ok=>monitor?.auto.push(ok));
+  });
+  if(mixer.context.sinkId?.type!=='none'||ctx.sinkId?.type!=='none')throw Error('QA silent sink missing');
+}
+
+function soundProbe(role) {
+  const item=mixer.sources.get('host:'+role);
+  if(!item)return {tone:false,rms:0,peak:0};
+  let probe=monitor.probes.get(role);
+  if(probe?.item!==item){
+    const analyser=mixer.context.createAnalyser();
+    analyser.fftSize=2048;analyser.smoothingTimeConstant=0;
+    // For screen sound this is the output of the actual dB ceiling.
+    (role==='system'?item.limiter.input:item.gain).connect(analyser);
+    probe={item,analyser,data:new Float32Array(analyser.fftSize),bins:new Float32Array(analyser.frequencyBinCount)};
+    monitor.probes.set(role,probe);
+  }
+  const {analyser,data,bins}=probe;
+  analyser.getFloatTimeDomainData(data);
+  analyser.getFloatFrequencyData(bins);
+  let power=0,peak=0;
+  for(const x of data){power+=x*x;peak=Math.max(peak,Math.abs(x));}
+  const rms=Math.sqrt(power/data.length);
+  const bin=Math.round((role==='voice'?750:1500)*analyser.fftSize/mixer.context.sampleRate);
+  return {rms,peak,tone:rms>.002&&bins[bin]>-45};
+}
+
+export function watchSoundTest(){
+  selectShow(0,0);
+  mixer.setSetting('host','system',{volume:137});
+  mixer.setSetting('host','voice',{volume:81});
+  mixer.setRoomVolume(72);
+  mixer.setOutputCeilings({system:-18,voice:-12});
+  const track=room.getTrack(0,'system'),pc=room.endpoints.get('host').pc;
+  const receiver=pc.getTransceivers().find(t=>t.receiver.track===track);
+  if(!receiver)throw Error('Missing host system lane');
+  monitor={pc,receiver,track,voice:mixer.sources.get('host:voice'),initial:mixer.sources.get('host:system'),
+    probes:new Map(),intervals:0,auto:[],checks:0,voiceTones:0,systemTones:0,pauses:0,silentPauses:0,peak:0};
+  recovery.select({media:room,peerId:'host',slot:0,track});
+  generatorTimers.push(setInterval(()=>{
+    const voice=soundProbe('voice'),sound=soundProbe('system');
+    monitor.checks++;
+    if(voice.tone)monitor.voiceTones++;
+    if(sound.tone)monitor.systemTones++;
+    if(mixer.sources.get('host:system')?.playback.paused){
+      monitor.pauses++;
+      if(sound.rms<.0001)monitor.silentPauses++;
+    }
+    monitor.peak=Math.max(monitor.peak,sound.peak);
+  },80));
+}
+export function soundReady(restarted=false){
+  return monitor.intervals>0&&monitor.voiceTones>=6&&monitor.systemTones>=6&&
+    (!restarted||monitor.auto.length>0&&soundProbe('system').tone);
+}
+export function pauseSoundTest(disconnectGain=false){
+  if(monitor.initial!==mixer.sources.get('host:system')||monitor.initial.playback.paused)return false;
+  monitor.initial.playback.pause();
+  // Chromium may still feed WebAudio while the muted media element is
+  // paused. Optionally interrupt only this viewer's screen-audio graph too.
+  if(disconnectGain)monitor.initial.source.disconnect(monitor.initial.gain);
+  return monitor.initial.playback.paused&&mixer.screenPlaybackStalled('host',monitor.track);
+}
+export async function manualSoundTest(){
+  const old=mixer.sources.get('host:system');
+  return await recovery.restart()&&mixer.sources.get('host:system')!==old&&old.playback.srcObject===null;
+}
+export async function soundReport(){
+  const receipt=await stats(0);
+  const {pc,receiver,track,voice,initial,checks,voiceTones,systemTones,intervals,auto,pauses,silentPauses,peak}=monitor;
+  const item=mixer.sources.get('host:system');
+  return {receipt,checks,voiceTones,systemTones,intervals,auto,pauses,silentPauses,peak,
+    tone:soundProbe('system'),speech:soundProbe('voice'),
+    sameRtp:room.endpoints.get('host').pc===pc&&pc.getTransceivers().includes(receiver)&&
+      receiver.receiver.track===track&&track===room.getTrack(0,'system')&&item.track===track&&
+      item.playback.srcObject?.getAudioTracks()[0]===track&&track.readyState==='live',
+    sameVoice:voice===mixer.sources.get('host:voice')&&room.getTrack(0,'voice')===voice.track&&!voice.playback.paused,
+    initial:item===initial,released:initial.playback.srcObject===null,playing:!item.playback.paused&&item.playback.muted,
+    settings:{voice:voice.limiter.getCeiling(),system:item.limiter.getCeiling(),volume:mixer.roomVolume,
+      voiceGain:Math.round(100*voice.gain.gain.value),systemGain:Math.round(100*item.gain.gain.value)},
+    errors:[...failures]};
+}
+
 export async function finishCall() {
+  recovery?.select(null);
   room.close();
   await mixer.close();
   for (const timer of generatorTimers) clearInterval(timer);

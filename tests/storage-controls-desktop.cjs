@@ -25,9 +25,11 @@ module.exports=async function checkStorageCleanup(client,english){
   const cancel=english?'Cancel':'Отмена',confirm=english?'Delete unfinished downloads':'Удалить незавершённые загрузки';
   const prompts=()=>client.app.evaluate((_,message)=>globalThis.qaCleanupPrompts.filter(p=>p.message===message),prompt);
   const state=()=>page.evaluate(()=>window.craftlink.direct({op:'state'}));
-  if((await state()).game?.room){
-    // The full Help scenario leaves its synthetic LAN meeting open. Cleanup
-    // is refused before confirmation even when the network adapter is off.
+  const game=(await state()).game;
+  if(english&&process.env.LINK_QA_STORAGE==='1')assert(game?.room,'Active LAN cleanup check requires an open room');
+  if(game?.room){
+    // The dedicated storage check leaves the synthetic LAN open. Cleanup
+    // must be blocked before confirmation even when the adapter is off.
     await button.click();await waitIdle();
     assert.match(await page.locator('#storageStatus').innerText(),english?/End the call, leave Game LAN/:/Завершите звонок, выйдите из игровой LAN/);
     assert.equal((await prompts()).length,0);

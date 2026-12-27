@@ -3,7 +3,7 @@ const {randomUUID}=require('node:crypto');
 const {exactKeys,validateChat,TokenBucket}=require('../core/protocol.cjs');
 const {tr}=require('../native-language.cjs');
 const {PersonalAttachments,validMeta}=require('./personal-attachments.cjs');
-const {LEGACY_FILE_LIMIT}=require('../files/attachment-meta.cjs');
+const {supportsSize}=require('../files/attachment-meta.cjs');
 const {removeSavedDownload}=require('../files/saved-download.cjs');
 const {searchQuery}=require('./chat-search.cjs');
 
@@ -11,7 +11,7 @@ const key=id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id);
 const uuid=id=>typeof id==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
 const invalid=()=>Error(tr('Некорректная команда.'));
 const unavailable=()=>Error(tr('Локальная история личных чатов недоступна.'));
-const publicRow=({id,direction,time,text,status,unread})=>({id,direction,time,text,status,...(direction==='in'?{unread}:{})});
+const publicRow=({id,direction,time,text,status,unread,missedCall})=>({id,direction,time,text,status,...(direction==='in'?{unread}:{}),...(missedCall?{missedCall:true}:{})});
 const validReply=value=>value!==null&&typeof value==='object'&&exactKeys(value,['id','direction'])&&uuid(value.id)&&['in','out'].includes(value.direction);
 const reverseDirection=direction=>direction==='out'?'in':'out';
 const excerpt=text=>Array.from(text.replace(/\s+/gu,' ').trim()).slice(0,160).join('');
@@ -59,6 +59,14 @@ class PersonalChats {
     const message=tr('Локальная история личных чатов недоступна.');
     if(this.service.issue!==message){this.service.issue=message;this.service.update();}
   }
+  missedCall(person){
+    const f=this.friend(person);
+    if(!this.usable()||!f)return false;
+    try{this.storage.missedCall(person,this.epoch(f));}
+    catch{this.storageIssue();return false;}
+    this.changed(person);
+    return true;
+  }
   summary(f){
     if(!this.usable())return {unread:0,last:null};
     if(!this.previews.has(f.id)){
@@ -90,7 +98,7 @@ class PersonalChats {
   replyTarget(person,epoch,pointer,id,before=Infinity){
     if(!validReply(pointer)||pointer.id===id)return null;
     const target=this.storage.message(person,epoch,pointer.id);
-    return target?.direction===pointer.direction&&target.seq<before?target:null;
+    return target?.direction===pointer.direction&&!target.missedCall&&target.seq<before?target:null;
   }
   search(person,value,before){
     const f=this.require(person),query=searchQuery(value);
@@ -163,7 +171,7 @@ class PersonalChats {
     if(replyId!==undefined){
       if(!uuid(replyId)||replyId===id)throw invalid();
       const target=this.storage.message(person,epoch,replyId);
-      if(!target)throw Error(tr('Исходное сообщение больше недоступно на этом ПК.'));
+      if(!target||target.missedCall)throw Error(tr('Исходное сообщение больше недоступно на этом ПК.'));
       replyTo={id:target.id,direction:target.direction};
     }
     if(this.storage.enqueue(person,epoch,id,text,undefined,undefined,replyTo)){
@@ -217,7 +225,7 @@ class PersonalChats {
     const now=Date.now();
     const withdrawn=row.attachment && this.storage.attachmentKind(row.seq)==='withdrawn';
     for(const link of links){
-      const shareFile=row.attachment&&link.filesCapable&&(row.attachment.size<=LEGACY_FILE_LIMIT||link.largeFiles);
+      const shareFile=row.attachment&&link.filesCapable&&supportsSize(link,row.attachment.size);
       if(row.attachment && !shareFile && !withdrawn)continue;
       const device=link.card.device;
       if((attempt.devices.get(device)||0)>now)continue;

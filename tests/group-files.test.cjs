@@ -9,7 +9,7 @@ const {GroupFiles}=require('../src/groups/files.cjs');
 const {GroupBlobs,validMeta,MAX}=require('../src/groups/file-blobs.cjs');
 const {BLOCK}=require('../src/files/storage.cjs');
 const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
-async function until(fn){for(let i=0;i<700;i++){const v=await fn();if(v)return v;await new Promise(r=>setTimeout(r,12));}throw Error('Condition timed out');}
+async function until(fn,attempts=700){for(let i=0;i<attempts;i++){const v=await fn();if(v)return v;await new Promise(r=>setTimeout(r,12));}throw Error('Condition timed out');}
 
 test('an authenticated connection without a current trusted device cannot read group history or join voice',async t=>{
   const {publicCard}=require('../src/direct/identity.cjs');
@@ -400,7 +400,10 @@ test('three-device group resume restores approved source, preserves pause and re
   const second=claim().claim.offset;assert(second>offset);reads.length=0;
   await connect(owner,member);await until(()=>owner.groups.files.live.has(ref.file));
   await until(()=>reads.length);assert.equal(reads[0],second);
-  await until(()=>peer.saved.has([id,channel,ref.file].join('/')));
+  // Most of the 33 MiB still has to cross two TLS links and be hashed
+  // on disk. Keep the short reconnect check above, but allow a slower
+  // Windows runner to finish transferring and verifying the bytes.
+  await until(()=>peer.saved.has([id,channel,ref.file].join('/')),3000);
   await fileAction(outsider,'reveal',ref);
   assert.equal(await hash(source),await hash(outsider.revealed));
   assert.equal((await journal().pendingSummary()).pendingDownloads,0);

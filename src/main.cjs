@@ -19,7 +19,9 @@ const INTERNET_SERVICES = new Set(Object.values(providers).map(provider => provi
 const BOSH_SERVICES = new Set(Object.values(providers).map(provider=>provider.bosh).filter(Boolean));
 const {registrationAvailable}=require('./friends/registration-check.cjs');
 const registrationChecks = new Map();
-let accountProfile, direct, updates;
+let accountProfile, direct, updates, diagnostics;
+const {OfferChecks}=require('./files/offer-check.cjs');
+const checks=new OfferChecks(sendEvent);
 let internetRoom = false;
 const UDP_MIN = 45832;
 const UDP_MAX = 45863;
@@ -46,15 +48,21 @@ const {inspectSources,audioPlan,identical}=require('./window-sources.cjs');
 const linkProcesses=()=>new Set([process.pid,...app.getAppMetrics().map(m=>m.pid)]);
 let windowOwners=new Map();
 let captureSelection = null, audioGrant=null;
-function acceptSelection(selected){
-  play?.selection(selected.token,selected.together?selected.owner:null);
+// WGC crops the title and frame on the GPU. Electron shares the visible
+// window. Only this process knows which capture actually committed.
+function acceptSelection(selected,windowFrame=false){
+  play?.selection(selected.token,selected.together?selected.owner:null,windowFrame);
   if(selected.plan.mode!=='off'&&environmentInfo().systemAudioSupported)audioGrant=selected;
+}
+function playAuthority(){
+  const room=currentRoom?.getInfo();
+  return direct?.active&&room&&!room.groupVoice?play?.captureAuthority(room.role):null;
 }
 const gameCapture=new (require('./game-capture.cjs').GameCapture)({
   textures:sharedTexture,
   inspect:async id=>(await inspectSources([id],linkProcesses())).get(id),
   authorized:(selected,frame,pending)=>!quitting&&currentRoom&&direct?.active&&trustedFrame(frame)&&
-    currentRoom.getInfo().role==='host'&&selected.generation===roomGeneration&&
+    selected.authority&&selected.authority===playAuthority()&&selected.generation===roomGeneration&&
     (!pending||(captureSelection===selected&&selected.request===sourceRequest&&selected.expires>=Date.now())),
   commit:selected=>{captureSelection=null;acceptSelection(selected);},
   deny:selected=>{if(captureSelection===selected)captureSelection=null;},
@@ -69,7 +77,7 @@ let lastSources = new Set();
 let lastSourcesAt = 0;
 let sourceRequest = 0;
 let quitting = false;
-let trayController;
+let trayController,windowRecovery;
 
 // An explicit, local profile option makes two-instance tests possible without
 // sharing Local Storage. It is not a URL, remote-debugging port, or IPC endpoint.
@@ -114,13 +122,13 @@ function isAppURL(value) {
 }
 
 function trustedContents(contents) {
-  return Boolean(mainWindow && !mainWindow.isDestroyed() && contents &&
-    contents === mainWindow.webContents && !contents.isDestroyed() && isAppURL(contents.getURL()));
+  return Boolean(!windowRecovery?.blocked && mainWindow && !mainWindow.isDestroyed() && contents &&
+    contents === mainWindow.webContents && !contents.isDestroyed() && !contents.isCrashed() && isAppURL(contents.getURL()));
 }
 
 function trustedFrame(frame) {
   try {
-    return Boolean(mainWindow && !mainWindow.isDestroyed() && frame &&
+    return Boolean(!windowRecovery?.blocked && mainWindow && !mainWindow.isDestroyed() && frame &&
       frame === mainWindow.webContents.mainFrame && isAppURL(frame.url));
   } catch {
     return false; // Electron can invalidate a frame during a native capture prompt.
@@ -148,6 +156,7 @@ function stringArgument(value, maximum, name = tr('Значение')) {
 }
 
 function sendEvent(value) {
+  if(value.type!=='file-check')diagnostics?.observe(value);
   if (trustedContents(mainWindow?.webContents)) {
     mainWindow.webContents.send('craftlink:event', value);
   }
@@ -209,7 +218,7 @@ async function closeRoom(preserveSwitch) {
   const shelfClosing=clearShelf();
   if (internetRoom) {
     internetRoom = false;
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!windowRecovery?.blocked && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.setWebRTCIPHandlingPolicy('default');
       mainWindow.webContents.setWebRTCUDPPortRange({min:UDP_MIN,max:UDP_MAX});
     }
@@ -217,12 +226,16 @@ async function closeRoom(preserveSwitch) {
   const mediaClosing=direct?.clear(preserveSwitch);
   roomGeneration += 1;
   clearCapture();
+  const releasingInput=play?.whenReleased();
   lastSources.clear();
   const room = currentRoom;
   currentRoom = null;
   interfaceObserver.stop();
   direct?.presence();
-  await Promise.all([shelfClosing,room?.close(),mediaClosing]);
+  // before-quit also uses closeRoom. A transport failure must not cut
+  // short the native helper's independently bounded device teardown.
+  try{await Promise.all([shelfClosing,room?.close(),mediaClosing]);}
+  finally{await releasingInput;}
 }
 
 function roomRequired() {
@@ -232,6 +245,7 @@ function roomRequired() {
 
 async function openRoom(kind, options, adoptGuest) {
   if(quitting || updates?.launching)throw Error(tr('Приложение завершает работу.'));
+  if(controllerSetup?.busy())throw Error(uiLanguage.current==='en'?'Finish controller setup first.':'Сначала завершите настройку геймпада.');
   if(direct?.discardingPartials)throw Error(tr('Дождитесь завершения очистки незавершённых загрузок.'));
   if (roomTransition) throw new Error(tr('Подождите завершения предыдущего подключения.'));
   roomTransition = true;
@@ -248,7 +262,7 @@ async function openRoom(kind, options, adoptGuest) {
         queuedEvents.push(event);
         return;
       }
-      if(event.type==='network-reconnecting')play?.reset();
+      if(event.type==='network-reconnecting')play?.reconnecting();
       if (event.type === 'closed') {
         currentRoom = null;
         interfaceObserver.stop();
@@ -286,29 +300,116 @@ async function openRoom(kind, options, adoptGuest) {
   }
 }
 
-let chatLinks;
+let chatLinks,controllerSetup;
 function registerIPC() {
   const handle = (name, handler) => {
     ipcMain.handle(`craftlink:${name}`, async (event, argument) => {
       requireTrustedIPC(event);
       if(quitting || updates?.launching)throw Error(tr('Приложение завершает работу.'));
+      // A local identity change ends tracing before the next identity is opened.
+      if((name==='direct'&&['create','import','reset','session'].includes(argument?.op))||
+          (name==='internet'&&['forget','save'].includes(argument?.op))){
+        checks.cancelAll();controllerSetup?.cancel();
+        return diagnostics.boundary(()=>handler(argument));
+      }
       const result=handler(argument);
-      if(name==='direct' && argument?.op==='policy'){updates?.policy();chatLinks?.policy();}
+      if(name==='direct' && argument?.op==='policy'){if(argument.strict!==false)controllerSetup?.cancel();updates?.policy();chatLinks?.policy();}
       return result;
     });
   };
+  let shareGeneration=-1;
+  diagnostics=new (require('./diagnostic-reports/manager.cjs').DiagnosticsManager)({
+    profile:app.getPath('userData'),appVersion:app.getVersion(),openDirectory:folder=>shell.openPath(folder),
+    activeRoom:()=>currentRoom?roomGeneration:null,
+    requestMedia:ticket=>sendEvent({type:'diagnostics-sample',ticket}),
+    initial:()=>[
+      {type:mainWindow?.isFocused()?'window-focused':'window-blurred'},
+      {type:'room-state',connected:!!currentRoom,sharing:!!currentRoom&&shareGeneration===roomGeneration},
+      {type:'play-status',snapshot:play?.snapshot?.()}
+    ]
+  });
+  handle('diagnostics',raw=>diagnostics.command(raw));
+  handle('diagnostics-media',raw=>diagnostics.media(raw));
   handle('flush-local-preferences',()=>mainWindow.webContents.session.flushStorageData());
 
   const pendingDownloads=discard=>require('./files/pending-download-cleanup.cjs').pendingDownloads(storageLocationController,discard);
-  direct=require('./direct/ipc.cjs').directIPC({handle,window:()=>mainWindow,journal:()=>partialJournal,cleanupDownloads:()=>pendingDownloads(true),
+  direct=require('./direct/ipc.cjs').directIPC({handle,checks,window:()=>mainWindow,journal:()=>partialJournal,cleanupDownloads:()=>pendingDownloads(true),
     downloads:()=>storageLocationController.downloads(),downloadRoots:()=>storageLocationController.downloadRoots(),
     emit:e=>{if(e.type==='game-invited'||e.type==='game-requested')trayController?.ring(e.type==='game-requested'?'game-request':'game',e);sendEvent(e);},room:()=>currentRoom?.getInfo(),roomToken:()=>currentRoom,openRoom,closeRoom,busy:()=>!!currentRoom||roomTransition,ring:(kind,info)=>trayController?.ring(kind,info),clearChatNotice:id=>trayController?.clearChatNotice(id)});
-  play=require('./play/ipc.cjs').playIPC({handle,route:peer=>direct?.playRoute(peer),emit:sendEvent,
+  const power=isolatedPlaytest&&process.platform==='win32'&&process.arch==='x64'?require('./play/adapter-power.cjs'):null;
+  if(power)void power.recoverPower();
+  const kitDirectory=power&&path.join(process.resourcesPath,'gamepad');
+  const gamepadKit=kitDirectory&&require('node:fs').existsSync(kitDirectory)?kitDirectory:undefined;
+  // The installer can request a settings page only. Local approval, the
+  // protected-game checks and the separate Windows UAC prompt still apply.
+  let openGamepad=!!gamepadKit&&process.argv.includes('--setup-gamepad');
+  if(gamepadKit){
+    // The portable wizard never executes LINK. Consume only its empty,
+    // single-use navigation hint. This does not allow installation or input.
+    const files=require('node:fs'),hint=path.join(gamepadKit,'show-settings.once');
+    try{
+      const meta=files.lstatSync(hint);
+      if(meta.isFile()&&meta.size===0&&meta.nlink===1&&!files.lstatSync(gamepadKit).isSymbolicLink()){
+        files.unlinkSync(hint);openGamepad=true;
+      }
+    }catch{} // Missing or read-only kit: Controllers stays available manually.
+  }
+  controllerSetup=require('./play/adapter-control.cjs').adapterControl({
+    power:power?.powerMode,kit:gamepadKit,
+    enabled:()=>isolatedPlaytest&&process.platform==='win32'&&process.arch==='x64'&&!quitting&&trustedContents(mainWindow?.webContents),
+    focused:()=>mainWindow?.isFocused()&&mainWindow.isVisible()&&!mainWindow.isMinimized(),
+    available:()=>!currentRoom&&!roomTransition&&!play?.releasing()&&!direct?.gameRoom&&!direct?.updateBlocker()&&!updates?.launching,
+    online:()=>direct?.allowsPublicLookup()===true,english:()=>uiLanguage.current==='en',
+    confirm:async options=>(await dialog.showMessageBox(mainWindow,options)).response===1,
+    notify:sendEvent,openExternal:url=>shell.openExternal(url)
+  });
+  handle('play-adapter',action=>controllerSetup.run(action));
+  handle('desktop-help',require('./assistance/desktop.cjs').desktopHelp({
+    current:()=>direct?.assistancePair(),
+    focused:()=>process.platform==='win32'&&!!mainWindow?.isFocused()&&mainWindow.isVisible()&&!mainWindow.isMinimized()&&trustedContents(mainWindow.webContents),
+    busy:()=>!currentRoom||roomTransition||quitting||updates?.launching||controllerSetup.busy()||play?.releasing()||
+      shareGeneration===roomGeneration||play?.snapshot()?.sharing||play?.snapshot()?.peers.some(p=>p.grant),
+    english:()=>uiLanguage.current==='en',
+    confirm:async options=>(await dialog.showMessageBox(mainWindow,options)).response===1
+  }));
+  play=require('./play/ipc.cjs').playIPC({openPower:power?()=>power.openPower():undefined,handle,delivery:kind=>diagnostics.delivery(kind),pairs:()=>direct?.playPairs(),route:peer=>direct?.playRoute(peer),mayRestore:r=>direct?.mayRestorePlay(r)===true,emit:sendEvent,
+    recordDevice:(mappedPad,text)=>diagnostics.observe({type:'play-device',mappedPad,text}),
     focused:()=>!!mainWindow?.isFocused()&&mainWindow.isVisible()&&!mainWindow.isMinimized(),
-    overlay:options=>require('./play/overlay.cjs').createOverlay({...options,lobby:direct.playLobby()}),
+    onRetire(){
+      if(captureSelection?.together)captureSelection=null;
+      if(audioGrant?.together)audioGrant=null;
+      if(gameCapture.active?.selection?.together)gameCapture.stop();
+    },
+    launcher:options=>{
+      if(!currentRoom||quitting||process.platform!=='win32')return null;
+      const room=currentRoom;
+      const lobby=direct.playLobby(room.getInfo().role==='guest');
+      if(!lobby)return null;
+      let popup;
+      popup=require('./play/overlay.cjs').createOverlay({...options,lobby,
+        panelMarker:()=>!quitting&&currentRoom===room?diagnostics?.panelMarker():null,openRoom(){
+        if(quitting||currentRoom!==room||!options.read()||!lobby.roster()||mainWindow?.isDestroyed()||!mainWindow)return false;
+        popup.toggle();reveal(mainWindow);
+        sendEvent({type:'play-launch',role:options.launcher});return true;
+      }});
+      return popup;
+    },
+    overlay:options=>{
+      const room=currentRoom,delegated=room?.getInfo().role==='guest';
+      const lobby=direct.playLobby(delegated);
+      if(!lobby||!room)return null;
+      let popup;
+      popup=require('./play/overlay.cjs').createOverlay({...options,lobby,
+        panelMarker:()=>!quitting&&currentRoom===room?diagnostics?.panelMarker():null,openRoom(){
+        if(quitting||currentRoom!==room||!options.read()||!lobby.roster()||!mainWindow||mainWindow.isDestroyed())return false;
+        popup.toggle();reveal(mainWindow);
+        sendEvent({type:'play-launch',role:'host'});return true;
+      }});
+      return popup;
+    },
     shortcut:require('electron').globalShortcut});
   const updateBlocker=()=>currentRoom||roomTransition?'Завершите звонок или закройте приглашение, затем нажмите «Установить» снова.':direct.updateBlocker();
-  updates=require('./release-update.cjs').registerUpdates({handle,app,dialog,window:()=>mainWindow,
+  updates=require('./release-update.cjs').registerUpdates({handle,app,dialog,window:()=>mainWindow,supported:isolatedPlaytest?false:undefined,
     allowed:()=>!isolatedPlaytest&&direct?.allowsPublicLookup()===true,updateBlocker,gameRoom:()=>direct.gameRoom,leaveGame:()=>direct.leaveGameForUpdate(),
     changed:state=>sendEvent({type:'release-updated',state}),announce:version=>!currentRoom&&!roomTransition&&trayController?.offerUpdate(version),
     openExternal:url=>shell.openExternal(url)});
@@ -331,17 +432,18 @@ function registerIPC() {
   const publicLookups=()=>direct?.allowsPublicLookup()===true;
   const player=require('./youtube-player.cjs').createYouTubePlayer({BrowserWindow,session,parent:()=>mainWindow,allowed:publicLookups,appId:windowsAppId});
   chatLinks=require('./chat-links.cjs').registerChatLinks({handle,allowed:publicLookups,player,openExternal:url=>shell.openExternal(url)});
+  handle('cancel-file-check',id=>checks.cancel(id));
   handle('selected-file',async raw=>{
     const {target,caption}=raw||{};
     if(!target||typeof caption!=='string'||caption.length>1024)throw Error(tr('Некорректная команда.'));
     const text=caption.trim()?require('./core/protocol.cjs').validateChat(caption):'';
     const disk=typeof raw.filename==='string' && path.isAbsolute(raw.filename) && !raw.filename.includes('\0');
     if(!disk && (typeof raw.name!=='string'||!raw.name||raw.name.length>255||!(raw.bytes instanceof Uint8Array)||raw.bytes.length>8*1024**2))throw Error(tr('Некорректная команда.'));
-    const file=disk?{filename:raw.filename}:{name:raw.name,bytes:raw.bytes};
+    const file=disk?{filename:raw.filename,draft:raw.draft}:{name:raw.name,bytes:raw.bytes};
     if(target.type!=='room')return direct.offerSelected(target,file,text);
     const current=shelf;
     if(!current||current.room!==roomRequired()||target.scope!==current.id)throw Error(tr('Комната закрыта.'));
-    const meta=disk?await current.store.offer(file.filename):current.store.memory(file.name,file.bytes);
+    const meta=disk?await current.store.offerRoom(file.filename,target.extendedFiles,checks,file.draft):current.store.memory(file.name,file.bytes);
     if(shelf!==current)throw Error(tr('Комната закрыта.'));
     return {...meta,...(disk?{}:{memoryOnly:true}),...(text?{caption:text}:{})};
   });
@@ -357,7 +459,7 @@ function registerIPC() {
     const store=x.store;
     if(op==='offer'){
       const picked=await dialog.showOpenDialog(mainWindow,{title:tr('Поделиться файлом'),properties:['openFile']});
-      if(picked.canceled||shelf!==x)return null;return store.offer(picked.filePaths[0]);
+      if(picked.canceled||shelf!==x)return null;return store.offerRoom(picked.filePaths[0],raw.extendedFiles,checks);
     }
     if(op==='reveal'){const file=store.location(raw.id);shell.showItemInFolder(file);return true;}
     if(op==='clip')return store.clip(raw.kind,raw.bytes);
@@ -377,6 +479,8 @@ function registerIPC() {
     const connected = Boolean(currentRoom) && raw?.connected === true;
     trayController?.setNoticePolicy(raw?.systemNotices!==false,raw?.dnd===true,{hideNames:raw?.hideNoticeNames===true,streamer:raw?.streamerActive===true});
     trayController?.setCall(connected, connected && raw?.sharing === true);
+    shareGeneration=connected&&raw?.sharing===true?roomGeneration:-1;
+    diagnostics.observe({type:'room-state',connected,sharing:shareGeneration===roomGeneration});
     updates?.announceAvailable();
   });
   handle('internet', async raw => {
@@ -449,11 +553,13 @@ function registerIPC() {
   handle('language',value=>uiLanguage.save(app.getPath('userData'),value));
   handle('graphics-status', () => graphics.snapshot());
   handle('graphics-save', value => graphics.set(value));
+  handle('graphics-prefer-playback', enable => graphics.setPlayback(enable));
   handle('graphics-playback', enable => {
     const choice=graphics.snapshot();
     if(typeof enable!=='boolean'||!choice.canSwitch||enable===choice.early||quitting||updates?.launching)return false;
     if(currentRoom||roomTransition)throw Error(tr('Сначала завершите звонок.'));
     if(direct?.gameRoom||direct?.updateBlocker())throw Error(tr('Сначала завершите активные сеансы и передачи.'));
+    if(!enable&&choice.preferEarly)graphics.setPlayback(false);
     const args=require('./graphics.cjs').playbackArgs(app,named&&!isolatedPlaytest?profile:null,enable);
     mainWindow.webContents.session.flushStorageData();
     app.relaunch({args});app.quit();
@@ -465,7 +571,12 @@ function registerIPC() {
     if(choice.automatic===choice.applied||quitting)return;
     app.relaunch();app.quit();
   });
-  handle('environment', async () => ({...environmentInfo(),installation:await installationInfo()}));
+  handle('environment', async () => {
+    const installation=await installationInfo();
+    const setupGamepad=openGamepad&&installation.status==='ok';
+    openGamepad=false;
+    return {...environmentInfo(),installation,setupGamepad,gamepadKit:!!gamepadKit};
+  });
   handle('recording-privacy', async action=>{
     if(process.platform!=='win32')return null;
     if(action==='status')return Object.fromEntries(['microphone','camera'].map(device=>[device,systemPreferences.getMediaAccessStatus(device)]));
@@ -570,18 +681,25 @@ function registerIPC() {
       throw new Error(tr('Системный звук в этой версии поддерживается только в Windows.'));
     }
     const together=options.play===true;
-    if(together&&(!direct?.active||roomRequired().getInfo().role!=='host'||!windowOwners.has(id)))
+    const authority=together?playAuthority():null;
+    if(together&&(!authority||!windowOwners.has(id)))
       throw new Error(tr('Не удалось проверить окно. Обновите список и выберите окно самой игры.'));
     const plan=audioPlan(options,id,windowOwners);
     if(!plan)throw new Error(tr('Выберите режим звука.'));
     audioGrant=null;
     const token=randomUUID();
-    captureSelection = { id, token, request:sourceRequest, generation: roomGeneration, owner:windowOwners.get(id), together, plan, expires: Date.now() + CAPTURE_SELECTION_TTL_MS };
+    captureSelection = { id, token, request:sourceRequest, generation: roomGeneration, owner:windowOwners.get(id), together, authority, plan, expires: Date.now() + CAPTURE_SELECTION_TTL_MS };
     return {token};
   });
   handle('game-capture',raw=>{
     const options=objectArgument(raw);
     if(options.op==='start')return gameCapture.start(options,captureSelection,mainWindow.webContents.mainFrame);
+    if(options.op==='cancel'&&typeof options.token==='string'){
+      const {token}=options;
+      if(captureSelection?.together&&captureSelection.token===token)captureSelection=null;
+      if(audioGrant?.together&&audioGrant.token===token)audioGrant=null;
+      play?.cancelSelection(token);
+    }
     return gameCapture.command(options);
   });
   handle('stream-audio', raw=>{
@@ -643,7 +761,7 @@ function configurePermissions(appSession) {
     callback(permission === 'display-capture' || otherAllowedPermissions.has(permission));
   });
   appSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    if(gameCapture.active?.selection===captureSelection){callback(null);return;}
+    if(gameCapture.active&&(!gameCapture.active.ready||gameCapture.active.selection===captureSelection)){callback(null);return;}
     const selected = captureSelection;
     captureSelection = null; // Every selection authorizes at most one request.
     if (!trustedFrame(request.frame) || !request.videoRequested || !selected || selected.expires < Date.now()) {
@@ -651,6 +769,7 @@ function configurePermissions(appSession) {
       return;
     }
     try {
+      if(gameCapture.retiring&&!await gameCapture.drained()){callback(null);return;}
       const sources = await desktopCapturer.getSources({
         types: [selected.id.startsWith('screen:') ? 'screen' : 'window'],
         thumbnailSize: { width: 0, height: 0 },
@@ -658,12 +777,13 @@ function configurePermissions(appSession) {
       });
       const source = sources.find((candidate) => candidate.id === selected.id);
       const owner=source&&selected.owner?(await inspectSources([source.id],linkProcesses())).get(source.id):null;
-      if (!source || (selected.owner&&!identical(selected.owner,owner)) || selected.expires<Date.now() ||
+      if (!source || gameCapture.retiring || (gameCapture.active&&!gameCapture.active.ready) ||
+          (selected.together&&selected.authority!==playAuthority()) || (selected.owner&&!identical(selected.owner,owner)) || selected.expires<Date.now() ||
           !currentRoom || selected.request !== sourceRequest || captureSelection || selected.generation !== roomGeneration || !trustedFrame(request.frame)) {
         callback(null);
         return;
       }
-      acceptSelection(selected);
+      acceptSelection(selected,true);
       callback({video:source});  // No endpoint loopback, even if a renderer requests audio.
 
     } catch {
@@ -687,7 +807,13 @@ function configurePermissions(appSession) {
 
 async function createWindow() {
   const appSession = session.defaultSession;
-  mainWindow = require('./main-window.cjs').create(appSession);
+  const {create,watchWindow,releaseWindowSession}=require('./main-window.cjs');
+  mainWindow = create(appSession);
+  if(process.platform==='win32'){
+    require('./play/adapter-power.cjs').bindInputExit(mainWindow,powerMonitor,()=>{
+      play?.stopInputs();
+    });
+  }
   if(isolatedPlaytest){mainWindow.on('page-title-updated',e=>e.preventDefault());mainWindow.setTitle('CRAFTCODE LINK · PLAYTEST');}
   const stopNote=()=>{liveCamera.reset();shelf?.camera.reset();direct?.camera?.reset();direct?.lanCamera.reset();sendEvent({type:'window-hidden'});};
   // backgroundThrottling=false keeps the media engine alive even when this
@@ -710,6 +836,7 @@ async function createWindow() {
     try {
       tray = new Tray(path.join(__dirname, 'renderer', 'assets', 'craftlink.ico'));
       trayController = attachTray({ window: mainWindow, tray, menu: Menu, createNotification:options=>Notification.isSupported()?new Notification({...options,icon:path.join(__dirname,'renderer','assets','craftlink.ico')}):null, canOpenChat:(profile,id)=>direct?.canOpenChat(profile,id),openChat:(profile,id)=>sendEvent({type:'tray-chat',profile,id}),openGame:id=>sendEvent({type:'tray-game',id}), openRequests:kind=>sendEvent({type:'tray-requests',kind}),
+        restoreWindow:()=>windowRecovery?.request(),
         openUpdates:()=>sendEvent({type:'tray-update'}),showUpdateHint:version=>sendEvent({type:'release-offer',version}),
         stopSharing:()=>sendEvent({type:'tray-stop-sharing'}), leaveRoom:()=>sendEvent({type:'tray-leave'}), quit: () => app.quit(), isQuitting: () => quitting });
       // Do not display names before the renderer has restored local notice preferences.
@@ -719,29 +846,46 @@ async function createWindow() {
       await dialog.showMessageBox(mainWindow, { type: 'info', message: tr('Значок в трее недоступен. В этом сеансе крестик полностью закроет программу.') });
     }
   }
-  const contents = mainWindow.webContents;
-  contents.setWebRTCUDPPortRange({ min: UDP_MIN, max: UDP_MAX });
-  const actualRange = contents.getWebRTCUDPPortRange();
-  if (actualRange.min !== UDP_MIN || actualRange.max !== UDP_MAX) {
-    throw new Error(tr('Не удалось установить диапазон UDP для WebRTC.'));
+  const window=mainWindow,contents=window.webContents;
+  function loadWindow(){
+    contents.setWebRTCIPHandlingPolicy('default');
+    contents.setWebRTCUDPPortRange({ min: UDP_MIN, max: UDP_MAX });
+    const actualRange = contents.getWebRTCUDPPortRange();
+    if (actualRange.min !== UDP_MIN || actualRange.max !== UDP_MAX) {
+      throw new Error(tr('Не удалось установить диапазон UDP для WebRTC.'));
+    }
+    return window.loadURL(UI_URL);
   }
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', (event) => event.preventDefault());
   contents.on('will-frame-navigate', (event) => event.preventDefault());
   contents.on('will-attach-webview', (event) => event.preventDefault());
-  contents.on('did-start-navigation',(_,url,inPlace,main)=>{if(main&&!inPlace)clearCapture();});
-  contents.on('render-process-gone', () => {
-    clearCapture();
-    direct?.endGame();closeRoom().catch(() => {}); // Renderer died: tear down all live network access.
+  contents.on('did-start-navigation',(_,url,inPlace,main)=>{
+    if(main&&!inPlace){checks.cancelAll();controllerSetup?.cancel();direct?.closeBoard();clearCapture();}
+  });
+  windowRecovery=watchWindow({
+    app,window,enabled:()=>!quitting&&!updates?.launching&&mainWindow===window,
+    observe:value=>diagnostics?.observe(value),load:loadWindow,
+    release:()=>{controllerSetup?.cancel();return releaseWindowSession({diagnostics,checks,chatLinks,clearCapture,shelf,direct,closeRoom,trayController});},
+    restored:()=>sendEvent({type:'window-restored'}),
+    async confirm(kind,signal){
+      const message=kind==='hang'?tr('Окно LINK не отвечает. Восстановить его?'):
+        kind==='retry'?tr('Не удалось восстановить окно LINK. Повторить попытку?'):tr('Восстановить окно LINK?');
+      const result=await dialog.showMessageBox(window,{type:'warning',signal,title:'CRAFTCODE LINK',message,
+        detail:tr('LINK завершит звонок, показ экрана и игровую LAN, отзовёт управление и откроет окно заново. Профиль и сохранённая переписка останутся на этом устройстве.'),
+        buttons:[tr('Отмена'),tr('Восстановить окно')],defaultId:0,cancelId:0});
+      return result.response===1;
+    }
   });
   configurePermissions(appSession);
   mainWindow.once('ready-to-show', () => mainWindow?.show());
   mainWindow.on('closed', () => {
+    checks.cancelAll();controllerSetup?.cancel();
     mainWindow = null;
     clearCapture();
     lastSources.clear();
   });
-  await mainWindow.loadURL(UI_URL);
+  await windowRecovery.start();
 }
 
 app.whenReady().then(async () => {
@@ -783,8 +927,8 @@ app.on('before-quit', event => {
   if(releasedForQuit)return;
   event.preventDefault();
   if(quitting)return;
-  quitting=true;updates?.close();chatLinks?.close();
-  Promise.allSettled([closeRoom(),direct?.stop()]).finally(()=>{
+  quitting=true;controllerSetup?.cancel();updates?.close();chatLinks?.close();
+  Promise.allSettled([closeRoom(),direct?.stop(),diagnostics?.close()]).finally(()=>{
     releasedForQuit=true;
     app.quit();
   });

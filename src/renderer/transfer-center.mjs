@@ -6,7 +6,7 @@ const scopeLabels={library:'Игры',dm:'Личный чат',lan:'Игрова
 const statusLabels={receiving:'Скачивание',sending:'Отправка',paused:'Пауза',reconnecting:'Ждём повторного подключения до минуты…',preparing:'Подготовка файла',
   queued:'Ожидает доставки сообщения',offline:'Источник не в сети',saved:'Сохранено',sent:'Байты переданы',published:'Опубликовано в группе',
   failed:'Передача не удалась',cancelled:'Передача отменена','disk-full':'Недостаточно места','update-required':'Нужно обновить LINK у друга'};
-const actionLabels={download:'Скачать',reveal:'Показать в папке',cancel:'Отмена',accept:'Принять',pause:'Пауза',resume:'Продолжить'};
+const actionLabels={download:'Скачать',reveal:'Показать в папке',cancel:'Отмена',accept:'Принять',pause:'Пауза',resume:'Продолжить',withdraw:'Отозвать доступ'};
 const make=(tag,cls='',copy='')=>{const el=document.createElement(tag);if(cls)el.className=cls;if(copy)el.textContent=copy;return el;};
 function svg(path){const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),stroke=document.createElementNS(ns,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('class','icon');icon.setAttribute('aria-hidden','true');stroke.setAttribute('d',path);icon.append(stroke);return icon;}
 function button(cls,label){const b=make('button',cls,tr(label));b.type='button';return b;}
@@ -17,7 +17,7 @@ function statusLabel(row){
   return tr(statusLabels[row.status]);
 }
 
-export function createTransferCenter({api,direct,state,strict,error,accountIdentity}){
+export function createTransferCenter({api,direct,state,settings={},saveSettings=()=>{},strict,error,accountIdentity}){
   const help=document.getElementById('networkHelpBtn');
   if(!help)return {sync(){}};
   const entry=button('button button-ghost','Передачи файлов');entry.id='transferRail';entry.textContent='';entry.title=tr('Передачи файлов');entry.setAttribute('aria-label',entry.title);entry.setAttribute('aria-haspopup','dialog');entry.setAttribute('aria-controls','transferCenter');
@@ -28,6 +28,63 @@ export function createTransferCenter({api,direct,state,strict,error,accountIdent
   const close=button('close-button','Закрыть');close.textContent='';close.setAttribute('aria-label',tr('Закрыть'));close.title=tr('Закрыть');close.append(svg('M5 5l14 14m0-14L5 19'));
   head.append(heading,close);
   const intro=make('p','transfer-intro',tr('Передачи и предложения на этом устройстве, включая ранее начатые личные загрузки. Новые файлы скачиваются только по вашему действию.'));
+  const priority=make('label','transfer-priority');
+  const speed=make('input'),copy=make('span'),hint=make('small');
+  speed.type='checkbox';speed.id='preferFiles';speed.setAttribute('role','switch');
+  hint.id='transferPriorityHint';speed.setAttribute('aria-describedby',hint.id);
+  const title=make('strong','',tr('Приоритет файлов'));
+  title.id='transferPriorityTitle';speed.setAttribute('aria-labelledby',title.id);
+  copy.append(title,hint);priority.append(speed,copy);
+  function paintPriority(){
+    speed.checked=settings.preferFiles===true;
+    hint.textContent=speed.checked?tr('Больше скорости для файлов в чатах. Возможны перебои в звонке и трансляции.'):
+      tr('Авто · Во время звонка LINK бережёт связь. Вложения с диска до 256 ГиБ.');
+  }
+  async function setPriority(value){
+    speed.setAttribute('aria-busy','true');
+    try{
+      if(await api.setFilePriority(value)!==value)throw Error(tr('Не удалось изменить приоритет файлов.'));
+      if(settings.preferFiles!==value){settings.preferFiles=value;saveSettings();}
+      if(state.media?.files)state.media.files.preferFiles=value;
+    }catch(e){error(e);}
+    finally{paintPriority();speed.removeAttribute('aria-busy');}
+  }
+  speed.onchange=()=>speed.hasAttribute('aria-busy')?paintPriority():setPriority(speed.checked);
+  paintPriority();
+  if(api.setFilePriority)void setPriority(speed.checked);
+  else priority.hidden=true;
+  const limitRow=make('label','transfer-limit'),limit=make('select'),limitCopy=make('span');
+  const limitName=make('strong','',tr('Общий лимит скорости')),limitHint=make('small','',tr('Отправка и скачивание во всех чатах делят один лимит. Его можно менять во время передачи.'));
+  limit.id='chatFileLimit';limitName.id='chatFileLimitName';limitHint.id='chatFileLimitHint';
+  limit.setAttribute('aria-labelledby',limitName.id);limit.setAttribute('aria-describedby',limitHint.id);
+  limitCopy.append(limitName,limitHint);limitRow.append(limitCopy,limit);
+  const rates=[0,1,2,5,10,20,50,100];
+  const pickers=[limit,document.getElementById('storageFileLimit')].filter(Boolean);
+  for(const picker of pickers)for(const rate of rates){
+    const option=make('option','',rate?rate+' '+tr('МиБ/с'):tr('Без лимита'));
+    option.value=String(rate);picker.append(option);
+  }
+  if(!rates.includes(settings.chatFileLimit))settings.chatFileLimit=0;
+  async function setLimit(value){
+    for(const picker of pickers)picker.setAttribute('aria-busy','true');
+    try{
+      if(await api.setChatFileLimit(value)!==value)throw Error(tr('Не удалось изменить лимит скорости.'));
+      if(settings.chatFileLimit!==value){settings.chatFileLimit=value;saveSettings();}
+    }catch(e){error(e);}
+    finally{for(const picker of pickers){picker.value=String(settings.chatFileLimit);picker.removeAttribute('aria-busy');}}
+  }
+  for(const picker of pickers){
+    picker.value=String(settings.chatFileLimit);
+    picker.onchange=()=>{
+      if(picker.hasAttribute('aria-busy'))picker.value=String(settings.chatFileLimit);
+      else void setLimit(Number(picker.value));
+    };
+  }
+  if(api.setChatFileLimit){
+    document.getElementById('storageSpeed')?.removeAttribute('hidden');
+    void setLimit(settings.chatFileLimit);
+  }
+  else limitRow.hidden=true;
   const filters=make('div','transfer-filters');filters.setAttribute('role','group');filters.setAttribute('aria-label',tr('Показать передачи'));
   const tabs=new Map([['all','Все'],['active','Активные передачи'],['pending','Ожидающие'],['complete','Завершённые'],['failed','Остановленные']].map(([key,label])=>{
     const b=button('button button-secondary',label);b.onclick=()=>{filter=key;render();};filters.append(b);return [key,{b,label}];
@@ -36,8 +93,8 @@ export function createTransferCenter({api,direct,state,strict,error,accountIdent
   const actionNotice=make('p','transfer-notice');actionNotice.setAttribute('role','alert');actionNotice.hidden=true;
   const list=make('div','transfer-list');list.setAttribute('role','list');list.setAttribute('aria-label',tr('Передачи файлов'));
   const empty=make('p','transfer-empty',tr('Нет передач в этом разделе.'));empty.hidden=true;
-  const note=make('p','transfer-footnote',tr('Только передачи в комнате можно поставить на паузу. После отмены или ошибки скачивание начнётся заново.'));
-  dialog.append(head,intro,filters,notice,actionNotice,list,empty,note);document.body.append(dialog);
+  const note=make('p','transfer-footnote',tr('Пауза и докачка зависят от чата и версии LINK. После отмены файл придётся скачать заново.'));
+  dialog.append(head,intro,priority,limitRow,filters,notice,actionNotice,list,empty,note);document.body.append(dialog);
   let filter='all',context,ownerContext,rejectedShelf,backend=[],shelf,currentRows=[],timer,polling=false,generation=0;
   const pending=new Set(),elements=new Map();
   const getProfile=()=>direct.active()&&!strict()?direct.raw().me:null;

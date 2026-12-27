@@ -55,7 +55,7 @@ export function bindHelpCenter({$,showDialog,closeDialog}){
   for(const [name,ids] of [
     [['Друзья и общение','Friends and chats'],['contacts','messages','attachments','links','groups']],
     [['Звонки и игры','Calls and games'],['calls','screen','play','library','lan']],
-    [['Профиль и приложение','Profile and app'],['profile','privacy','notifications','storage','releases','discovery']]
+    [['Профиль и приложение','Profile and app'],['profile','privacy','notifications','storage','releases','diagnostics','discovery']]
   ]){
     const heading=node('h3',t(name),'help-section-name');
     sections.push(heading);pages.append(heading);

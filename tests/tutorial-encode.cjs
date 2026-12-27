@@ -13,13 +13,17 @@ module.exports=async function encode({name,dir,index,posterFrame,cues}){
   };
   const encoders=run(['-encoders']);
   const codec=/\blibx264\b/.test(encoders)?['libx264','-preset','medium','-crf','23']:['libopenh264','-b:v','1750k'];
-  const video=path.join(asset,name+'.mp4');
-  run(['-framerate','4','-i',path.join(dir,'%05d.png'),'-frames:v',String(index),'-vf','scale=1280:-2:flags=lanczos','-c:v',...codec,'-pix_fmt','yuv420p','-map_metadata','-1','-movflags','+faststart',video]);
-  run(['-ss',String(posterFrame/4),'-i',video,'-frames:v','1','-q:v','3',path.join(asset,name+'.jpg')]);
+  // Keep the installed lesson intact if encoding fails. The caller owns
+  // this private frame directory and removes it on success or failure.
+  const video=path.join(dir,name+'.mp4');
+  run(['-filter_threads','2','-threads','2','-framerate','4','-i',path.join(dir,'%05d.png'),'-frames:v',String(index),'-vf','scale=1280:-2:flags=lanczos','-c:v',...codec,'-threads','2','-pix_fmt','yuv420p','-map_metadata','-1','-movflags','+faststart',video]);
+  run(['-filter_threads','2','-threads','2','-ss',String(posterFrame/4),'-i',video,'-frames:v','1','-threads','1','-q:v','3',path.join(dir,name+'.jpg')]);
   if(cues.length){
     assert(cues.at(-1).frame<index,'the last caption must have visible frames');
     const stamp=frame=>{const ms=frame*250;return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;};
-    for(const lang of ['ru','en'])await fs.writeFile(path.join(asset,name+'.'+lang+'.vtt'),'WEBVTT\n\n'+cues.map((cue,i)=>`${stamp(cue.frame)} --> ${stamp(cues[i+1]?.frame??index)}\n${cue[lang]}\n`).join('\n'));
+    for(const lang of ['ru','en'])await fs.writeFile(path.join(dir,name+'.'+lang+'.vtt'),'WEBVTT\n\n'+cues.map((cue,i)=>`${stamp(cue.frame)} --> ${stamp(cues[i+1]?.frame??index)}\n${cue[lang]}\n`).join('\n'));
   }
+  const extensions=cues.length?['mp4','jpg','ru.vtt','en.vtt']:['mp4','jpg'];
+  for(const ext of extensions)await fs.copyFile(path.join(dir,name+'.'+ext),path.join(asset,name+'.'+ext));
   console.log('Recorded',name,index/4,'seconds');
 };

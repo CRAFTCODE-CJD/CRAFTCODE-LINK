@@ -1,5 +1,18 @@
 # CRAFTCODE LINK QA
 
+## 0.9.2 · Windows x64
+
+- **PASS** · The isolated Chrome test exercised two consecutive search activations by click on a local page. A changed focus, missing permission or partial owner edit prevented automatic activation. LINK rejects background input on an inactive desktop. The positive native test started at the click handler. [Test boundaries and results](docs/REMOTE_PLAY_QA_RU.md).
+- **PASS** · Two local test clients in each language exchanged video and ordered typing commands with a simulated window bridge. Desktop Help played all six local videos with captions in both languages. Keyboard focus, dismiss and persisted first-run state passed. Native selection by arrow keys in a hidden window was not emulated.
+- **BLOCKED** · Chrome can report an ambiguous text range on an empty new tab. Automatic search activation then stops. The host can still select search mode with Ctrl + K.
+- **NOT TESTED** · This release on two physical PCs with a real gamepad, a live search provider or a third-party anti-cheat system.
+
+## Local Playtest 18 · Windows x64 (historical)
+
+- PASS in the two-client browser fixture. Checked chat drafts, seat requests, host changes, consent, simulated controller disconnect and detection, mouse drag, full-screen Esc, pause, typing revocation and stop shortcuts. The English run received 453901 video bytes and decoded 174 feedback frames.
+- PASS with isolated Windows fixtures. Checked capture dimensions after resizing, stale targets and view-only policy. No input was sent to other applications.
+- NOT TESTED with two physical PCs, a real controller, a particular commercial game or a live crash. Controller mapping sends keys to a compatible window. There is no separate XInput device. Text input excludes browser pages and password fields.
+
 ## 0.9.1 · Windows
 
 - PASS on a Windows test window. Six consecutive overlay hotkey registrations succeeded. All twelve tracked window and seat helpers exited. Two local clients exchanged 66 input commands and decoded 50 feedback frames. See the [Play together test log](docs/REMOTE_PLAY_QA_RU.md).

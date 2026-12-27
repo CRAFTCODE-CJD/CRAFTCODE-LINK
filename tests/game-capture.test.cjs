@@ -158,3 +158,192 @@ test('transient WGC startup error retries once and never follows a new window ow
     assert.equal(f.events.length,1);
   }
 });
+
+test('direct play restores the full texture for a separate encoder and respects the selected quality',async()=>{
+  const {gameSize}=await import('../src/renderer/game-capture.mjs');
+  const actual=[];
+  const profile=gameSize(1440,async size=>{actual.push(size.height);return true;});
+  assert.equal(await profile.adapt(1,720,0),true);
+  await profile.shared(true);
+  assert.equal(await profile.adapt(1,540,0),false);
+  assert.equal(profile.shared(true),null);
+  await profile.resize({height:1080});
+  await profile.shared(false);
+  assert.deepEqual(actual,[720,1440,1080,540]);
+});
+
+test('native shutdown never blocks the event loop, and a new capture must wait for the previous worker',async()=>{
+  const f=setup();
+  let idle=false;
+  f.native.idle=()=>idle;
+  assert(await f.start());const old=f.callback();
+  assert(f.op('stop'));assert.equal(f.capture.active,null);
+  assert.equal(await f.capture.drained(0),false);
+  const retry=f.start();
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(f.calls.length,2);
+  await old(17,2560,1440,Buffer.alloc(8));
+  assert.deepEqual(f.released,[17]);assert.equal(f.sent.length,0);
+  idle=true;
+  assert(await retry);assert.equal(f.calls.length,3);assert.equal(f.capture.retiring,null);
+  assert(f.op('stop'));assert(await f.capture.drained(0));
+});
+test('revocation and unknown worker status block both restart and fallback',async()=>{
+  const f=setup();let idle=false;
+  f.native.idle=()=>idle;
+  assert(await f.start());assert(f.op('stop'));
+  const retry=f.start();f.expired();idle=true;
+  assert.equal(await retry,false);assert.equal(f.calls.length,2);
+  const a=setup();
+  a.native.idle=()=>{throw Error('lost worker');};
+  assert(await a.start());assert(a.op('stop'));
+  assert.equal(await a.capture.drained(),false);
+  assert.equal(await a.start(),false);
+  assert.equal(a.calls.length,2);
+});
+test('failed transfer releases the imported reference before cancellation and preserves reader ownership',async()=>{
+  const f=setup(),order=[];
+  f.native.stop=()=>order.push('stop');
+  f.textures.sendSharedTexture=async({importedSharedTexture:t})=>{
+    t.release=()=>{order.push('release');throw Error('detached renderer');};
+    throw Error('send failed');
+  };
+  assert(await f.start());await f.deliver(61);
+  assert.deepEqual(order,['release','stop']);
+  assert.deepEqual(f.released,[]);
+  f.imports[0].allReferencesReleased();
+  assert.deepEqual(f.released,[61]);
+  assert.equal(f.capture.active,null);assert.equal(f.events.length,1);
+});
+
+test('a late owner check cannot start a second worker after the startup deadline',async()=>{
+  for(const phase of ['before','during']){
+    const f=setup();
+    assert(await f.start());
+    const s=f.capture.active;
+    await f.callback()(0,0x80070057);
+    let inspected=false;
+    f.capture.inspect=async()=>{inspected=true;s.until=0;return f.owner;};
+    if(phase==='before')s.until=0;
+    await f.capture.reopen(s);
+    assert.equal(inspected,phase==='during');
+    assert.equal(f.calls.length,2);
+    assert.equal(f.capture.active,null);
+    assert.equal(f.events.length,1);
+  }
+});
+
+test('fallback awaits a real frame, skips a minimized strip and releases its clone on every exit',async t=>{
+  const {windowFrameReady}=await import('../src/renderer/game-capture.mjs');
+  const previous=globalThis.MediaStreamTrackProcessor;
+  t.after(()=>{if(previous)globalThis.MediaStreamTrackProcessor=previous;else delete globalThis.MediaStreamTrackProcessor;});
+  for(const mode of ['frame','ended','abort','timeout','error']){
+    const events=[];
+    const ac=new AbortController(),track=new EventTarget();
+    track.readyState='live';
+    const clone={stop:()=>events.push('stop')};track.clone=()=>clone;
+    let controller;
+    globalThis.MediaStreamTrackProcessor=class {
+      constructor(options){
+        assert.equal(options.track,clone);
+        this.readable=new ReadableStream({start:c=>{controller=c;},cancel:()=>events.push('cancel')});
+      }
+    };
+    const seen=windowFrameReady(track,ac.signal,mode==='timeout'?15:1000);
+    controller.enqueue({displayWidth:160,displayHeight:28,close:()=>events.push('small')});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(events,['small']);
+    if(mode==='ended')track.dispatchEvent(new Event('ended'));
+    if(mode==='abort')ac.abort();
+    if(mode==='error')controller.error(Error('closed'));
+    if(mode==='frame')controller.enqueue({displayWidth:2560,displayHeight:1440,close:()=>events.push('large')});
+    assert.equal(await seen,mode==='frame');
+    assert.equal(track.readyState,'live');
+    assert.deepEqual(events,['small',...(mode==='frame'?['large']:[]),...(mode==='error'?[]:['cancel']),'stop']);
+  }
+});
+
+test('only the pending window can wait, one worker, no early playback or input, cancellation consumes consent',async()=>{
+  for(const phase of ['ready','raced-cancel','cancel','lost','closed','timeout','late-frame','late-ready','denied','expired-token']){
+    const f=setup(),denied=[];
+    f.native.windowWait=1;
+    f.capture.deny=selection=>denied.push(selection);
+    await f.start();
+    assert.equal(f.calls[0][6],11000);
+    const cb=f.callback(),s=f.capture.active;
+    try{
+      if(phase==='expired-token')f.selection.expires=Date.now()-1;
+      await cb(0,0,0,'window-pending');
+      if(phase==='expired-token'){
+        assert.equal(f.capture.active,null);
+        assert.deepEqual(f.events,[['craftlink:wgc-ended','a']]);
+        continue;
+      }
+      assert.equal(f.capture.active,s);
+      assert.deepEqual(f.events,[['craftlink:wgc-waiting','a']]);
+      assert(s.until-s.opened<=12501);
+      assert(!f.op('ready'));assert(!f.op('resize',{width:1280,height:720}));
+      assert(!await f.start());assert.equal(f.sent.length,0);
+      assert(!f.op('cancel',{token:'old'}));
+      if(['ready','raced-cancel','late-ready'].includes(phase)){
+        await f.deliver(51);assert.equal(f.sent.length,1);
+        if(phase==='late-ready')s.until=0;
+        assert.equal(f.op('ready'),phase!=='late-ready');
+        assert(!f.op('cancel',{token:'old'}));
+        if(phase==='raced-cancel')assert(f.op('cancel'));
+        if(phase==='ready')assert(f.op('stop'));
+        assert.equal(f.op('cancel'),false);
+        f.imports[0].allReferencesReleased();
+      }else{
+        if(phase==='cancel')assert(f.op('cancel'));
+        if(phase==='lost')f.expired();
+        if(phase==='closed')assert(f.op('stop'));
+        if(phase==='late-frame')s.until=0;
+        if(phase==='timeout')await cb(0,0x80070057,200);
+        if(phase==='denied')await cb(0,0x80070005,200);
+        await f.deliver(51);assert.equal(f.sent.length,0);
+      }
+      assert.deepEqual(denied,['cancel','raced-cancel','denied'].includes(phase)?[f.selection]:[]);
+      assert.equal(f.capture.active,null);
+      assert.deepEqual(f.released,[51]);
+      assert.deepEqual(f.calls.slice(1),['stop']);
+    }finally{f.capture.stop();}
+  }
+});
+
+test('renderer withdraws a first-frame confirmation if the track ended during the reply',async t=>{
+  let receive,stops=0,closed=0;
+  const mocks={
+    window:{addEventListener(kind,fn){assert.equal(kind,'message');receive=fn;}},
+    MediaStreamTrackGenerator:class {
+      writable=new WritableStream();
+      stop(){stops++;}
+    },
+    VideoFrame:class {
+      displayWidth=1280;displayHeight=720;
+      close(){closed++;}
+    },
+  };
+  for(const [key,value] of Object.entries(mocks)){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+    globalThis[key]=value;
+  }
+  const {captureGame}=await import('../src/renderer/game-capture.mjs?late-reply');
+  for(const token of ['ended','abort']){
+    const controller=new AbortController(),sent=[];
+    const post=data=>receive({source:window,data:{kind:'link-wgc',token,...data}});
+    const api={async gameCapture(request){
+      sent.push([request.op,request.token]);
+      if(request.op==='start')post({frame:new VideoFrame()});
+      if(request.op==='ready'){
+        if(token==='abort')controller.abort();
+        else post({ended:true});
+      }
+      return true;
+    }};
+    assert.equal(await captureGame(api,token,{width:1280,height:720},controller.signal),null);
+    assert.deepEqual(sent,[['start',token],['ready',token],['cancel',token]]);
+  }
+  assert.equal(stops,2);assert.equal(closed,2);
+});

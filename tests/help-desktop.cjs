@@ -38,6 +38,16 @@ module.exports=async({a,b,single=false})=>{
       await button.waitFor({state:'visible'});
       assert.equal(await button.innerText(),english?'Restart for gaming':'Перезапустить для игры');
       assert.ok(await button.isEnabled());
+      const preference=page.locator('#preferPlayback');
+      assert(!await preference.isChecked());
+      assert.equal(await page.innerText('#preferPlaybackTitle'),english?'Enable game video reception on startup':'Включать игровой приём при запуске LINK');
+      for(const wanted of [true,false]){
+        await preference.focus();await page.keyboard.press('Space');
+        await page.waitForFunction(async wanted=>{
+          const g=await window.craftlink.graphicsStatus(),p=document.querySelector('#preferPlayback');
+          return !p.disabled&&p.checked===wanted&&g.preferEarly===wanted&&!g.early;
+        },wanted);
+      }
       // Exercise the real renderer and IPC. Intercept exit and the child launch
       // so this isolated profile can never spawn a non-test instance.
       await client.app.evaluate(({app})=>{
@@ -51,7 +61,8 @@ module.exports=async({a,b,single=false})=>{
         await page.waitForTimeout(300);
         const result=await client.app.evaluate(()=>({exit:globalThis.playbackRestart.exit,args:globalThis.playbackRestart.args}));
         assert(result.exit&&result.args.includes('--force-fieldtrials=WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:16/'));
-        assert.ok(result.args.includes('--craftlink-profile=alice'));
+        const profile=client===a?'alice':'boris';
+        assert.deepEqual(result.args.filter(arg=>arg.startsWith('--craftlink-profile=')),['--craftlink-profile='+profile]);
       }finally{await client.app.evaluate(()=>{globalThis.playbackRestart.restore();delete globalThis.playbackRestart;});}
     }
     const select=page.locator('#localScreenPreview');await select.scrollIntoViewIfNeeded();
@@ -158,6 +169,18 @@ module.exports=async({a,b,single=false})=>{
         ['Ждём медиаданные','discovery','не начинает постоянные переподключения'],['Предпросмотр своего экрана','screen','Всегда в видимой комнате'],
         ['подписанные сведения','releases'],['Проверка сохранённой части','attachments'],['Удалить незавершённые загрузки','storage'],['Искать дальше','messages','Ctrl+F'],
       ];
+      searches.push(...(english?[
+        ['Missed call','messages','Call back'],['Insert quote','messages'],['Prioritize files','attachments','256 GiB'],['Help board','calls'],
+        ['Cancel file check','attachments','Withdraw access'],['Game connection','play','encoder target bitrate'],['separate connection metrics','diagnostics']
+      ]:[
+        ['Пропущенный вызов','messages','Перезвонить'],['Вставить цитату','messages'],['Приоритет файлов','attachments','256 ГиБ'],['Общий лимит скорости','attachments','12 файлов'],['Доска помощи','calls'],
+        ['Отменить проверку','attachments','Отозвать доступ'],['Соединение игры','play','целевой битрейт кодировщика'],['отдельного видеосоединения','diagnostics']
+      ]));
+      searches.push(...(english?[
+        ['Share control','calls','Allow typing until paused'],['Backspace','play','search button'],['Chrome address bar','play','Ctrl + K']
+      ]:[
+        ['Дать управление','calls','Разрешить печать до паузы'],['Backspace','play','кнопку поиска'],['адресной строке Chrome','play','Ctrl + K']
+      ]));
       for(const [query,topic,phrase] of searches){await page.fill('#helpSearch',query);const item=page.locator(`[data-help-topic=${topic}]`);assert(await item.isVisible());if(phrase)assert((await item.innerText()).includes(phrase));}
       await page.fill('#helpSearch','no-such-topic-0732');assert(await page.locator('#helpNothing').isVisible());await page.fill('#helpSearch','');
       await screenshot(a,'help-single-'+language);
@@ -301,7 +324,8 @@ module.exports=async({a,b,single=false})=>{
     await client.page.locator(selector).first().scrollIntoViewIfNeeded();
     await client.page.locator(selector).first().evaluate(el=>{
       let ring=document.querySelector('#tutorial-pointer');
-      if(!ring){ring=document.createElement('div');ring.id='tutorial-pointer';document.body.append(ring);}
+      if(!ring){ring=document.createElement('div');ring.id='tutorial-pointer';}
+      (el.closest('#attachmentDraft:modal')||document.body).append(ring);
       const rect=el.getBoundingClientRect();
       ring.style.cssText='position:fixed;pointer-events:none;z-index:99999;width:30px;height:30px;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 5px #76dbc077;transform:translate(-50%,-50%);left:'+(rect.x+Math.min(rect.width/2,80))+'px;top:'+(rect.y+rect.height/2)+'px';
     });
@@ -352,36 +376,66 @@ module.exports=async({a,b,single=false})=>{
     const match=a.page.locator('#dmFindResults button').filter({hasText:'Соберёмся вечером?'});await match.waitFor();markPoster();await pause(2000);
     cue('Выберите результат, чтобы перейти к сообщению.','Choose the result to jump to the message.');
     await point(a,'#dmFindResults button');await match.click();await pause(1800);
+    cue('Скрепкой можно выбрать до 12 файлов за раз.','Use the paperclip to choose up to 12 files at once.');
+    const notes=path.join(a.base,'План встречи.txt'),table=path.join(a.base,'Расписание.csv');
+    await fs.writeFile(notes,'Подготовить карту и проверить звук.');
+    await fs.writeFile(table,'Время,Занятие\n19:00,Проверка звука\n');
+    await click(a,'#dmAttach summary');await point(a,'#dmFile');await pause(1050);
+    await require('./pick-attachments.cjs')(a.page,'#dmFile',[notes,table],{send:false});
+    cue('Проверьте список. Через «Добавить ещё» можно выбрать файлы из другой папки.','Review the list. Use Add more to pick files from another folder.');
+    await point(a,'#attachmentDraftAdd');await pause(2800);
+    cue('Подпись появится у первого файла. Нажмите «Отправить».','The caption goes with the first file. Select Send.');
+    await a.page.fill('#attachmentCaption','На вечер');await point(a,'#attachmentDraftSend');markPoster();await pause(2000);
+    await a.page.click('#attachmentDraftSend');await a.page.locator('#attachmentDraft').waitFor({state:'hidden'});
+    await a.page.locator('#dmLog').getByText('Расписание.csv',{exact:true}).waitFor();await pause(2000);
+    cue('Друг выбирает, какие файлы скачать.','Your friend chooses which files to download.');
+    await pause(1800);
   });
+  // The highlight belongs to the current step. Retire it before the UI
+  // moves, including camera cuts between the two demonstration profiles.
+  const clearPoint=client=>client.page.evaluate(()=>document.querySelector('#tutorial-pointer')?.remove());
+  async function activate(client,selector){
+    await point(client,selector);
+    await clearPoint(client);
+    await client.page.locator(selector).first().click();
+  }
+  await clearPoint(a);
   await record('call',a,async(markPoster,show,cue)=>{
-    cue('Нажмите на телефон в личном чате. До ответа звонок можно отменить.','Choose the phone button in a direct chat. You can cancel before an answer.');
-    await pause(1000);await click(a,'#dmCall');await b.page.locator('#peerAccept').waitFor();await pause(1500);
-    cue('Борис видит входящий звонок Анны и решает, принять его или отклонить.','Boris sees Anna’s incoming call and chooses whether to accept or decline.');
+    cue('Нажмите значок телефона в личном чате. До ответа звонок можно отменить.','Select the phone icon in a direct chat. You can cancel before your friend answers.');
+    await pause(1000);await activate(a,'#dmCall');await b.page.locator('#peerAccept').waitFor();await pause(1500);
+    cue('Борис может принять или отклонить звонок Анны.','Boris can accept or decline Anna’s call.');
     show(b);await point(b,'#peerAccept');markPoster();await pause(2000);
-    cue('После принятия оба собеседника входят в комнату.','After acceptance, both participants enter the room.');
-    await b.page.click('#peerAccept');await a.page.waitForFunction(()=>document.querySelector('#participantsCount').textContent==='2 / 8');show(a);await pause(2000);
-    cue('Кнопка «Пригласить» в комнате открывает список друзей в сети. Вы решаете, кому отправить приглашение.','Select Invite in the room to see available friends. Choose who to invite.');
+    cue('После ответа оба собеседника входят в комнату.','Both friends join the room when Boris answers.');
+    await clearPoint(b);await b.page.click('#peerAccept');await a.page.waitForFunction(()=>document.querySelector('#participantsCount').textContent==='2 / 8');show(a);
+    await a.page.locator('#chatFind').waitFor();await pause(2000);
+    cue('Кнопка «Пригласить» открывает список друзей в сети.','Select Invite to see which friends are online.');
     await point(a,'#roomInviteShortcut');await pause(3100);
+    cue('На вкладке «Трансляция» можно заранее настроить качество показа.','Open Stream to adjust quality before sharing.');
+    await activate(a,'#studioTab');await a.page.waitForSelector('#studioDock #qualitySelect');
+    await point(a,'#qualitySelect');await pause(2400);
+    cue('Нажмите «Чат», чтобы вернуться к сообщениям комнаты.','Select Chat to return to the room messages.');
+    await activate(a,'#chatHeading');await a.page.waitForSelector('#roomChat:visible');await pause(1800);
     cue('Анна переходит в личный чат. Разговор продолжается.','Anna switches to the direct chat. The call stays connected.');
-    await click(a,'#roomConversation');await pause(1500);await a.page.fill('#dmInput','Я здесь, связь не прерывается.');await a.page.press('#dmInput','Enter');await pause(1500);
-    cue('Чтобы вернуться к разговору, откройте «Комната».','To return to the call, open Room.');
-    await click(a,'#navRoom');await pause(2000);
+    await activate(a,'#roomConversation');await pause(1500);await a.page.fill('#dmInput','Я здесь, связь не прерывается.');await a.page.press('#dmInput','Enter');await pause(1500);
+    cue('Чтобы вернуться к звонку, выберите «Комната».','To return to the call, select Room.');
+    await activate(a,'#navRoom');await pause(2000);
   });
   await a.page.click('#leaveBtn');await a.page.click('#confirmYesBtn');
   for(const client of [a,b])await client.page.click('#navGame');
   await record('lan',a,async(markPoster,show,cue)=>{
-    cue('Откройте «Игровая LAN» и создайте встречу.','Open Game LAN and create a session.');
+    cue('В разделе «Игровая LAN» введите название сети.','Open Game LAN and name your network.');
     await pause(1000);await point(a,'#gameTitle');await a.page.fill('#gameTitle','Вечерний матч');await pause(1000);
-    cue('Пригласите друга в игровую комнату.','Invite a friend to the game room.');
-    await click(a,'#gameCreate button');await pause(1500);await click(a,'#gameSendInvite');
+    cue('Нажмите «Создать», затем «Пригласить» рядом с именем друга.','Select Create, then Invite next to your friend’s name.');
+    await activate(a,'#gameCreate button');await pause(1500);await activate(a,'#gameSendInvite');
     const accept=b.page.locator('#gameInvites').getByRole('button',{name:'Принять',exact:true});
-    await accept.waitFor();show(b);cue('Друг самостоятельно принимает приглашение.','Your friend accepts the invitation themselves.');await pause(2000);await accept.click();
-    await a.page.waitForFunction(()=>document.querySelector('#gameCount').textContent==='2');show(a);await pause(2000);
+    await accept.waitFor();show(b);cue('Друг выбирает «Принять», чтобы войти в комнату.','Your friend selects Accept to join the room.');
+    await point(b,'#gameInvites button:text-is("Принять")');await pause(1600);await clearPoint(b);await accept.click();
+    await a.page.waitForFunction(()=>document.querySelector('#gameCount').textContent==='2');show(a);await a.page.locator('#gameFind').waitFor();await pause(2000);
     cue('Договоритесь в чате. Игровая сеть ещё выключена.','Arrange the match in chat. The game network is still off.');
-    await point(a,'#gameMessage');await a.page.fill('#gameMessage','Кто создаёт матч?');await a.page.press('#gameMessage','Enter');
+    await point(a,'#gameMessage');await clearPoint(a);await a.page.fill('#gameMessage','Кто создаёт матч?');await a.page.press('#gameMessage','Enter');
     await b.page.fill('#gameMessage','Я создам.');await b.page.press('#gameMessage','Enter');await a.page.locator('#gameHistory').getByText('Я создам.',{exact:true}).waitFor();markPoster();await pause(3500);
-    cue('Нажмите «Только чат», чтобы посмотреть состояние сети. Для игры включите её отдельно на каждом ПК.','Choose Chat only to check network status. To play, enable the game network separately on each PC.');
-    await click(a,'#gameQuickStatus');await pause(3600);
+    cue('«Только чат» показывает статус сети. Для игры включите сеть на каждом ПК.','Select Chat only to check the network. To play, enable it on each PC.');
+    await activate(a,'#gameQuickStatus');await pause(3600);
   });
   await a.page.click('#navFriends');await a.page.click('#groupCreate');
   await a.page.fill('#groupField-name','Вечерняя мастерская');await a.page.click('#groupEditSubmit');
@@ -412,8 +466,16 @@ module.exports=async({a,b,single=false})=>{
   });
   for(const client of [a,b]){
     assert(!['ready','starting'].includes((await client.page.evaluate(()=>window.craftlink.direct({op:'state'}))).game.network.phase));
-    await client.page.evaluate(()=>document.querySelector('#tutorial-pointer')?.remove());
+    await clearPoint(client);
   }
+  // The host closes the demo LAN before the second profile tries to
+  // relaunch. A live game session correctly blocks graphics changes.
+  await a.page.click('#navGame');
+  await a.page.click('#gameLeave');
+  await a.page.click('#confirmYesBtn');
+  for(const client of [a,b])await client.page.waitForFunction(async()=>
+    (await window.craftlink.direct({op:'state'})).game.room===null);
+  console.log('PASS demo LAN closed on both profiles before playback restart.');
   // Real local media must decode, not only return a successful file URL.
   async function checkCaptions(page,name,language){
     await page.waitForFunction(({name,language})=>{

@@ -47,6 +47,9 @@ async function run() {
     const call = (id,method,...args) => pages.get(id).evaluate(([method,args])=>window.lab[method](...args),[method,args]);
     const file = await pages.get('host').evaluate(async ()=>(await import('/tests/file-recovery-lab.mjs')).recover());
     console.log('FILE',JSON.stringify(file));
+    const relayed=await pages.get('host').evaluate(async ()=>(await import('/tests/file-recovery-lab.mjs')).relayedPriority());
+    console.log('PASS relayed priority',JSON.stringify(relayed));
+    if(process.env.LINK_QA_FILES_ONLY==='1')return;
     await Promise.all(ids.map(id=>call(id,'init',0,3,id!=='g2')));
     for (const id of ['g1','g2','host']) await call(id,'roster',3);
     await pages.get('g2').bringToFront();

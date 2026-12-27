@@ -1,19 +1,25 @@
 WEBVTT
 
 00:00.000 --> 00:03.250
-Choose the phone button in a direct chat. You can cancel before an answer.
+Select the phone icon in a direct chat. You can cancel before your friend answers.
 
 00:03.250 --> 00:06.000
-Boris sees Anna’s incoming call and chooses whether to accept or decline.
+Boris can accept or decline Anna’s call.
 
 00:06.000 --> 00:10.000
-After acceptance, both participants enter the room.
+Both friends join the room when Boris answers.
 
 00:10.000 --> 00:13.750
-Select Invite in the room to see available friends. Choose who to invite.
+Select Invite to see which friends are online.
 
-00:13.750 --> 00:17.500
+00:13.750 --> 00:17.750
+Open Stream to adjust quality before sharing.
+
+00:17.750 --> 00:20.250
+Select Chat to return to the room messages.
+
+00:20.250 --> 00:24.000
 Anna switches to the direct chat. The call stays connected.
 
-00:17.500 --> 00:20.500
-To return to the call, open Room.
+00:24.000 --> 00:26.750
+To return to the call, select Room.

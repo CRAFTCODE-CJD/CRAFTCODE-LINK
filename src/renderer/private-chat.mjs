@@ -3,12 +3,9 @@ import {language, tr} from './locale.mjs';
 import {contactStatusLabel} from './contact-list.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {paintGroupMark} from './group-mark.mjs';
-import {bindChatTools} from './chat-record.mjs';
-import {bindAttachmentDraft} from './attachment-draft.mjs';
 import {chatAttachments,downloadCleanupOption} from './chat-attachments.mjs';
 import {appendChatText} from './chat-glyphs.mjs';
 import {identityVerification} from './identity-verification.mjs';
-import {conversationSearch} from './conversation-search.mjs';
 
 const clock = new Intl.DateTimeFormat(language, {hour:'2-digit', minute:'2-digit'});
 const day = new Intl.DateTimeFormat(language, {day:'numeric', month:'short'});
@@ -86,24 +83,45 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   function chooseReply(id,scope){
     const active=searchScope();
     if(!sameScope(active,scope)||input.disabled)return;
-    const target=latest.find(m=>m.id===id);
+    const target=latest.find(m=>m.id===id&&!m.missedCall);
     if(!target)return;
     composer?.clearFor('dm');$('dmAttach').open=false;
     replyDrafts.set(selected,{id,direction:target.direction,text:Array.from(target.text.replace(/\s+/gu,' ').trim()).slice(0,160).join(''),clip:target.attachment?.clip});
     chat.invalidateDraft();showInfo();input.focus({preventScroll:true});
   }
-  const validateAttachment=bindAttachmentDraft({area:$('dmConversation'),input,onError,
-    scope:()=>visible && !replyDrafts.has(selected) && (friend()?.chat?.canQueueFiles||friend()?.chat?.files) && !$('strictProxy').checked ?
-      {type:'dm',id:selected,profile:owner,key:owner+'/'+selected}:null,
-    async publish(target,file,caption){
-      const sent=await api.offerSelectedFile(target,file,caption);
-      if(visible && target.profile===owner && target.id===selected){resetHistory();await load('end');}
-      return sent;
-    }});
   const chat=createChatView({log,input,scroll,form:$('dmForm'),send:$('dmSend'),
+    searchOptions:{conversation:$('dmConversation'),before:$('dmCall'),api,scope:searchScope,jump:jumpToMessage},
+    tools:{$,prefix:'dm',
+      record:kind=>{const scope=fileScope();if(scope.current())return composer.record(kind,scope);},
+
+      draft:{area:$('dmConversation'),
+        scope:()=>visible && !replyDrafts.has(selected) && (friend()?.chat?.canQueueFiles||friend()?.chat?.files) && !$('strictProxy').checked ?
+          {type:'dm',id:selected,profile:owner,key:owner+'/'+ownerDevice+'/'+selected}:null,
+        async publish(target,file,caption,draftId){
+          const sent=await api.offerSelectedFile(target,file,caption,draftId);
+          if(visible && target.profile===owner && target.id===selected){resetHistory();await load('end');}
+          return sent;
+        }
+      }
+    },
     maxLength:4000,maxMessages:128,dayDividers:true,onError,
-    messageActions(card,add){const scope=searchScope();if(scope&&!input.disabled&&latest.some(m=>m.id===card.dataset.id))add(tr('Ответить'),()=>chooseReply(card.dataset.id,scope));},
+    messageActions(card,add){const scope=searchScope();if(scope&&!input.disabled&&latest.some(m=>m.id===card.dataset.id&&!m.missedCall))add(tr('Ответить'),()=>chooseReply(card.dataset.id,scope));},
     decorate(card,m){
+      if(m.missedCall){
+        const peer=selected,profile=owner,device=ownerDevice;
+        card.classList.remove('text-message');card.classList.add('dm-missed-call');
+        const icon=$('dmCall').querySelector('svg').cloneNode(true);
+        const arrow=document.createElementNS(icon.namespaceURI,'path');
+        arrow.setAttribute('d','M14 4l6 6m-6 0 3-3 4-4M14 6v4h4');
+        icon.append(arrow);card.querySelector('.link-chat-body').prepend(icon);
+        const again=label('button','dm-call-back',tr('Перезвонить'));
+        again.type='button';
+        again.onclick=()=>{
+          if(visible&&selected===peer&&owner===profile&&ownerDevice===device&&!state.session&&!$('dmCall').disabled)
+            $('dmCall').click();
+        };
+        card.append(again);return;
+      }
       attachments.decorate(card,m);
       const scope=searchScope();if(m.replyTo&&scope){
         const quote=makeQuote();paintQuote(quote,m.replyTo,scope);card.classList.add('has-reply');card.prepend(quote);
@@ -131,10 +149,6 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
         await doFile('clip',{kind,bytes});if(current()){resetHistory();await load('end');}
       }};
   }
-  const dmRecord=bindChatTools({$,prefix:'dm',form:$('dmForm'),input,onError,
-    record:kind=>{const scope=fileScope();if(scope.current())return composer.record(kind,scope);},
-    async offer(){const scope=fileScope();if(scope.current()&&await scope.doFile('offer')&&scope.current()){resetHistory();await load('end');}}
-  });
   let backgroundChat=null;
   function markRead() {
     if(!visible||!selected||loading||backgroundChat===selected||!friend()?.chat?.unread||document.hidden||!document.hasFocus()||document.querySelector('dialog[open]'))return;
@@ -166,9 +180,6 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     if(!sameScope(searchScope(),scope))return;
     resetHistory({around:id});searchHit=pendingJump=id;loading=true;showInfo();await load();
   }
-  const search=conversationSearch({conversation,before:$('dmCall'),api,
-    scope:searchScope,
-    jump:jumpToMessage});
   function profileLayout(){
     const focused=document.activeElement;
     const hadProfileFocus=profile.contains(focused);
@@ -221,9 +232,8 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     }
   });
   function showInfo() {
-    validateAttachment();
+    chat.validateTools();
     security.sync();
-    search.sync();
     paintReplyDraft();
     const c=friend();
     $('dmConversation').hidden=!c; $('dmIdle').hidden=!!c;
@@ -261,10 +271,14 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     $('dmCall').title=callText; $('dmCall').setAttribute('aria-label',callText);
     $('dmCall').disabled=!online || !!data.outgoing || !!data.incoming || !!state.starting ||
       $('strictProxy').checked || !!(state.session && (state.session.internet || state.session.groupVoice || state.session.role!=='host'));
+    for(const button of log.querySelectorAll('.dm-call-back')){
+      button.hidden=!!state.session;
+      button.disabled=$('dmCall').disabled;
+      button.title=online?'':tr('Не в сети');
+    }
     const strict=$('strictProxy').checked;
     const replying=replyDrafts.has(selected);
     const canAttach=!replying && !strict && !loading && !loadError && (c.chat?.canQueueFiles===true||c.chat?.files===true);
-    dmRecord(canAttach);
     $('dmFileHint').hidden=canAttach;
     $('dmFileHint').textContent=canAttach?'':tr(replying?'Сначала отправьте или отмените текстовый ответ.':'Подключите устройство друга с поддержкой вложений.');
     const note=clearingFiles?.owner===owner?'Удаляем скачанные файлы…':loadError?'Не удалось открыть историю.':loading?'Загрузка переписки…':strict?'Личные сообщения LINK недоступны в строгом режиме.':!online?
@@ -277,7 +291,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     $('dmLater').disabled=loading;
     $('dmLatest').disabled=loading;
     $('dmClear').disabled=clearingFiles?.owner===owner || loading || (!loadError && !latest.length && !c.chat?.downloads);
-    chat.setEnabled(!loadError && !loading && !strict);
+    chat.setEnabled(!loadError && !loading && !strict,canAttach);
   }
   async function load(position) {
     const id=selected, revision=++sequence;
@@ -294,7 +308,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       latest=history.messages;
       hasMore=history.hasMore===true;
       hasLater=history.hasLater===true;
-      chat.replace(latest.map(m=>({id:m.id,text:m.attachment?.clip==='voice'?tr('Голосовое сообщение'):m.attachment?.clip==='circle'?tr('Видеосообщение'):m.text,attachment:m.attachment,time:m.time,own:m.direction==='out',
+      chat.replace(latest.map(m=>({id:m.id,missedCall:m.missedCall,text:m.missedCall?tr('Пропущенный вызов'):m.attachment?.clip==='voice'?tr('Голосовое сообщение'):m.attachment?.clip==='circle'?tr('Видеосообщение'):m.text,attachment:m.attachment,time:m.time,own:m.direction==='out',
         status:m.direction==='out'?m.status:null,replyTo:m.replyTo})));
       attachments.reconcile();loadError=false; loading=false; showInfo();
       if(position==='end')scroll.scrollTop=scroll.scrollHeight;
@@ -316,7 +330,6 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
   function select(id,focus=true) {
     if(id && !contacts.some(c=>c.id===id))return;
     if(selected!==id) {
-      search.close();
       attachments.clear();composer?.clearFor('dm');$('dmAttach').open=false;
       const previous=chat.reset(drafts.get(id));
       if(selected && friend() && previous)drafts.set(selected,previous); else drafts.delete(selected);
@@ -347,7 +360,10 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
       const last=c.chat?.last, copy=document.createElement('span');
       copy.className='dm-entry-copy';
       const preview=label('span','dm-preview','');
-      appendChatText(preview,last?(last.direction==='out'?tr('Вы · '):'')+
+      if(last?.missedCall){
+        preview.textContent=tr('Пропущенный вызов');
+        preview.classList.toggle('dm-missed-preview',!!last.unread);
+      }else appendChatText(preview,last?(last.direction==='out'?tr('Вы · '):'')+
         (last.clip==='voice'?tr('Голосовое сообщение'):last.clip==='circle'?tr('Видеосообщение'):last.text):contactStatusLabel(c));
       copy.append(label('strong','dm-entry-name',c.name),preview);
       if(mutedUntil(c)){
@@ -375,7 +391,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const ownerChanged=nextOwner!==owner||nextDevice!==ownerDevice;
     const fresh=nextOwner?data.friends.filter(c=>c.state==='friend'):[];
     const entering=!visible && isVisible;
-    if((visible && !isVisible) || ownerChanged){search.close();if(ownerChanged)attachments.clear();else attachments.close();composer?.clearFor('dm');}
+    if((visible && !isVisible) || ownerChanged){chat.closeTools();if(ownerChanged)attachments.clear();else attachments.close();composer?.clearFor('dm');}
     else if($('strictProxy').checked)composer?.clearFor('dm',true);
     visible=isVisible;
     if(ownerChanged){
@@ -398,7 +414,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     }
     const unread=contacts.reduce((n,c)=>n+(c.chat?.unread||0),0);
     $('dmBadge').hidden=!unread; $('dmBadge').textContent=unread>99?'99+':String(unread);
-    if(!visible){validateAttachment();paintReplyDraft();return;}
+    if(!visible){chat.validateTools();paintReplyDraft();return;}
     const bytes=data.chatStorage?.bytes||0;
     const clearing=!!owner && clearingFiles?.owner===owner;
     $('dmStorage').setAttribute('aria-busy',String(clearing));
@@ -417,7 +433,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     const {option,checkbox}=downloadCleanupOption('dmClearDownloads',all);
     if(!person || !await confirmAction(title,detail,title,true,option))return;
     if(owner!==person || (!all && selected!==id))return;
-    search.close();
+    chat.closeTools();
     attachments.close();
     const operation={owner:person};
     if(checkbox.checked){clearingFiles=operation;sync(visible);}
@@ -464,7 +480,7 @@ export function privateChats({$,direct,api,state,composer,confirmAction,onError,
     if(cleared&&profile===owner){
       if(id===null){drafts.clear();replyDrafts.clear();}else{drafts.delete(id);replyDrafts.delete(id);}
       if(id===null||selected===id){
-        search.close();attachments.close();chat.reset();sequence++;latest=[];resetHistory();hasMore=hasLater=false;readThrough=readRequest=null;
+        attachments.close();chat.reset();sequence++;latest=[];resetHistory();hasMore=hasLater=false;readThrough=readRequest=null;
         paintReplyDraft();
       }
     }

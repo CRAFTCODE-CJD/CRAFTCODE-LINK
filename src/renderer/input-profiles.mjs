@@ -5,15 +5,24 @@ export const layouts=Object.freeze({
 });
 export const actions=[4,8,16,32,64,128,256,512];
 export const directions=[8,32,4,16];
+const sticks={left:1,right:2,both:3,none:0};
+export const hasRightStick=pad=>pad?.mapping==='standard'&&pad.axes?.length>=4;
+// Never infer a second stick from unlabelled axes. In particular a profile
+// using only R must not redirect movement to L when switching controllers.
+export function arrowSources(profile,dual){
+  const choice=profile?.arrowStick??'left';
+  return Object.hasOwn(sticks,choice)?sticks[choice]&(dual?3:1):0;
+}
 export const defaults=()=>({
   preset:'classic',bindings:[...layouts.classic,0,0,0,0,0,0,0,0,...directions],
-  buttons:Array.from({length:16},(_,i)=>i),threshold:.42,left:.12,right:.12,mini:false
+  buttons:Array.from({length:16},(_,i)=>i),threshold:.42,left:.12,right:.12,arrowStick:'left',mini:false
 });
 export const zone=n=>Number.isFinite(n)&&n>=0&&n<=.35?n:.12;
 const cleanName=s=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,40):'';
 export function normalize(value){
   const v=value||{},p=defaults();
   if([.28,.42,.6].includes(v.threshold))p.threshold=v.threshold;
+  if(typeof v.arrowStick==='string'&&Object.hasOwn(sticks,v.arrowStick))p.arrowStick=v.arrowStick;
   p.left=zone(v.left);p.right=zone(v.right);p.mini=v.mini===true;
   if(Array.isArray(v.bindings)&&v.bindings.length===16&&v.bindings.every(x=>x===0||actions.includes(x))){
     p.bindings=v.bindings.slice();

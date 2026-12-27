@@ -1,9 +1,23 @@
 .accepts-drop {outline:2px dashed var(--accent);outline-offset:-4px;background-color:var(--soft)}
-#attachmentDraft {width:min(440px,90vw);max-height:calc(100dvh - 32px);box-sizing:border-box;color:var(--text);background:var(--panel);padding:20px;border:1px solid var(--border);border-radius:16px;overflow:auto;scrollbar-width:thin}
+#attachmentDraft {width:min(476px,94vw);max-height:calc(100dvh - 32px);box-sizing:border-box;color:var(--text);background:var(--panel);padding:20px;border:1px solid var(--border);border-radius:16px;overflow:auto;scrollbar-width:thin}
 #attachmentDraft[open] {display:flex;flex-direction:column}
 #attachmentDraft > :is(h2,label,.dialog-actions) {flex:none}
 #attachmentDraft h2 {margin:0 0 12px;font-size:21px}
-#attachmentDraftItems {display:grid;flex:0 1 auto;min-height:0;gap:6px;max-height:45dvh;overflow:auto;margin:8px 0 16px;overscroll-behavior:contain;scrollbar-gutter:stable}
+.draft-toolbar {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;flex:none}
+#attachmentDraftAdd {display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 10px;font-size:13px}
+#attachmentDraftAdd svg {width:16px;height:16px;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+#attachmentDraftItems {display:grid;grid-template-columns:minmax(0,1fr);flex:0 1 auto;min-height:0;gap:6px;max-height:45dvh;overflow:auto;margin:8px 0 16px;overscroll-behavior:contain;scrollbar-width:thin}
+#attachmentDraftItems:focus-within {scroll-padding:4px}
+#attachmentDraftItems .chat-file-badge {--file-badge-size:40px}
+#attachmentDraft .draft-file:has(.chat-file-badge) {grid-template-columns:42px minmax(0,1fr) 32px}
+#attachmentDraft:has(#attachmentDraftSend:disabled) .draft-file:first-child {box-shadow:inset 3px 0 var(--accent)}
+@media(max-height:600px),(max-width:480px){
+  #attachmentDraft {padding:14px}
+  #attachmentDraft h2 {font-size:18px;margin-block-end:6px}
+  #attachmentDraftItems {margin-block:6px 10px}
+  #attachmentDraft #attachmentCaption {min-height:44px;height:50px}
+  #attachmentDraft .dialog-actions .button {padding-inline:9px}
+}
 #attachmentDraftSummary {font-size:13px;color:var(--muted);flex:none}
 #attachmentDraftSummary:empty {display:none}
 .draft-file {display:grid;grid-template-columns:minmax(0,1fr) 32px;align-items:center;gap:10px;background:var(--soft);padding:8px 10px;border-radius:10px;overflow-wrap:anywhere}
@@ -14,11 +28,28 @@
 .draft-file-info small {color:var(--muted);font-size:12px}
 .draft-batch bdi {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .draft-file button {border:0;border-radius:50%;height:32px;background:var(--panel);color:var(--text);font-size:18px}
-.draft-file button:enabled:hover {background:var(--bg)}
+.draft-file button:enabled:hover {background:var(--bg);color:var(--danger)}
 #attachmentCaption {width:100%;flex:none;min-height:58px;max-height:min(140px,22dvh);box-sizing:border-box;resize:vertical;overflow-y:auto;margin-block-start:6px;padding:9px;border-radius:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);font:inherit}
 #attachmentDraftStatus {flex:none;max-height:min(96px,16dvh);overflow:auto;overflow-wrap:anywhere;margin:8px 0 0}
 #attachmentDraftStatus:empty {display:none}
 #attachmentDraft .dialog-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:14px}
+#attachmentDraftProgress:not([hidden]) {flex:none;width:100%;margin-top:8px;gap:7px}
+#attachmentDraftProgress small {font-size:13px}
+#attachmentDraftProgress progress {height:7px}
+#fileChecks:not([hidden]) {
+  flex:none;max-height:min(188px,22dvh);overflow:auto;scrollbar-width:thin;
+  background:var(--panel);color:var(--text);border-bottom:1px solid var(--border-soft);overscroll-behavior:contain
+}
+#fileChecks>div {display:grid;grid-template-columns:minmax(0,1fr) 30px;gap:2px 6px;padding:8px 10px 10px}
+#fileChecks>div+div {border-top:1px solid var(--border-soft)}
+#fileChecks bdi {font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#fileChecks button {
+  grid-area:1/2/3;align-self:start;display:grid;place-items:center;min-height:30px;padding:0;
+  background:transparent;color:var(--muted);font-size:20px;line-height:1;border:0;border-radius:8px
+}
+#fileChecks button:is(:hover,:focus-visible) {background:var(--soft);color:var(--text)}
+#fileChecks .chat-transfer {width:100%;grid-column:1/-1;margin-top:4px}
+#fileChecks small {font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .emoji-picker:popover-open {
   position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(324px,calc(100vw - 16px));max-height:calc(100dvh - 16px);
   display:flex;flex-direction:column;gap:8px;padding:12px;overflow:auto;

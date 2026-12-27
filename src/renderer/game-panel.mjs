@@ -2,8 +2,6 @@ import {tr} from './locale.mjs';
 import {paintAvatar} from './profile-appearance.mjs';
 import {createChatView} from './chat-view.mjs';
 import {chatAttachments,downloadCleanupOption} from './chat-attachments.mjs';
-import {bindAttachmentDraft} from './attachment-draft.mjs';
-import {bindChatTools} from './chat-record.mjs';
 function element(tag,text,cls){
   const el=document.createElement(tag);if(text)el.textContent=text;if(cls)el.className=cls;return el;
 }
@@ -15,7 +13,7 @@ function pathSummary(result){
   return parts.length?' · '+parts.join(' · '):'';
 }
 export function gamePanel({$,api,direct,state,composer,actionError,confirmAction}){
-  let last='',noticeIds,chatRoom,visible=false;
+  let last='',noticeIds,chatRoom,chatKey,visible=false;
   const tabs=[$('gameChatTab'),$('gameNetworkTab')],session=$('gameSession'),members=$('gameMembers');
   const memberToggle=$('gameMembersToggle');
   let compact=false,wideMembers=true,narrowMembers=false;
@@ -25,6 +23,7 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
     members.hidden=!open;session.classList.toggle('show-members',open);
     memberToggle.setAttribute('aria-expanded',String(open));
     $('gameChatPane').inert=$('gameNetworkPane').inert=compact&&open;
+    chat.validateTools();
   }
   new ResizeObserver(([entry])=>{
     if(entry.contentRect.width){compact=entry.contentRect.width<710;session.classList.toggle('lan-compact',compact);showMembers();}
@@ -39,6 +38,7 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
     if(compact){narrowMembers=false;showMembers();}
     $('gameFailure').hidden=tab!==tabs[0]||!$('gameFailure').textContent;
     if(tab!==tabs[0])closeMedia();
+    chat.validateTools();
   }
   for(const [i,tab] of tabs.entries()){
     tab.onclick=()=>showTab(tab);
@@ -67,6 +67,7 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
   };
   $('gameActivate').onclick=()=>command(['ready','starting'].includes(direct.raw().game?.network.phase)?'game-disable':direct.raw().game?.network.reason==='stale'?'game-repair':'game-enable');
   const history=$('gameHistory'),input=$('gameMessage'),form=$('gameComposer');
+  const conversationKey=d=>d.me&&d.game?.room?d.me.id+'/'+d.me.device+'/'+d.game.room.id:null;
   function fileScope(){
     const data=direct.raw(),room=data.game?.room?.id,profileId=data.me?.id;
     const current=()=>{
@@ -84,27 +85,32 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
   }
   const attachments=chatAttachments({scope:fileScope,refresh:()=>direct.sync(),onError:actionError});
   function closeMedia(){
-    attachments.close();composer.clearFor('lan');$('gameAttach').open=$('gameEmoji').open=false;
+    attachments.close();composer.clearFor('lan');chat.closeTools();
   }
-  const tools=bindChatTools({$,prefix:'game',form,input,onError:actionError,
-    record:kind=>{const scope=fileScope();if(scope.current())return composer.record(kind,scope);},
-    async offer(){const scope=fileScope();if(scope.current()&&await scope.doFile('offer'))await direct.sync();}
-  });
-  const validateDraft=bindAttachmentDraft({area:$('gameChatPane'),input,onError:actionError,
-    scope:()=>{
-      if(!fileScope().current())return null;
-      const d=direct.raw(),id=d.game.room.id,profile=d.me.id;
-      return {type:'lan',id,profile,key:profile+'/'+id};
-    },
-    async publish(target,file,caption){
-      const result=await api.offerSelectedFile(target,file,caption);await direct.sync();return result;
-    }
-  });
   const chat=createChatView({log:history,input,form,
+    quoteText:true,searchOptions:{local:true,conversation:$('gameChatPane'),before:$('gameClearChat'),
+      scope:()=>visible&&chatRoom&&!$('gameChatPane').hidden&&!$('gameChatPane').inert?{id:chatRoom,name:tr('Чат матча')}:null},
+    tools:{$,prefix:'game',
+      record:kind=>{const scope=fileScope();if(scope.current())return composer.record(kind,scope);},
+      draft:{area:$('gameChatPane'),
+        scope:()=>{
+          if(!fileScope().current())return null;
+          const d=direct.raw(),id=d.game.room.id,profile=d.me.id;
+          return {type:'lan',id,profile,key:conversationKey(d)};
+        },
+        async publish(target,file,caption,draftId){
+          const result=await api.offerSelectedFile(target,file,caption,draftId);
+          await direct.sync().catch(actionError);return result;
+        }
+      }
+    },
     send:$('gameSendMessage'),empty:$('gameChatEmpty'),maxLength:1000,dayDividers:true,onError:actionError,
-    decorate:attachments.decorate,updateRow:attachments.updateRow,rowVersion:m=>m.attachment?.state||'',
-    onSend:text=>visible&&chatRoom===direct.raw().me?.id+'/'+direct.raw().game?.room?.id&&
-      command('game-chat',{room:direct.raw().game.room.id,text})});
+    decorate:attachments.decorate,updateRow:attachments.updateRow,rowVersion:m=>JSON.stringify([m.author,m.own,m.text,m.attachment?.state,m.attachment?.canPause,m.attachment?.resumeAvailable]),
+    onSend:text=>{
+      const d=direct.raw();
+      if(!visible||!chatRoom||chatRoom!==conversationKey(d)||d.game.room.waiting)return false;
+      return command('game-chat',{room:d.game.room.id,text});
+    }});
   $('gameClearChat').onclick=async()=>{
     const room=direct.raw().game?.room,profileId=direct.raw().me?.id,through=room?.messages.at(-1)?.id;
     if(!room||!through&&!room.hasDownloads)return;
@@ -235,13 +241,13 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
   function draw(show=visible){
     if(visible&&!show)closeMedia();
     visible=show;
-    validateDraft();
+    chat.validateTools();
     const d=direct.raw(),g=d.game||{},r=g.room,net=g.network||{},invites=g.invitations||[],friends=(d.friends||[]).filter(c=>c.state==='friend'&&c.online&&c.game);
     const contacts=new Map((d.friends||[]).filter(c=>c.state==='friend').map(c=>[c.id,c]));
     const likeness=r?.roster.map(p=>p.id===d.me?.id?d.me?.avatar:contacts.get(p.id)?.avatar);
     const requests=g.requests||[],inCall=!!state.session;
     const portraits=[...invites.map(i=>i.person),...requests.map(i=>i.id)].map(id=>{const c=contacts.get(id);return c&&[c.name,c.avatarRev??c.avatar];});
-    const sig=JSON.stringify([visible,d.me?.id,d.paused,$('strictProxy').checked,g,likeness,inCall,portraits,friends.map(c=>[c.id,c.name])]);if(sig===last)return;last=sig;
+    const sig=JSON.stringify([visible,d.me?.id,d.me?.device,d.paused,$('strictProxy').checked,g,likeness,inCall,portraits,friends.map(c=>[c.id,c.name])]);if(sig===last)return;last=sig;
     const ids=[...invites.map(i=>i.id),...requests.map(i=>i.actionId)];if(noticeIds!==ids.join(',')){noticeIds=ids.join(',');api.internet({op:'sync-game-notices',ids}).catch(()=>{});}
     const ready=direct.active();
     const awaiting=invites.length+requests.length;
@@ -266,8 +272,8 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
       const back=button(full?'Мест нет':item.again?'Вернуться в LAN':'Попроситься в LAN',()=>command(item.again?'game-return':'game-ask',{id:item.id,device:item.device,person:item.person}));
       back.disabled=full||!!g.asked||!!r;if(r)back.title=tr('Сначала выйдите из своей игровой LAN.');row.append(element('strong',item.title),element('span',item.name+' · '+tr('Участники')+' '+item.count),back);returns.append(row);
     }
-    const roomKey=r?d.me.id+'/'+r.id:null;
-    if(chatRoom!==roomKey){chatRoom=roomKey;$('gameLaunchPort').value='7777';attachments.clear();closeMedia();chat.reset();showTab(tabs[0]);delete history.dataset.key;}
+    const roomKey=conversationKey(d);
+    if(chatRoom!==roomKey){chatRoom=roomKey;$('gameLaunchPort').value='7777';attachments.clear();closeMedia();chat.reset();showTab(tabs[0]);chatKey=null;}
     if(!r)return;
     $('lanVisibility').hidden=!r.host;$('lanVisible').checked=!!g.listed;
     $('gameRole').textContent=tr(r.host?'Вы организатор':'Игровая комната');
@@ -379,15 +385,14 @@ export function gamePanel({$,api,direct,state,composer,actionError,confirmAction
       if(!available.length)select.add(new Option(tr('Нет доступных друзей'),''));
     }
     $('gameSendInvite').disabled=!available.length;
-    const chatKey=JSON.stringify([r.id,r.messages]);
-    if(history.dataset.key!==chatKey){
-      history.dataset.key=chatKey;
+    const nextChatKey=JSON.stringify([r.id,r.messages]);
+    if(chatKey!==nextChatKey){
+      chatKey=nextChatKey;
       chat.replace(r.messages.map(m=>({id:m.id,author:m.name,time:m.time,text:m.text||m.attachment?.name||'',attachment:m.attachment,own:!!m.device&&m.device===d.me?.device})));
       attachments.reconcile();
     }
-    chat.setEnabled(!r.waiting);
     const canAttach=r.canShareFiles===true&&!r.waiting&&!$('strictProxy').checked;
-    tools(canAttach);
+    chat.setEnabled(!r.waiting,canAttach);
     $('gameFileHint').hidden=canAttach||r.waiting;
     if(!canAttach)composer.clearFor('lan');
     $('gameAttach').hidden=!!r.waiting;

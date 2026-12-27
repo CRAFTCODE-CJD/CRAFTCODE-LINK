@@ -109,7 +109,7 @@ async function studioCheck(){
  const server=net.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;await new Promise(r=>server.close(r));
  await clickPath(host,'#createBtn');await host.click('#hubManual');await host.fill('#nameInput','Анна');await host.fill('#addressInput','127.0.0.1');await host.fill('#portInput',String(port));await host.click('#roomSubmitBtn');await host.waitForSelector('#inviteDoneBtn');
  const invite=await host.inputValue('#inviteOutput');await host.click('#inviteDoneBtn');
- await share(host);await host.click('#studioBtn');await host.waitForSelector('#studioDock #settingsDialog[open]');
+ await share(host);await host.click('#studioBtn');await host.waitForSelector('#roomSidebar #studioDock #pref-stream');
  await host.locator('#studioSend').getByText(/Пока вы одни/).waitFor();
  assert(await host.evaluate(()=>document.querySelector('#remoteVideo').srcObject.getVideoTracks()[0].id===window.captureTrack.id));
  await host.click('#graphicsDetails summary').catch(()=>{});
@@ -132,8 +132,9 @@ async function studioCheck(){
    await host.setViewportSize({width:w,height});
    const geometry=await host.evaluate(()=>{
       const d=document.querySelector('#studioDock').getBoundingClientRect(),s=document.querySelector('#streamStage').getBoundingClientRect();
-      const doc=document.documentElement,inside=document.querySelector('#settingsDialog');
-      return {separate:s.right<=d.left+1 || s.bottom<=d.top+1,scroll:doc.scrollWidth-doc.clientWidth,inner:inside.scrollWidth-inside.clientWidth,
+      const doc=document.documentElement,inside=document.querySelector('#studioDock');
+      const compact=document.querySelector('#roomPage').classList.contains('compact-room');
+      return {separate:compact?d.right<=s.right+16:s.right<=d.left+1,scroll:doc.scrollWidth-doc.clientWidth,inner:inside.scrollWidth-inside.clientWidth,
         video:!document.querySelector('#remoteVideo').hidden && document.querySelector('#remoteVideo').videoWidth>0,modal:!!document.querySelector('dialog:modal')};
    });
    assert(geometry.separate&&geometry.video&&!geometry.modal&&geometry.inner<=2,JSON.stringify([w,geometry]));

@@ -1,0 +1,112 @@
+{
+  "licenses": [
+    "Apache-2.0.txt", "Electron-LICENSE.txt", "Go-LICENSE.txt", "Go-PATENTS.txt", "Go-x-net-LICENSE.txt",
+    "ISC-template.txt", "LICENSES.chromium.html", "NSIS-3.11-COPYING.txt", "Noto-Emoji-OFL.txt",
+    "Unicode-LICENSE.txt", "bare-compat-napi-NOTICE.txt", "libjstl-NOTICE.txt", "libsodium-LICENSE.txt",
+    "libudx-NOTICE.txt", "libuv-LICENSE.txt", "node-api-headers-LICENSE.txt", "usbip-win2-LICENSE.txt", "Play-controllers-NOTICE.txt"
+  ],
+  "src": [
+    "chat-links.cjs", "entry.cjs", "game-capture.cjs", "github-releases.cjs", "graphics.cjs",
+    "install-integrity.cjs", "main-window.cjs", "main.cjs", "native-language.cjs", "notice-center.cjs",
+    "offline-release-key.json", "offline-update.cjs", "preload.cjs", "profile-paths.cjs",
+    "profile-relocations.cjs", "project-links.json", "protected-audio.cjs", "relay-endpoints.json",
+    "release-update.cjs", "release-version.cjs", "report-retention.cjs", "storage-controls.cjs",
+    "storage-location.cjs", "storage-private-directory.ps1", "tray.cjs", "update-download.cjs",
+    "update-service.cjs", "window-sources.cjs", "youtube-player.cjs"
+  ],
+  "src/assistance": [
+    "board-preload.cjs", "board.css", "board.html", "board.js", "channel.cjs", "consent.cjs", "contact.cjs",
+    "controller.cjs", "desktop.cjs", "document.cjs", "room.cjs", "window.cjs"
+  ],
+  "src/core": [
+    "certificate.cjs", "guest-switch.cjs", "interface-observer.cjs", "invite.cjs", "protocol.cjs",
+    "reconnect.cjs", "route-watch.cjs", "session.cjs"
+  ],
+  "src/diagnostic-reports": [
+    "contract.cjs", "manager.cjs", "reports.cjs"
+  ],
+  "src/direct": [
+    "avatars.cjs", "chat-mutes.cjs", "chat-search.cjs", "chat-store.cjs", "contact-mix.cjs",
+    "discovery-seeds.cjs", "identity-verification.cjs", "identity.cjs", "ipc.cjs", "links.cjs",
+    "media-keys.cjs", "media-lane.cjs", "networks.cjs", "peer-media.cjs", "personal-attachments.cjs",
+    "personal-chats.cjs", "play-pairs.cjs", "privacy.cjs", "relay-client.cjs", "room-people.cjs",
+    "service.cjs", "transfer-status.cjs"
+  ],
+  "src/files": [
+    "attachment-meta.cjs", "camera-consent.cjs", "chat-bandwidth.cjs", "chat-media.cjs", "file-wire.cjs", "live-camera-consent.cjs",
+    "offer-check.cjs", "partial-journal.cjs", "pending-download-cleanup.cjs", "saved-download.cjs",
+    "storage.cjs"
+  ],
+  "src/friends": [
+    "account-card.mjs", "account-profile.cjs", "registration-check.cjs"
+  ],
+  "src/game": [
+    "discovery.cjs", "files.cjs", "generals-options.cjs", "launcher.cjs", "network.cjs", "path-check.cjs",
+    "ports.cjs", "room.cjs", "stk-discovery.cjs", "subnet.cjs", "unreal-launch.cjs", "windows.cjs"
+  ],
+  "src/groups": [
+    "block-reader.cjs", "file-blobs.cjs", "file-handoff.cjs", "files.cjs", "model.cjs", "recovery.cjs",
+    "service.cjs", "store.cjs", "transfer.cjs", "voice-directory.cjs", "voice.cjs"
+  ],
+  "src/library": [
+    "commands.cjs", "import.cjs", "install.cjs", "ipc.cjs", "lifecycle.cjs", "manifest.cjs", "network.cjs",
+    "recovery.cjs", "service.cjs", "storage-ops.cjs", "trailer.cjs"
+  ],
+  "src/media": [
+    "peer-turn.cjs"
+  ],
+  "src/play": [
+    "adapter-control.cjs", "adapter-power.cjs", "adapter-setup.cjs", "device.cjs", "ipc.cjs", "cursor.cjs", "cursor-preload.cjs", "cursor.html", "overlay-preload.cjs", "overlay.cjs", "overlay.css", "overlay.html",
+    "delegation.cjs", "group-return.cjs", "overlay.js", "ownership.cjs", "pairs.cjs", "protocol.cjs", "recovery.cjs", "session.cjs", "turns.cjs", "xbox.cjs"
+  ],
+  "src/relay": [
+    "protocol.cjs", "serve.cjs", "server.cjs"
+  ],
+  "src/renderer": [
+    "account-address.mjs", "account-entry.mjs", "app.mjs", "attachment-draft.mjs",
+    "audio-output-controls.mjs", "audio-stats.mjs", "audio.mjs", "avatar-crop.mjs", "call-access.mjs",
+    "camera-call-layout.mjs", "camera-call.css", "camera-capture.mjs", "capture.mjs", "chat-address.mjs",
+    "chat-attachments.mjs", "chat-composer.mjs", "chat-context.mjs", "chat-emoji.mjs", "chat-glyphs.mjs",
+    "chat-input.css", "chat-links.mjs", "chat-player.mjs", "chat-record.mjs", "chat-view.css",
+    "chat-view.mjs", "chat-waveform.mjs", "community.css", "connection-status.mjs", "contact-list.mjs",
+    "conversation-search.mjs", "cpu-adaptation.mjs", "desktop-help.mjs", "diagnostic-media.mjs", "diagnostic-recorder.css",
+    "diagnostic-recorder.mjs", "diagnostics.mjs", "direct-panel.mjs", "file-ranges.mjs", "game-capture.mjs",
+    "game-latency.mjs", "game-launcher.css", "game-panel.mjs", "game-path.mjs", "group-actions.mjs",
+    "group-appearance.mjs", "group-feed.css", "group-feed.mjs", "group-mark.mjs", "groups.css", "groups.mjs",
+    "help-board.mjs", "help-center.css", "help-center.mjs", "help-content.mjs", "identity-verification.mjs",
+    "index.html", "input-diagrams.mjs", "input-editor.mjs", "input-glyphs.mjs", "input-lab.css",
+    "input-lab.mjs", "input-profiles.mjs", "interface.css", "internet-account.mjs", "internet-panel.mjs",
+    "internet-room.mjs", "invite-card.css", "library-art.mjs", "library-media.mjs", "library-pad.mjs",
+    "library-panel.mjs", "library-publish.mjs", "library-ui.mjs", "library.css", "link-quality.mjs",
+    "locale.mjs", "media-relay-route.mjs", "network-journal.mjs", "notification-sounds.mjs",
+    "output-ceiling.mjs", "participant-mix.mjs", "participant-sound-menu.mjs", "peer-ice.mjs", "peer.mjs",
+    "photo-viewer.mjs", "play-controller.mjs", "play-direct.mjs", "play-input.mjs", "play-ownership.mjs",
+    "play-adapter.css", "play-adapter.mjs", "play-controller-test.mjs", "play-fresh-frame.mjs", "play-overlay.css", "play-overlay.mjs", "play-view.mjs", "play-panel.mjs", "play-seats.mjs", "play-turns.mjs", "play-wire.mjs", "play-xbox.mjs", "play.css", "player-controls.mjs",
+    "private-chat.css", "private-chat.mjs", "profile-appearance.css", "profile-appearance.mjs",
+    "profile-name.mjs", "profile-welcome.mjs", "provider-probe.mjs", "providers.mjs", "relay-settings.mjs",
+    "request-notices.mjs", "room-code.mjs", "room-directory.mjs", "room-files.mjs", "room-hub.mjs",
+    "room-layout.css", "room-microphone.mjs", "room-portraits.mjs", "room-text.mjs", "room-tabs.mjs", "cursor.css",
+    "screen-audio-recovery.mjs", "screen-subscriptions.mjs", "settings-navigation.mjs", "shell.css",
+    "sidebar-width.mjs", "storage-controls.css", "storage-controls.mjs", "stream-codec.mjs",
+    "stream-inspector.mjs", "stream-pcm.mjs", "stream-profile.mjs", "styles.css", "theme.mjs",
+    "transfer-center-model.mjs", "transfer-center.mjs", "transfer-progress.mjs", "update-controls.mjs",
+    "video-stats.mjs", "voice-settings.css", "watch-buffer.mjs", "watch-resume.mjs", "workspace-shell.mjs",
+    "workspace-shortcuts.mjs", "workspace.css", "workspace.mjs"
+  ],
+  "src/renderer/assets": [
+    "Noto-COLRv1.ttf", "boosty-coffee.png", "craftlink.ico", "craftlink.png", "ended.wav", "joined.wav",
+    "message.wav", "ring.wav"
+  ],
+  "src/renderer/assets/tutorials": [
+    "call.en.vtt", "call.jpg", "call.mp4", "call.ru.vtt", "chat.en.vtt", "chat.jpg", "chat.mp4",
+    "chat.ru.vtt", "group.en.vtt", "group.jpg", "group.mp4", "group.ru.vtt", "lan.en.vtt", "lan.jpg",
+    "lan.mp4", "lan.ru.vtt", "library.en.vtt", "library.jpg", "library.mp4", "library.ru.vtt", "play.en.vtt",
+    "play.jpg", "play.mp4", "play.ru.vtt"
+  ],
+  "src/renderer/l10n": [
+    "emoji.json", "en.json"
+  ],
+  "src/renderer/vendor": [
+    "STROPHE-LICENSE.txt", "strophe.mjs"
+  ]
+}

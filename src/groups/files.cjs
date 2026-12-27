@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs/promises');
 const {setTimeout:delay}=require('node:timers/promises');
+const {PREVIOUS_MAX}=require('../files/attachment-meta.cjs');
 const {ShelfStorage,BLOCK,MAX:LIMIT}=require('../files/storage.cjs');
 const {GroupBlobs,entries,validMeta,uuid,MAX,GROUP_MAX,COUNT,invalid}=require('./file-blobs.cjs');
 const {FileWire,lost}=require('../files/file-wire.cjs');
@@ -43,7 +44,7 @@ class GroupFiles{
         if(op==='live-source')this.liveSource(link,a);
         if(op==='list')this.auth(a.group,a.channel,link.card.id);
         return true;
-      });
+      },()=>groups.s.fileBudget);
     this.handoff=new GroupFileHandoff(this);
   }
   start(){this.recovery.retry.clear();this.wake();}
@@ -105,7 +106,7 @@ class GroupFiles{
   // well as replies so that a viewer can protect their own incoming media.
   async mediaSlot(signal){
     const s=this.groups.s,v=s.voiceChannels;
-    const kib=s.library?.streaming?256:s.roomInfo?.()||v?.rooms?.size||v?.local||v?.preparing?512:0;
+    const kib=s.preferFiles===true?0:s.library?.streaming?256:s.roomInfo?.()||v?.rooms?.size||v?.local||v?.preparing?512:0;
     if(!kib){this.nextBlock=0;return;}
     const now=performance.now(),at=Math.max(now,this.nextBlock||0);
     // Reserve room in the RPC timeout for both legs of a relayed download.
@@ -122,6 +123,8 @@ class GroupFiles{
     this.checkLive(t);this.readable(group,channel,person,meta.id);
     const bytes=t.shelf?await t.shelf.readBytes(meta.id,pos,LIVE_BLOCK):
       await this.relay.request(t.link,t.controller.signal,async()=>{
+        const budget=this.groups.s.fileBudget;
+        if(budget?.limit)await budget.wait(Math.min(LIVE_BLOCK,meta.size-pos),t.controller.signal);
         this.readable(group,channel,person,meta.id);
         const value=await this.wire.request(t.link,'live-source',{group,channel,file:meta.id,pos},t.controller.signal);
         return unpack(value,Math.min(LIVE_BLOCK,meta.size-pos));
@@ -153,6 +156,8 @@ class GroupFiles{
   }
   async remoteBlock(task,op,pos,step=BLOCK){
     if(task.live)await this.mediaSlot(task.controller.signal);
+    const budget=this.groups.s.fileBudget;
+    if(budget?.limit)await budget.wait(Math.min(step,task.meta.size-pos),task.controller.signal);
     this.validTask(task);
     if(task.ownerUpload)this.auth(task.group,task.channel,task.author);
     return this.wire.request(task.link,op,{group:task.group,channel:task.channel,file:task.meta.id,pos},task.controller.signal)
@@ -338,13 +343,13 @@ class GroupFiles{
       const size=file.filename?(await fs.stat(file.filename)).size:0;
       if(size>MAX&&!allowedPublisher(own||this.groups.records.get(group)?.view,channel,me))
         throw Error(tr('Только владелец и администраторы могут публиковать большие файлы в этом канале.'));
-      if(size>LIMIT)throw Error(tr('Максимальный размер файла — 64 ГиБ.'));
-      if(size>MAX&&!own&&!link.largeGroupFiles)throw Error(tr('Владельцу группы нужно обновить LINK для больших файлов.'));
-      const m=file.filename?await shelf.offer(file.filename,LIMIT):shelf.memory(file.name,file.bytes);
+      if(size>LIMIT)throw Error(tr('Максимальный размер файла — 256 ГиБ.'));
+      if(size>MAX&&!own&&(!link.largeGroupFiles||size>PREVIOUS_MAX&&!link.extendedFiles))throw Error(tr('Владельцу группы нужно обновить LINK для больших файлов.'));
+      const m=file.filename?await shelf.offerSelection(file.filename,LIMIT,this.io.checks,selection?.draft):shelf.memory(file.name,file.bytes);
       if(generation!==this.generation||this.groups.s.me.id!==me)throw invalid();
       if(m.size>MAX){
         if(!file.filename||typeof caption!=='string'||caption.length>1024)throw invalid();
-        if(own)this.auth(group,channel,me);else if(link!==this.ownerLink(group)||!link.largeGroupFiles)throw lost();
+        if(own)this.auth(group,channel,me);else if(link!==this.ownerLink(group)||!link.largeGroupFiles||m.size>PREVIOUS_MAX&&!link.extendedFiles)throw lost();
         const live={group,channel,meta:m,caption,author:me,ownerUpload:!!own,shelf,link,time:Date.now()};
         live.identity=fileIdentity(await shelf.sources.get(m.id).stat({bigint:true}));
         if(generation!==this.generation||this.groups.s.me.id!==me)throw lost();
@@ -503,7 +508,7 @@ class GroupFiles{
     const g=this.auth(group,channel,person);
     if(op==='live-return'&&l.largeGroupFiles)return this.recovery.acceptReturn(l,a);
     if(op==='list'){
-      const rows=this.listed(g,channel,person,!!l.largeGroupFiles),offset=a.offset??0;
+      const rows=this.listed(g,channel,person,!!l.largeGroupFiles).filter(row=>row.size<=PREVIOUS_MAX||l.extendedFiles),offset=a.offset??0;
       if(!Number.isInteger(offset)||offset<0||offset>rows.length)throw invalid();
       // Long Unicode names and captions must not turn a file-list reply into
       // an oversize control frame and disconnect the entire conversation.

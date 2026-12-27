@@ -29,6 +29,16 @@ async function temp(t){
   const directory=await fs.mkdtemp(path.join(os.tmpdir(),'link-update-test-'));
   t.after(()=>fs.rm(directory,{recursive:true,force:true,maxRetries:8,retryDelay:75}));return directory;
 }
+// Windows file monitors can briefly create a sibling .tmp during renames.
+// Wait only for that transient file, never delete it or filter it out.
+async function settledCache(cache){
+  let entries=await fs.readdir(cache);
+  for(let n=0;n<40&&entries.some(entry=>/\.tmp$/i.test(entry));n++){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    entries=await fs.readdir(cache);
+  }
+  return entries;
+}
 test('Public latest permalink needs one HEAD for a current client and pinned assets for an upgrade',async()=>{
   const calls=[],check=(url,opts)=>{calls.push(url);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual');return published(url,opts);};
   const r=await lookup('0.9.9',check,signal());
@@ -63,6 +73,8 @@ test('online update requires publisher-authenticated metadata and reads only the
   const tampered=Buffer.from(prefix);tampered[35]^=1;
   const invalidHeaders=[
     ()=>new Response(null,{status:404}),()=>response(tampered),()=>response(prefix.subarray(0,100)),()=>response(prefix,total+1),
+    ()=>new Response(new ReadableStream({start(c){c.enqueue(prefix);c.enqueue(Buffer.from('extra'));c.close();}}),
+      {status:206,headers:{'Content-Range':`bytes 0-${prefix.length-1}/${total}`}}),
     ()=>signedPackageResponse('0.20.2',bytes),()=>signedPackageResponse(version,Buffer.from('MZdifferent')),
     ()=>signedPackageResponse(version,bytes,'f'.repeat(64)),()=>Response.redirect('https://untrusted.invalid/package'),
     ()=>new Response(prefix,{status:200}),()=>new Response(prefix,{status:206,headers:{'Content-Range':`bytes 1-${prefix.length}/${total}`}}),
@@ -82,6 +94,147 @@ test('online update requires publisher-authenticated metadata and reads only the
   assert.equal((await lookup('0.9.9',fallback,signal())).release.sha,bigSha);
   assert(cancelled&&reads<=2,'Range-less response must be cancelled after the header, not downloaded');
 });
+// Advance time per HTTPS hop, including the asset redirects GitHub sends in
+// production. Native AbortSignal.timeout is outside the mock timers clock.
+function delayedPublisher(t,delay){
+  t.mock.timers.enable({apis:['setTimeout']});
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    const timer=new AbortController();
+    setTimeout(()=>timer.abort(new DOMException('Deadline','TimeoutError')),ms);
+    return timer.signal;
+  });
+  const cdn='https://release-assets.githubusercontent.com/';
+  const checks=[];
+  function fetcher(url,opts){
+    if(url===feed(version).exe&&opts.method==='GET')return published(url,opts);
+    checks.push(opts.signal);
+    t.mock.timers.tick(delay);
+    opts.signal.throwIfAborted();
+    if(url===latestURL)return published(url,opts);
+    if(url.startsWith(cdn))return published(home+'/'+url.slice(cdn.length),opts);
+    return Response.redirect(cdn+url.slice(home.length+1),302);
+  }
+  return {fetcher,checks};
+}
+test('Seven five-second metadata hops pass on check and on restart before download',async t=>{
+  const directory=await temp(t),{fetcher,checks}=delayedPublisher(t,5000);
+  const make=()=>new UpdateService({directory,cache:path.join(directory,'cache'),current:'0.1.0',
+    allowed:()=>true,supported:true,scheduled:false,changed:()=>{},fetcher});
+  let service=make();
+  try{
+    assert.equal((await service.command({op:'check'})).phase,'available');
+    assert.equal(checks.length,7);assert.equal(service.release.sha,sha);
+    service.close();service=make();
+    assert.equal((await service.command({op:'download'})).phase,'ready');
+    assert.equal(checks.length,14);
+    assert.deepEqual(await fs.readFile(service.staged),bytes);
+    t.mock.timers.tick(100000);
+    assert.ok(checks.every(s=>!s.aborted),'all lookup timers must be cleared on success');
+  }finally{
+    service.close();
+    // Recursive fs.rm caches its retry timer on first use, including on Windows.
+    // Restore the real clock before the fixture cleanup hook can load it.
+    t.mock.timers.reset();
+  }
+});
+test('An individual stalled request times out even with most of the lookup budget left',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let pending;
+  const job=lookup('0.1.0',(_,opts)=>new Promise((resolve,reject)=>{
+    pending=opts.signal;
+    pending.addEventListener('abort',()=>reject(pending.reason),{once:true});
+  }),signal());
+  t.mock.timers.tick(14999);assert.equal(pending.aborted,false);
+  t.mock.timers.tick(1);
+  await assert.rejects(job,{name:'TimeoutError'});
+});
+test('slow response headers and steady metadata progress reset only the idle deadline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {prefix,total}=signedPackagePrefix(version,bytes);
+  const f=feed(version);
+  let step=10000;
+  const fetcher=(url,opts)=>{
+    if(url!==f.sums&&url!==f.offline)return published(url,opts);
+    t.mock.timers.tick(step);
+    opts.signal.throwIfAborted();
+    const body=url===f.sums?Buffer.from(sha+'  '+name+'\n'):prefix;
+    const parts=[body.subarray(0,8),body.subarray(8)];
+    return new Response(new ReadableStream({
+      pull(controller){
+        t.mock.timers.tick(step);
+        opts.signal.throwIfAborted();
+        controller.enqueue(parts.shift());
+        if(!parts.length)controller.close();
+      }
+    },{highWaterMark:0}),url===f.offline?{status:206,headers:{'Content-Range':`bytes 0-${body.length-1}/${total}`}}:{});
+  };
+  assert.equal((await lookup('0.1.0',fetcher,signal())).release.sha,sha);
+  // Six periods of 10s fit. Even a stream of healthy chunks cannot bypass
+  // the total lookup budget when earlier redirects used up the spare time.
+  step=14000;
+  await assert.rejects(lookup('0.1.0',(url,opts)=>{
+    if(url===latestURL)t.mock.timers.tick(10000);
+    return fetcher(url,opts);
+  },signal()),{name:'TimeoutError'});
+});
+test('a stream that does not observe fetch cancellation releases a pending read on timeout and user cancel',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const manual of [false,true]){
+    const controller=new AbortController(),reading=Promise.withResolvers();
+    let cancelled=false,empty=false;
+    const job=lookup('0.1.0',(url,opts)=>url===feed(version).sums?new Response(new ReadableStream({
+      pull(c){
+        if(!empty){
+          empty=true;t.mock.timers.tick(14000);c.enqueue(new Uint8Array());return;
+        }
+        reading.resolve();
+      },
+      cancel(){cancelled=true;}
+    },{highWaterMark:0})):published(url,opts),controller.signal);
+    await reading.promise;
+    if(manual)controller.abort();else t.mock.timers.tick(1000);
+    await assert.rejects(Promise.race([job,new Promise(resolve=>setImmediate(resolve))]),{name:manual?'AbortError':'TimeoutError'});
+    assert(cancelled);
+  }
+});
+test('A stalled signature body on restart keeps the verified-offer partial for retry',async t=>{
+  const directory=await temp(t),cache=path.join(directory,'cache');
+  const options={directory,cache,current:'0.1.0',allowed:()=>true,supported:true,scheduled:false,changed:()=>{}};
+  const first=new UpdateService({...options,fetcher:published});
+  await first.check();first.close();
+  await fs.mkdir(cache);
+  const partial=path.join(cache,'installer-'+sha+'-'+bytes.length+'.part');
+  await fs.writeFile(partial,bytes.subarray(0,7));
+  const reading=Promise.withResolvers();
+  const second=new UpdateService({...options,fetcher:(url,opts)=>{
+    if(url!==feed(version).offline)return published(url,opts);
+    const {prefix,total}=signedPackagePrefix(version,bytes);
+    return new Response(new ReadableStream({
+      start(controller){
+        controller.enqueue(prefix.subarray(0,1));
+        opts.signal.addEventListener('abort',()=>controller.error(opts.signal.reason),{once:true});
+      },
+      pull(){reading.resolve();}
+    }),{status:206,headers:{'Content-Range':`bytes 0-${prefix.length-1}/${total}`}});
+  }});
+  t.mock.timers.enable({apis:['setTimeout']});
+  try{
+    const job=second.command({op:'download'});
+    await reading.promise;
+    t.mock.timers.tick(15000);
+    assert.equal((await job).phase,'waiting');
+  }finally{
+    // Cancel the scheduled retry before switching back to real timers.
+    second.close();
+    t.mock.timers.reset();
+  }
+  assert.deepEqual(await fs.readFile(partial),bytes.subarray(0,7));
+});
+test('The total lookup deadline still applies when every metadata hop is within its own deadline',async t=>{
+  const {fetcher,checks}=delayedPublisher(t,13500);
+  await assert.rejects(lookup('0.1.0',fetcher,signal()),{name:'TimeoutError'});
+  assert.equal(checks.length,7);
+});
 test('Binary retrieves only the bound asset or GitHub release CDN, checks every byte and removes failed downloads',async t=>{
   const cache=await temp(t),{release}=await lookup('0.1.0',published,signal()),cdn='https://release-assets.githubusercontent.com/r/1234?sig=ref';
   const calls=[],progress=[];
@@ -98,10 +251,10 @@ test('Binary retrieves only the bound asset or GitHub release CDN, checks every 
   }
   for(const contents of [bytes.subarray(0,-1),Buffer.alloc(bytes.length,1),Buffer.concat([bytes,bytes])]){
     await assert.rejects(download(release,cache,()=>new Response(contents,{headers:{'Content-Length':String(contents.length)}}),signal()));
-    assert.deepEqual(await fs.readdir(cache),[path.basename(path.dirname(file))]);
+    assert.deepEqual(await settledCache(cache),[path.basename(path.dirname(file))]);
   }
   await assert.rejects(download({...release,sha:'0'.repeat(64)},cache,()=>new Response(bytes),signal()));
-  assert.deepEqual(await fs.readdir(cache),[path.basename(path.dirname(file))]);
+  assert.deepEqual(await settledCache(cache),[path.basename(path.dirname(file))]);
 });
 test('Background checks wait for policy, persist the daily interval and never download',async t=>{
   const directory=await temp(t);let normal=false,calls=0,clock=3*DAY;
@@ -177,6 +330,36 @@ test('A download requested offline from a cached offer resumes after restart bef
   await hub.restore();await ready;
   assert.equal(downloads,1);assert.deepEqual(await fs.readFile(hub.staged),bytes);
 });
+test('a replacement renderer reattaches to the in-flight verified update without another download or install',async t=>{
+  const {watchWindow,releaseWindowSession}=require('../src/main-window.cjs');
+  const directory=await temp(t),handlers=new Map(),fetching=Promise.withResolvers(),resume=Promise.withResolvers();
+  const app=Object.assign(new EventEmitter(),{getVersion:()=>'0.1.0',getPath:()=>directory,isPackaged:false,quit:()=>assert.fail()});
+  const wc=Object.assign(new EventEmitter(),{isDestroyed:()=>false});
+  const win=Object.assign(new EventEmitter(),{webContents:wc,isDestroyed:()=>false});
+  let downloads=0;
+  const updates=registerUpdates({app,handle:(name,fn)=>handlers.set(name,fn),window:()=>win,
+    supported:true,allowed:()=>true,updateBlocker:()=>'',gameRoom:()=>null,changed:()=>{},
+    launcher:()=>assert.fail('no permission to install'),
+    fetcher:async(url,options)=>{
+      if(url===feed(version).exe&&options.method==='GET'){
+        downloads++;fetching.resolve();await resume.promise;
+      }
+      return published(url,options);
+    }});
+  t.after(()=>{win.emit('closed');updates.close();});
+  const request=op=>handlers.get('releases')({op});
+  const restored=Promise.withResolvers();
+  let onLoad;
+  watchWindow({app,window:win,enabled:()=>!updates.launching,observe:()=>{},confirm:()=>false,
+    release:()=>releaseWindowSession({checks:{cancelAll(){}},clearCapture(){},closeRoom(){}}),
+    load:async()=>{onLoad=await request('state');},restored:restored.resolve});
+  assert.equal((await request('check')).phase,'available');
+  const transfer=request('download');await fetching.promise;
+  wc.emit('render-process-gone',{}, {reason:'crashed'});await restored.promise;
+  assert.equal(onLoad.phase,'downloading');resume.resolve();await transfer;
+  assert.equal((await request('state')).phase,'ready');
+  assert.equal(downloads,1);assert.equal(updates.launching,false);
+});
 test('Quitting during native confirmation before the installer starts never launches or resumes an install',async t=>{
   const directory=await temp(t),handlers=new Map();let ctrl;
   ctrl=registerUpdates({handle:(op,cb)=>handlers.set(op,cb),app:{getVersion:()=>'0.1.0',getPath:()=>directory,isPackaged:false,quit:()=>assert.fail()},
@@ -190,7 +373,7 @@ test('Quitting during native confirmation before the installer starts never laun
     supported:true,allowed:()=>true,updateBlocker:()=>'',gameRoom:()=>null,changed:()=>{},fetcher:()=>assert.fail('Unexpected network at restart'),
     launcher:()=>assert.fail('Unexpected install at restart')});
   t.after(()=>restart.close());assert.equal((await op('state')).phase,'available');
-  await assert.rejects(op('install'));assert.deepEqual(await fs.readdir(cache),['personal']);
+  await assert.rejects(op('install'));assert.deepEqual(await settledCache(cache),['personal']);
 });
 test('Windows IPC separates download and consent, refuses newly active sessions, recovers from tamper or launch failure',async t=>{
   const directory=await temp(t),cache=path.join(directory,'update-cache'),handlers=new Map(),launched=[];
@@ -210,16 +393,8 @@ test('Windows IPC separates download and consent, refuses newly active sessions,
   active=false;await op('install');assert.equal(prompts,1);assert.equal(launched.length,0);
   consent=1;beforeAnswer=()=>{active=true;};await assert.rejects(op('install'));assert.equal(launched.length,0);
   active=false;beforeAnswer=()=>{};
-  // Windows file monitors can briefly create a sibling .tmp during renames.
-  // Assert the same exact contents after bounded settling, without deleting
-  // or accepting any unrelated entry, including transient monitor files.
   const cacheEntries=async count=>{
-    let entries;
-    for(let n=0;n<40;n++){
-      entries=await fs.readdir(cache);
-      if(entries.length===count&&entries.every(entry=>/^install-/.test(entry)))break;
-      await new Promise(resolve=>setTimeout(resolve,50));
-    }
+    const entries=await settledCache(cache);
     assert.equal(entries.length,count);assert(entries.every(entry=>/^install-/.test(entry)));return entries;
   };
   const cached=async()=>path.join(cache,(await cacheEntries(1))[0],name);

@@ -1,0 +1,68 @@
+{
+  "repository": "hifihedgehog/HIDMaestro",
+  "tag": "v2.4.2",
+  "commit": "17f87c8c9124943d4c3ca96e86848c240f4d2036",
+  "gitTree": "6316416b325a73ff5ad29943694323e47f5bf23a",
+  "licenses": {
+    "LICENSE": "MIT",
+    "sdk/HIDMaestro.Core/THIRD-PARTY-NOTICES.txt": {
+      "usbip-win2": "BSD-2-Clause",
+      "DsHidMini": "BSD-3-Clause"
+    },
+    "driver/openvr/third_party/openvr/LICENSE": "BSD-3-Clause"
+  },
+  "profiles": {
+    "mouse": {
+      "id": "logitech-usb-optical-mouse",
+      "file": "profiles/logitech/usb-optical-mouse.json"
+    },
+    "keyboard": {
+      "id": "microsoft-wired-keyboard-600",
+      "file": "profiles/microsoft/wired-keyboard-600.json"
+    },
+    "gamepad": {
+      "id": "xbox-360-wired",
+      "file": "profiles/microsoft/xbox-360-wired.json"
+    }
+  },
+  "sha256": {
+    "Directory.Build.props": "8372b63b5427a97338507b7fa4ac1abdecea3e8c14865cb552d3633e646ab691",
+    "LICENSE": "1b637c35922ac7a519d208afb8b45e278597d896f7ff799eff375f0753470790",
+    "README.md": "1ab996f22c61487f881f7444995ded427aef257bf4e89a7351e2673571eefa73",
+    "docs/UNINSTALL.md": "d0bdb2d0b6298c838ac24d137c10e296a58eca2b86591d59cc5b474daeb21fa2",
+    "driver/companion.c": "dab4a3df86b92b205425dd6b9f8ae8b6574460d95c05ab922c73bc74b3333348",
+    "driver/driver.c": "15579c949184fbc458a3be79d90de0e7929d68b34aecba577b25c031028bc90a",
+    "driver/hidmaestro.inf": "2833e51f42e26786cffce0973cf03da95f26b1b206ebf0c46183dcd1e571b459",
+    "driver/hidmaestro_xusb.inf": "8252c4b246e3836b55a56b09f9f074f048ce5e30ce939847053b2b8fc7a49766",
+    "driver/hmswd/hmswd.c": "330b7d96dea8c33d25b091595a288295336dbc308655f050bcc798199dd2f9ea",
+    "driver/openvr/third_party/openvr/LICENSE": "f56ff606104d4ef18e617921a75c73ad73b5a1a1d70c69590c29de16919e04ad",
+    "global.json": "20c93ca7812d0a9825eef71217156f95ab2f4fe5aadfeb22ebc1c24b630018d3",
+    "profiles/logitech/usb-optical-mouse.json": "321561483ddc8b4baa9a8dea48bf1c3629b77714e289e0e4a8acbdc2a2717751",
+    "profiles/microsoft/wired-keyboard-600.json": "2767499f9cee40337433ac38db3c9f9d06d980e552ec3716969e23cd8764dc67",
+    "profiles/microsoft/xbox-360-wired.json": "8b3d8486638a3c1ec4586884cf2fb050166f1b4560133b3d4aefe46d66692051",
+    "scripts/build.cmd": "a7e53367d0a7f05bc41863d8db22add9623f29d5e5f23f56e40b35fbe80f261a",
+    "scripts/build_all.cmd": "38ccc38873821b9ad8b85ec2eb103b933effb62aa797965e11632615fbdde023",
+    "scripts/build_companion.cmd": "9e19f79764e59431c3fcd4c01ddc46462167599bdf7becf192a420d6881a7029",
+    "scripts/build_openvr.cmd": "4daaf5c7d852637f005548a630e148681df74be0c27c9c5460dbcdf59cdfe1e9",
+    "scripts/native_env.cmd": "58d50ac9c4e798c9d61f4c7ec1d6235feb449cb39306f09c23e5fdfd8c389e8a",
+    "scripts/stamp_inf.ps1": "acbef30c21495e3a60ca79ad8b9ac6da33b75dd35dba917093599bf254890449",
+    "sdk/HIDMaestro.Core/HIDMaestro.Core.csproj": "70694bd6ef8f1e5715c846e8cc3c4d4ac0610bf0322f2441f3cb40a6009568bd",
+    "sdk/HIDMaestro.Core/HMBuildInfo.cs": "f4b212be6cbfd32fac732f5e9c11dfb369be29e405bbb2ded6bf8772a661cd60",
+    "sdk/HIDMaestro.Core/HMContext.cs": "0e0ca8b25c10a2a3ee6a47b0e853f271dd605b72625735260259c6d11d207876",
+    "sdk/HIDMaestro.Core/HMController.cs": "ab4897da986fbaca6342fc35a443f1ad9929a12a9fa949872b42e6582787b1d0",
+    "sdk/HIDMaestro.Core/HMDriverInstall.cs": "946903b28e7555d8dde4178262b7bf149f677fe961d21f00b6e2018842f64aae",
+    "sdk/HIDMaestro.Core/HMUninstall.cs": "a2b662442f46136f9effd2cd96c62ef818a333ecef769768ff15853e9a0b2c35",
+    "sdk/HIDMaestro.Core/Internal/BackendSelection.cs": "ac3b2587e9267af7f9ff1be9e5e04d2dc2f0ceb9a79cb3cdf5599585ab156b9f",
+    "sdk/HIDMaestro.Core/Internal/ControllerLease.cs": "0310961e33cd2537d7567cd4ae86205d247fe0e6fa01b22e92973fff36ca038f",
+    "sdk/HIDMaestro.Core/Internal/DeviceOrchestrator.cs": "f967f7e3472083a0294b3b76f0e9994cf3ef7e5994b1187a747887f305eeefc1",
+    "sdk/HIDMaestro.Core/Internal/DriverBuilder.cs": "a98dbf680cc651af7d9c5b54e552fb727684179c51a2cf4159f3d36b0d378e89",
+    "sdk/HIDMaestro.Core/Internal/DriverDeploy.cs": "40906a9c9f8a68823ee15d01fe9348df7250dc9880fa9585b906631dccc23cc1",
+    "sdk/HIDMaestro.Core/Internal/DriverSigningPolicy.cs": "42ae6d69fd62a9765c709ed352aef5203351a877369c3d5b14881aa9213e08de",
+    "sdk/HIDMaestro.Core/Internal/MachineClaims.cs": "328b974caaa9171a10dd61da3ec843b13eb7d136d1d2ae291d62bfbe8238b922",
+    "sdk/HIDMaestro.Core/Internal/OwnerSweep.cs": "304ff75d77c11420f8cf6aa64a3b8e283bab66205ccbdb8b5f4e4d6dcc455135",
+    "sdk/HIDMaestro.Core/Internal/RegistryLedger.cs": "8c39c81ed46dee3fd373a71e0244131fb577d3340eefcf857ec53b61596eb569",
+    "sdk/HIDMaestro.Core/THIRD-PARTY-NOTICES.txt": "5a888aeec7796d64c5071352ca7035e6fc6df94ac46d11300490ddeea244e621",
+    "sdk/HIDMaestro.KernelGen/HIDMaestro.KernelGen.csproj": "e1c68722bbe4d838fd9a743b838f6173aaee81bc16cf9bc394213ec6b74bf630",
+    "sdk/HIDMaestro.KernelGen/KernelGen.targets": "874d29d2d5e157f631c4d09ad1e835a12b57331fe9475e321b2382599df25160"
+  }
+}

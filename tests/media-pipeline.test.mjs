@@ -174,3 +174,21 @@ test('preview fallback keeps the bounded 1.5 second cadence and skips unchanged 
   for(let i=0;i<10;i++)pump.tick();assert.equal(copies,4);
   clock=7500;pump.tick();assert.equal(copies,5);
 });
+
+test('late or future RTCP cannot rewind or poison the last accepted report for this sender',()=>{
+  let history=new Map();
+  const read=(time,feedbackTime,ssrc=sender.ssrc)=>{
+    const video={...sender,ssrc,timestamp:time,remoteId:'remote'};
+    const remote={id:'remote',type:'remote-inbound-rtp',timestamp:feedbackTime,fractionLost:.18};
+    const result=videoSamples(report(video,remote),history);
+    history=result.next;
+    return result.samples[0].fractionLost;
+  };
+  assert.equal(read(1000,995),.18);
+  assert.equal(read(2000,1995),.18);
+  assert.equal(read(3000,1195),null);
+  assert.equal(read(4000,1995),null);
+  assert.equal(read(5000,7100),null);
+  assert.equal(read(6000,5995),.18);
+  assert.equal(read(7000,5995,sender.ssrc+1),.18);
+});

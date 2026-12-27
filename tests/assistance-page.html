@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__NONCE__'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>LINK · isolated document QA</title>
+<main>
+  <button id="request">Ask</button>
+  <button id="reply">Peer agrees</button>
+  <button id="confirm">Owner agrees</button>
+  <button id="stop">Stop</button>
+  <button id="withdraw">Withdraw</button>
+  <button id="edit">Demo edit</button>
+  <button id="stale">Delayed edit</button>
+  <button id="open">Show dialog</button>
+  <button id="leave">Change section</button>
+  <button id="replace">Rebuild worksheet</button>
+  <output id="result"></output>
+  <section id="sheet">
+    <p>LINK</p><p></p><p></p>
+    <svg width="1024" height="256"><circle id="point" r="0" cx="0" cy="0"></circle></svg>
+  </section>
+</main>
+<aside>
+  <button id="popup">Open separate decoy</button>
+  <button id="outside">Outside document</button>
+  <input id="field" value="Local field" autocomplete="off">
+  <input id="secret" type="password" autocomplete="off">
+  <div id="editor" contenteditable="true">Local editor</div>
+</aside>
+<dialog><button id="close">Close</button></dialog>
+<script nonce="__NONCE__">
+'use strict';
+(()=>{
+  // This page is generated only for local tests. No browser bindings to Node.
+  const snapshots=new WeakSet();
+  /* MODEL */
+  const sheet=document.querySelector('#sheet'),lines=[...sheet.querySelectorAll('p')];
+  const replacement=sheet.cloneNode(true);
+  const dot=document.querySelector('#point'),result=document.querySelector('#result');
+  const allowed=new Set(document.querySelectorAll('main > button'));
+  const dialog=document.querySelector('dialog'),initial=location.href;
+  const identity={session:Symbol(),owner:Symbol(),ownerDevice:Symbol(),peer:Symbol(),peerDevice:Symbol(),route:Symbol()};
+  let request=null,grant=null,previous=null;
+  const safeFocus=()=>document.activeElement===document.body||allowed.has(document.activeElement);
+  function read(){
+    if(location.href!==initial||!sheet.isConnected||!sheet.contains(dot)||lines.some(row=>!sheet.contains(row)))return null;
+    const snapshot=Object.freeze({...identity,...owner.selection,kind:'window',role:'owner',authenticated:true,
+      trusted:true,sharing:true,focused:document.hasFocus()&&!document.hidden,peerFocused:true,
+      sensitive:!safeFocus(),system:dialog.open});
+    snapshots.add(snapshot);
+    return snapshot;
+  }
+  function paint(){
+    const view=owner.viewLocal();
+    for(let i=0;i<lines.length;i++){
+      lines[i].textContent=view.lines[i];
+      lines[i].toggleAttribute('data-selected',view.selected===i);
+    }
+    dot.setAttribute('r',view.point?'5':'0');
+    dot.setAttribute('cx',String(view.point?.x??0));
+    dot.setAttribute('cy',String(view.point?.y??0));
+    result.dataset.phase=owner.state().phase;
+    result.dataset.input=String(owner.state().input);
+  }
+  function observe(stop){
+    const controller=new AbortController();
+    const cancel=event=>{
+      if(event.type==='focusin'&&safeFocus())return;
+      stop();
+      result.dataset.reason=event.type;
+      paint();
+    };
+    const watch=(target,type)=>target.addEventListener(type,cancel,{signal:controller.signal});
+    for(const type of ['blur','pagehide','hashchange'])watch(window,type);
+    for(const type of ['focusin','visibilitychange','freeze'])watch(document,type);
+    watch(dialog,'beforetoggle');
+    watch(navigation,'navigate');
+    return ()=>controller.abort();
+  }
+  const {owner,receiver}=trainingDocument(read,observe);
+  const {route}=identity;
+  const actions={
+    request(){result.dataset.reason='';request=owner.requestLocal(route);return !!request;},
+    reply(){return receiver.replyFromPeer(route,request,true);},
+    confirm(){
+      previous=grant;
+      grant=owner.confirmLocal(request);
+      return !!grant&&grant!==previous&&grant!==request;
+    },
+    stop(){owner.stop();return true;},
+    withdraw(){return receiver.replyFromPeer(route,request,false);},
+    edit(){
+      return receiver.receive(route,grant,'[1,"line",1]')&&
+        receiver.receive(route,grant,'[2,"append","Demo LINK"]')&&
+        receiver.receive(route,grant,'[3,"point",512,128]');
+    },
+    stale(){return receiver.receive(route,previous,'[1,"line",2]');},
+    open(){dialog.showModal();return true;},
+    close(){dialog.close();return true;},
+    leave(){location.hash='other';return true;},
+    replace(){sheet.replaceWith(replacement);return true;},
+    popup(){window.open('/other','_blank','popup,noopener,width=480,height=380');return true;}
+  };
+  for(const [id,act] of Object.entries(actions))document.getElementById(id).onclick=e=>{
+    if(!e.isTrusted)return;
+    result.dataset.ok=String(act());
+    paint();
+  };
+  paint();
+})();
+</script>
+</html>

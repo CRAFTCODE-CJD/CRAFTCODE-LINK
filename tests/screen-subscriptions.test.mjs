@@ -156,3 +156,72 @@ test('a canceled local visual change cannot attach to a later generation',async 
   assert.ok(!calls.some(([,track])=>track===screen));
   assert.deepEqual(calls.at(-1),['camera',camera]);
 });
+
+test('direct play suppresses only the duplicate guest screen and restores it on fallback',async t=>{
+  const viewer=new RoomMedia({session:{role:'guest',selfId:'first',hostId:'host'},sendSignal:()=>{},screenSubscriptions:true});
+  t.after(()=>viewer.close());viewer.peers=roster.slice();
+  const {subscriptions:s,first,second,media}=fixture();
+  s.receiveNegotiation(first,{type:'answer',screenSubscription:2,screenView:null});
+  s.receiveNegotiation(second,{type:'answer',screenSubscription:2,screenView:null});
+  const fromHost={id:'host',screenSubscriptions:true};
+  const packet=()=>viewer.screenSubscriptions.control(fromHost);
+  await viewer.setScreenViewer('second');
+  assert(s.receiveControl(first,packet()));
+  assert(s.permits(first,2,'screen'));assert(s.permits(first,2,'system'));
+  await viewer.setScreenViewer('second',true);
+  assert.deepEqual(packet(),{kind:'screen-view-v1',view:view('second'),audioOnly:true});
+  assert(s.receiveControl(first,packet()));
+  assert(!s.permits(first,2,'screen'));assert(s.permits(first,2,'system'));assert(s.permits(first,2,'voice'));
+  assert(s.sourceWanted(second));assert(!s.permits(first,0,'system'));
+  assert(!s.receiveControl(first,packet()));
+  await viewer.setScreenViewer('second',false);
+  assert(s.receiveControl(first,packet()));
+  assert(s.permits(first,2,'screen'));assert(s.permits(first,2,'system'));
+  await viewer.setScreenViewer('second',true);assert(s.receiveControl(first,packet()));
+  media.peers=media.peers.map(p=>p.slot===2?{...p,id:'other'}:p);
+  s.prune();assert.equal(first.screenView,null);assert(!first.screenAudioOnly);
+  assert(!s.receiveControl(first,packet()));assert(!s.permits(first,2,'system'));
+  await viewer.setScreenViewer('host',true);
+  assert.deepEqual(packet(),{kind:'screen-view-v1',view:view('host')});
+  await viewer.setScreenViewer(null,true);
+  assert.deepEqual(packet(),{kind:'screen-view-v1',view:null});
+});
+
+test('a guest cannot widen permissions with the direct video hint',()=>{
+  const {subscriptions:s,first,second,denied}=fixture();
+  s.receiveNegotiation(first,{type:'answer',screenSubscription:2,screenView:view('host')});
+  const request={kind:'screen-view-v1',view:view('second'),audioOnly:true};
+  for(const delta of [{view:null},{view:view('host')},{view:view('first')},{view:{peerId:'second',slot:1}},
+    {audioOnly:1},{audioOnly:false},{extra:'invalid'}]){
+    assert(!s.receiveControl(first,{...request,...delta}));
+    assert(s.permits(first,0,'screen'));assert(!s.permits(first,2,'system'));
+  }
+  denied.add(2);assert(!s.receiveControl(first,request));denied.clear();
+  assert(s.receiveControl(first,request));assert(!s.permits(first,2,'screen'));
+  assert(s.permits(second,0,'screen')); // independent legacy viewer
+  assert(s.channelClosed(first));assert(!first.screenAudioOnly);
+  assert(!s.permits(first,2,'screen'));assert(!s.permits(first,2,'system'));
+});
+
+test('direct-only viewing cuts duplicate encoding at the source, preserving sound and other watchers',()=>{
+  const {subscriptions:s,first,second}=fixture();
+  const {subscriptions:guest,first:fromHost}=fixture(false);
+  guest.receiveNegotiation(fromHost,{type:'offer',screenSubscription:2,screenDemand:true});
+  s.receiveNegotiation(first,{type:'answer',...guest.negotiation(fromHost,'answer')});
+  s.receiveNegotiation(second,{type:'answer',screenSubscription:2,screenView:null});
+  assert(s.receiveControl(second,{kind:'screen-view-v1',view:view('first'),audioOnly:true}));
+  const audio=s.control(first);
+  assert.deepEqual(audio,{kind:'screen-demand-v1',wanted:true,audioOnly:true});
+  assert(guest.receiveControl(fromHost,audio));
+  assert(guest.permits(fromHost,1,'system'));assert(!guest.permits(fromHost,1,'screen'));
+  assert(guest.permits(fromHost,1,'voice'));
+  assert(!guest.receiveControl(fromHost,{...audio,wanted:false}));
+  assert(!guest.receiveControl(fromHost,{...audio,audioOnly:0}));
+  s.selected('first');assert(guest.receiveControl(fromHost,s.control(first)));
+  assert(guest.permits(fromHost,1,'screen'));
+  s.selected(null);first.splitScreenDemand=false;
+  assert.deepEqual(s.control(first),{kind:'screen-demand-v1',wanted:true});
+  first.splitScreenDemand=true;s.channelClosed(second);
+  assert(guest.receiveControl(fromHost,s.control(first)));
+  assert(!guest.permits(fromHost,1,'system')&&!guest.permits(fromHost,1,'screen'));
+});

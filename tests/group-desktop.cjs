@@ -113,6 +113,7 @@ async function run({a,b,open,create,apps}) {
     for (const client of [a,b])await client.page.locator('[data-group-channel="'+first+'"]').click();
     console.log('PASS private channel access, promotion and administrator channel rename.');
 
+    if(process.env.LINK_QA_BATCH==='1')return await require('./batch-attachments-desktop.cjs')({sender:b,recipient:c,owner:a,scope:'group'});
     const bytes = crypto.randomBytes(160*1024+31),name='group-handoff.bin';
     const source=path.join(b.base,name);await fs.writeFile(source,bytes);
     await require('./chat-drop-desktop.cjs').dropFile(b.page,'#groupText',source);

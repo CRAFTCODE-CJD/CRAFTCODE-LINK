@@ -137,8 +137,7 @@ const remote=(p,op,fields={})=>p.evaluate(([op,fields])=>window.craftlink.direct
    await apps[2].evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
    console.log('PASS late camera confirmation denied; hiding recording window ended its device tracks without sending a message');
    const photo=path.resolve(__dirname,'../src/renderer/assets/craftlink.png');
-   await apps[2].evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},photo);
-   await c.click('#chatAttach summary');await c.click('#chatFile');
+   await c.click('#chatAttach summary');await require('./pick-attachments.cjs')(c,'#chatFile',photo);
    const card=chat.locator('.chat-attachment').filter({hasText:'craftlink.png'});await card.getByRole('button',{name:'Скачать'}).click();
    await card.getByRole('button',{name:'Просмотреть'}).click();await a.waitForFunction(()=>document.querySelector('.chat-media-preview img')?.naturalWidth>0);
    if(process.env.LINK_QA_UI_DIR)await a.screenshot({path:path.join(process.env.LINK_QA_UI_DIR,'Chat.png')});
@@ -151,9 +150,8 @@ const remote=(p,op,fields={})=>p.evaluate(([op,fields])=>window.craftlink.direct
    const archive=path.join(root,filename),fd=fs.openSync(archive,'wx');
    try{for(let n=0;n<mib;n++){fs.writeSync(fd,chunk);hash.update(chunk);}}finally{fs.closeSync(fd);}
    const reverse=process.env.LINK_QA_REVERSE==='1',owner=reverse?c:a,recipient=reverse?a:c;
-   await apps[reverse?2:0].evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},archive);
    if(process.env.LINK_QA_INTERRUPT==='1')await owner.evaluate(()=>{window.qaInterrupt=true;});
-   await owner.click('#roomShelf summary');await owner.click('#shelfOffer');await recipient.click('#roomShelf summary');
+   await owner.click('#roomShelf summary');await require('./pick-attachments.cjs')(owner,'#shelfOffer',archive);await recipient.click('#roomShelf summary');
    const digest=hash.digest('hex');
    const row=recipient.locator('#shelfItems .file-row').filter({hasText:filename});
    await row.getByRole('button',{name:'Скачать'}).waitFor();const mediaSample=()=>c.evaluate(async()=>{
@@ -175,8 +173,7 @@ const remote=(p,op,fields={})=>p.evaluate(([op,fields])=>window.craftlink.direct
  }
  const buildPath=path.join(root,'Game-build.zip'),buildBytes=require('node:crypto').randomBytes((process.env.LINK_QA_LARGE==='1'?128:2)*1024*1024+17);
  fs.writeFileSync(buildPath,buildBytes);
- await apps[2].evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},buildPath);
- await c.click('#roomShelf summary');await c.click('#shelfOffer');await c.locator('#shelfItems').getByText('Game-build.zip').waitFor();
+ await c.click('#roomShelf summary');await require('./pick-attachments.cjs')(c,'#shelfOffer',buildPath);await c.locator('#shelfItems').getByText('Game-build.zip').waitFor();
  await a.click('#navGame');await a.fill('#gameTitle','Матч 8 на 8');await a.locator('#gameCreate button').click();
  await c.click('#navGame');
  await c.locator('#gameReturns').getByRole('button',{name:'Попроситься в LAN'}).waitFor();

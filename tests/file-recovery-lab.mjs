@@ -74,3 +74,66 @@ export async function recover(){
     return {bytes:sink.length,resumedAt:offset,started,sha256:hash,withdrawnPartialBytes:partialBytes};
   }finally{unlock();releaseWithdrawn();sender.close();viewer.close();for(const pc of connections)pc.close();}
 }
+
+// Two independent RTCDataChannels with actual backpressure, no IPC or disk.
+export async function relayedPriority(){
+  const files=[],peers=[],errors=[],saved=new Map(),fixture=new Map();
+  const block=24576;
+  for(let i=0;i<4;i++){
+    const source=Uint8Array.from({length:48*block+17+i},(_,n)=>(n*17+(n>>>9)+i)&255);
+    const id=crypto.randomUUID();
+    fixture.set(id,{source,meta:{id,name:'build-'+i+'.bin',size:source.length,sha:await digest(source)}});
+  }
+  function create(selfId,api){
+    const fileset=new RoomFiles({role:selfId==='host'?'host':'guest',selfId,hostId:'host'},api,()=>{},e=>errors.push(String(e)));
+    fileset.preferFiles=true;clearInterval(fileset.timer);files.push(fileset);return fileset;
+  }
+  let reads=0,peak=0,total=0;
+  const author=create('a',async r=>{
+    if(r.op!=='read')return;
+    reads++;total++;peak=Math.max(peak,reads);
+    try{
+      await delay(8);
+      return btoa(String.fromCharCode(...fixture.get(r.id).source.subarray(r.pos,r.pos+block)));
+    }finally{reads--;}
+  });
+  const host=create('host',async r=>{if(r.op!=='clear')throw Error('Host wrote a file');});
+  const guest=create('b',async r=>{
+    if(r.op==='begin'){saved.set(r.meta.id,{bytes:new Uint8Array(r.meta.size),pos:0});return r.meta.id;}
+    if(r.op==='put'){
+      const d=saved.get(r.id);if(r.pos!==d.pos)throw Error('Repeated or missing block');
+      const bytes=Uint8Array.from(atob(r.data),s=>s.charCodeAt(0));
+      d.bytes.set(bytes,r.pos);d.pos+=bytes.length;
+      return {pos:d.pos,done:d.pos===d.bytes.length,path:'saved'};
+    }
+  });
+  async function connect(endpoint){
+    const a=new RTCPeerConnection(),b=new RTCPeerConnection();peers.push(a,b);
+    host.attach(endpoint.self,a.createDataChannel('link-files-v1'));
+    b.ondatachannel=e=>endpoint.attach('host',e.channel);
+    async function describe(pc,sdp){
+      await pc.setLocalDescription(sdp);await until(()=>pc.iceGatheringState==='complete');return pc.localDescription;
+    }
+    await b.setRemoteDescription(await describe(a,await a.createOffer()));
+    await a.setRemoteDescription(await describe(b,await b.createAnswer()));
+    await until(()=>host.bulk.has(endpoint.self)&&endpoint.bulk.has('host'));
+  }
+  try{
+    await Promise.all([connect(author),connect(guest)]);
+    for(const {meta} of fixture.values())author.publish(meta);
+    await until(()=>guest.entries.size===4);
+    if(saved.size||total)throw Error('Read without consent');
+    const start=performance.now();
+    await Promise.all([...guest.entries.values()].map(v=>guest.start(v)));
+    await until(()=>[...fixture.keys()].every(id=>guest.downloads.get(id)?.final));
+    const ms=Math.round(performance.now()-start);
+    let bytes=0;
+    for(const [id,d] of saved){
+      if(await digest(d.bytes)!==fixture.get(id).meta.sha)throw Error('Saved bytes differ');
+      bytes+=d.pos;
+    }
+    if(errors.length||host.requests.size||author.requests.size||total!==196||peak>32)
+      throw Error(JSON.stringify({errors,total,peak}));
+    return {files:saved.size,bytes,ms,reads:total,peak};
+  }finally{for(const shelf of files)shelf.close();for(const peer of peers)peer.close();}
+}

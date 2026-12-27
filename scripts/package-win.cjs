@@ -11,6 +11,8 @@ const crypto = require('node:crypto');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '..');
 const appPackage = require(path.join(root, 'package.json'));
+const packagedTests = ['qa-main.cjs', 'qa-preload.cjs', 'qa-media.html', 'qa-renderer.mjs', 'rtp-local.cjs', 'rtp-evidence.cjs'];
+const packagedDocs = ['README_RU.md', 'README.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'QA_REPORT.md', 'FIRST_START_RU.txt', 'START.cmd', 'TEST-RTP.cmd', 'CHECK-STREAM-AUDIO.cmd', 'WINDOWS_TEST_RU.md', 'FRIENDS_RU.md'];
 
 function argument(name) {
   const index = process.argv.indexOf(name);
@@ -81,10 +83,10 @@ async function copyProductionDependencies(appDirectory,arch) {
 }
 
 // The shipped integrity reader intentionally accepts only hardcoded paths.
-// Refuse to package a new library or play module until the source inventory covers it.
+// Require the source inventory for new game, assistance and diagnostics components.
 async function verifyLibraryInventory(applicationDirectory){
   const known=new Set(require('../src/install-integrity.cjs').integrityComponentNames);
-  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src/renderer',/^(?:library|play(?=[.-])).*\.(?:mjs|css)$/]]){
+  for(const [folder,pattern] of [['src/library',/\.cjs$/],['src/play',/\.cjs$/],['src/assistance',/\.(?:cjs|js|html|css)$/],['src/diagnostic-reports',/\.cjs$/],['src/renderer',/^(?:library|diagnostic-|screen-audio-recovery|help-board|play(?=[.-])).*\.(?:mjs|css)$/]]){
     const files=await fsp.readdir(path.join(applicationDirectory,folder),{recursive:true});
     for(const file of files){
       const name=file.split(path.sep).join('/');
@@ -135,7 +137,7 @@ async function main() {
   const applicationDirectory = path.join(output, 'resources', 'app');
   await fsp.mkdir(applicationDirectory, { recursive: true });
   await fsp.cp(path.join(root, 'src'), path.join(applicationDirectory, 'src'), { recursive: true });
-  require('./build-play.cjs').buildPlay(path.join(applicationDirectory,'bin'),arch);
+  require('./build-play.cjs').buildPlay(path.join(applicationDirectory,'bin'),arch,process.argv.includes('--isolated-playtest'));
   require('./build-wgc.cjs').buildWgc(path.join(applicationDirectory,'bin'),arch);
   require('./build-audio.cjs').buildAudio(path.join(applicationDirectory,'bin'),arch);
   require('./build-game.cjs').buildGame(path.join(applicationDirectory,'bin'),arch);
@@ -143,7 +145,7 @@ async function main() {
   require('./build-route-watch.cjs').buildRouteWatch(path.join(applicationDirectory,'bin'),arch);
   const testDirectory = path.join(applicationDirectory, 'tests');
   await fsp.mkdir(testDirectory);
-  for (const name of ['qa-main.cjs', 'qa-preload.cjs', 'qa-media.html', 'qa-renderer.mjs', 'rtp-local.cjs', 'rtp-evidence.cjs']) {
+  for (const name of packagedTests) {
     await fsp.copyFile(path.join(root, 'tests', name), path.join(testDirectory, name));
   }
   const runtimePackage = { ...appPackage };
@@ -165,7 +167,7 @@ async function main() {
     recursive: true,
     filter: source => !runtimeNotices.has(path.basename(source)),
   });
-  for (const docName of ['README_RU.md', 'README.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'QA_REPORT.md', 'FIRST_START_RU.txt', 'START.cmd', 'TEST-RTP.cmd', 'CHECK-STREAM-AUDIO.cmd', 'WINDOWS_TEST_RU.md', 'FRIENDS_RU.md']) {
+  for (const docName of packagedDocs) {
     const source = path.join(root, docName);
     // Preserve Electron's own LICENSE instead of overwriting it with ours.
     const targetName = docName === 'LICENSE' ? 'CRAFTCODE-LINK-LICENSE.txt' : docName;
@@ -183,7 +185,7 @@ async function main() {
     integrity: await require('../src/install-integrity.cjs').buildIntegrityManifest(output),
     builtAt: new Date().toISOString(),
     signedByCRAFTCODE: false,
-    updateChecks: 'Packaged Windows x64 only: public GitHub release metadata once a day by default after network policy is loaded; adjustable in Help / Updates. Relay-only mode suppresses all GitHub checks. Installer downloads require a user action.',
+    updateChecks: runtimePackage.linkPlaytest ? 'Disabled in isolated Playtest builds.' : 'Packaged Windows x64 only: public GitHub release metadata once a day by default after network policy is loaded; adjustable in Help / Updates. Relay-only mode suppresses all GitHub checks. Installer downloads require a user action.',
     servicesByMode: {manual:[],localFriends:['Selected LAN interface only'],directInternet:['HyperDHT (opt-in)','STUN when enabled',...(require('../src/relay-endpoints.json').relays.length?['Build-configured WSS fallback and temporary TURN']:[])],friends: ['Selected XMPP account provider', 'STUN/TURN announced by that provider'] },
     note: 'Windows capture and WAN connectivity require verification on actual user machines.',
   };
@@ -193,7 +195,7 @@ async function main() {
   process.stdout.write(`Portable application ready: ${output}\nRun CRAFTCODE-LINK.exe; Node.js is not required on the receiving computer.\n`);
 }
 
-module.exports = { verifyAppSource, copyProductionDependencies, verifyLibraryInventory };
+module.exports = { verifyAppSource, copyProductionDependencies, verifyLibraryInventory, packagedTests, packagedDocs };
 
 if (require.main === module) main().catch((error) => {
   process.stderr.write(`Packaging failed: ${error?.message || error}\n`);

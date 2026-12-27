@@ -6,7 +6,7 @@ const {_electron}=require(require.resolve('playwright',{paths:[__dirname,process
 const {localNat}=require('./nat-fixture.cjs');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
- const nat=await localNat(),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'link-buffer-'));let app;
+ const nat=await localNat(),base=fs.realpathSync(os.tmpdir()),tmp=fs.mkdtempSync(path.join(base,'link-buffer-'));let app;
  try{
   const args=[path.join(__dirname,'qa-main.cjs'), '--link-qa-hidden', '--mute-audio', '--no-error-dialogs',
     '--user-data-dir='+path.join(tmp,'profile')];
@@ -28,9 +28,68 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const other=view==='g2'?'g1':'g2';
   const all=Object.keys(pages);assert.equal(all.length,3);
   const switchTiming=process.argv.includes('--switch-timing');
-  await Promise.all(all.map(id=>call(id,'init',nat.port,3,id!=='g2',switchTiming)));
+  const directSound=process.argv.includes('--direct-game');
   const roster=count=>Promise.all(all.slice().sort((a,b)=>(a==='host')-(b==='host')).map(id=>call(id,'roster',count)));
+  if(process.argv.includes('--sound-recovery')){
+    const viewers=[view,other];
+    assert(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().every(w=>{
+      w.webContents.setAudioMuted(true);
+      return !w.isVisible()&&!w.isFocused()&&w.webContents.isAudioMuted();
+    })));
+    await Promise.all(all.map(id=>call(id,'initSoundTest',nat.port)));
+    await roster(3);
+    await Promise.all(viewers.map(async id=>{
+      await pages[id].waitForFunction(()=>window.lab.canObserve(0),null,{timeout:20000});
+      await call(id,'watchSoundTest');
+      await pages[id].waitForFunction(()=>window.lab.soundReady(),null,{timeout:12000});
+    }));
+    const report=()=>Promise.all(viewers.map(id=>call(id,'soundReport')));
+    const baseline=await report();
+    const expected={voice:-12,system:-18,volume:72,voiceGain:81,systemGain:137};
+    function check(row){
+      assert.deepEqual(row.errors,[]);
+      assert(row.sameRtp&&row.sameVoice&&row.playing);
+      assert(row.speech.tone&&row.tone.tone);
+      assert.deepEqual(row.settings,expected);
+      assert(row.peak<=10**(-18/20)+.001);
+    }
+    for(const before of baseline){check(before);assert(before.initial);}
+    const gap=process.argv.includes('--silent-gap'),start=Date.now();
+    assert(await call(view,'pauseSoundTest',gap));
+    await pages[view].waitForFunction(()=>window.lab.soundReady(true),null,{timeout:14000});
+    const recoveredMs=Date.now()-start;
+    await sleep(600);
+    const after=await report();
+    for(const [i,row] of after.entries()){
+      const before=baseline[i],delta=key=>row[key]-before[key];
+      const media=(role,key)=>row.receipt[role][key]-before.receipt[role][key];
+      const measures={interrupted:i===0,recoveredMs:i===0?recoveredMs:null,stats:delta('intervals'),
+        voiceBytes:media('voice','bytes'),systemBytes:media('system','bytes'),screenBytes:media('screen','bytes'),
+        decoded:media('screen','frames'),checks:delta('checks'),voice:delta('voiceTones'),system:delta('systemTones'),
+        paused:delta('pauses'),silent:delta('silentPauses'),peak:row.peak,rms:row.tone.rms,automatic:row.auto};
+      console.log('SOUND',JSON.stringify(measures));
+      check(row);
+      assert(measures.voiceBytes>0&&measures.systemBytes>0&&measures.screenBytes>0&&measures.decoded>0);
+      assert(measures.checks>10&&measures.voice>=measures.checks*.9);
+      assert.equal(row.initial,i===1);
+      assert.equal(row.released,i===0);
+      assert.deepEqual(row.auto,i===0?[true]:[]);
+      if(i===0)assert(measures.stats>=2&&measures.paused>0&&(!gap||measures.silent>=10));
+      else assert(measures.paused===0&&measures.system>=measures.checks*.9);
+    }
+    assert(await call(view,'manualSoundTest'));
+    await sleep(650);
+    const manual=await report();
+    for(const row of manual)check(row);
+    assert(manual[1].initial&&!manual[1].released);
+    for(const result of await Promise.all(all.map(id=>call(id,'finishCall'))))
+      assert.deepEqual(result,{endpoints:0,mixerSources:0,generatedLive:0});
+    console.log('PASS automatic and manual recovery, same RTP tracks, voice and control listener unchanged.');
+    return;
+  }
+  await Promise.all(all.map(id=>call(id,'init',nat.port,3,id!=='g2',switchTiming,undefined,directSound)));
   await roster(2);
+  if(directSound)await call('host','roomSound','g1');
   await pages.host.waitForFunction(async()=>{try{return (await window.lab.stats(1)).screen.frames>10;}catch{return false;}},null,{timeout:45000});
   assert.equal((await call('host','watch','g1',1000)).forwarding,false);
   await pages.host.waitForFunction(()=>window.lab.targets()[0][4]===1000,null,{timeout:30000});
@@ -41,6 +100,42 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   await roster(3);
   assert.equal((await call('host','watch','g1')).forwarding,true);
   assert((await call('host','targets')).every(ts=>ts.every(v=>v===null)));
+  if(directSound){
+    // Exercise the real forwarded SRTP audio. The separate guest video is
+    // tested in play-trio-desktop, so only its first-frame signal is simulated.
+    await call('g2','roomSound','g1');
+    await call('host','roomSound',null);
+    await pages.g2.waitForFunction(async()=>{try{return (await window.lab.stats(1)).screen.frames>30;}catch{return false;}},null,{timeout:30000});
+    const sample=async(label,ms)=>{
+      const row=await call('g2','observe',1,ms);
+      const {system,voice,screen}=row.roles;
+      console.log(label,JSON.stringify({system,voice,videoFrames:screen.frames,audioAgeMs:row.systemMs,samples:row.samples}));
+      assert.deepEqual(row.issues,[]);
+      assert(voice.bytes>0&&system.bytes>0&&row.samples>8&&voice.bufferMs<300);
+      return row;
+    };
+    await call('g2','watch','g1',1000);
+    await sleep(6800);
+    const before=await sample('WATCH',2200);
+    assert(before.roles.system.bufferMs>700&&before.roles.screen.frames>0);
+    assert.equal((await call('g2','roomSound','g1',true)).interactive,true);
+    assert.deepEqual((await call('g2','targets'))[0].slice(3,6),[null,null,0]);
+    let sound;
+    for(let i=1;i<=8;i++){
+      sound=await sample('GAME '+i,2000);
+      if(sound.roles.system.bufferMs<250&&sound.roles.screen.frames===0&&sound.systemMs<650)break;
+    }
+    assert.equal(sound.roles.screen.frames,0);
+    assert(sound.roles.system.bufferMs<250&&sound.systemMs<650);
+    assert.equal((await call('g2','roomSound','g1')).requested,1000);
+    await sleep(6800);
+    const after=await sample('RETURN',2200);
+    assert(after.roles.system.bufferMs>700&&after.roles.screen.frames>0);
+    for(const result of await Promise.all(all.map(id=>call(id,'finishCall'))))
+      assert.deepEqual(result,{endpoints:0,mixerSources:0,generatedLive:0});
+    console.log('PASS guest room sound follows direct game selection and returns to spectator delay.');
+    return;
+  }
   for(const id of ['g1','g2'])await pages[id].waitForFunction(async()=>{try{return (await window.lab.stats(0)).screen.frames>10;}catch{return false;}},null,{timeout:45000});
   await pages.g2.waitForFunction(async()=>{try{return (await window.lab.stats(1)).screen.frames>30;}catch{return false;}});
   await sleep(5000);
@@ -152,5 +247,11 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   await roster(2);assert.equal((await call('host','watch','g1')).forwarding,false);
   await pages.host.waitForFunction(()=>window.lab.targets()[0][4]===1000,null,{timeout:30000});
   console.log('PASS real RTP; viewer controls, untouched voice/second viewer, forwarding guard, switching source and release.',nat.stats());
- }finally{await app?.close().catch(()=>{});nat.close();fs.rmSync(tmp,{recursive:true,force:true});}
+ }finally{
+   await app?.close().catch(()=>{});nat.close();
+   assert.equal(path.dirname(tmp),base);
+   assert.equal(fs.realpathSync(tmp),tmp);
+   assert(!fs.lstatSync(tmp).isSymbolicLink());
+   fs.rmSync(tmp,{recursive:true,force:true,maxRetries:8,retryDelay:100});
+ }
 })().catch(e=>{console.error(e);process.exitCode=1;});

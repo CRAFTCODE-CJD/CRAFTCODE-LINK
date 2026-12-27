@@ -8,6 +8,7 @@ const {repository,donationURL}=require('./project-links.json');
 const home='https://github.com/'+repository;
 const latestURL=home+'/releases/latest';
 const maxSize=512*1024**2;
+const metadataIdleMs=15000,metadataTotalMs=90000;
 const hosts=new Set(['release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com']);
 const unavailable=()=>Error('Не удалось получить выпуск с GitHub. Повторите проверку позже.');
 const invalid=()=>Error('Установщик выпуска не прошёл проверку.');
@@ -57,7 +58,36 @@ async function releaseAsset(url,method,fetcher,signal,headers){
   }
 }
 const positiveLength=value=>typeof value==='string'&&/^[1-9]\d{0,8}$/.test(value)?Number(value):0;
-async function publisherManifest(url,fetcher,signal,key){
+// Bound both the bytes and inactivity of the two metadata streams. A
+// response body may still be waiting on a read when the route disappears.
+async function readMetadata(res,signal,progress,limit,prefixOnly=false){
+  const reader=res.body.getReader(),buffer=Buffer.alloc(limit);
+  const cancel=()=>{reader.cancel().catch(()=>{});};
+  let received=0,overlong=false;
+  signal.addEventListener('abort',cancel,{once:true});
+  try{
+    signal.throwIfAborted();
+    while(!prefixOnly||received<limit){
+      const {done,value}=await reader.read();
+      signal.throwIfAborted();
+      if(done)break;
+      if(!value.byteLength)continue;
+      if(!prefixOnly&&value.byteLength>limit-received){overlong=true;break;}
+      const count=Math.min(value.byteLength,limit-received);
+      buffer.set(value.subarray(0,count),received);received+=count;
+      progress();
+    }
+  }catch(e){
+    signal.throwIfAborted();
+    throw Object.assign(unavailable(),{retryable:true,cause:e});
+  }finally{
+    signal.removeEventListener('abort',cancel);
+    cancel();reader.releaseLock();
+  }
+  if(overlong)throw invalid();
+  return buffer.subarray(0,received);
+}
+async function publisherManifest(url,fetcher,signal,key,progress){
   // The official offline package already has a signed, bounded header. Fetch
   // only that prefix; never download another full installer merely to check
   // its authenticity. Range-less servers are allowed only with a known size.
@@ -73,27 +103,39 @@ async function publisherManifest(url,fetcher,signal,key){
   if(!res.body || total<2 || total>maxSize+headerPrefixBytes || (encoding&&encoding.toLowerCase()!=='identity')){
     await res.body?.cancel();throw invalid();
   }
-  const reader=res.body.getReader(),prefix=Buffer.alloc(expected);
-  let received=0,overlong=false;
-  try{
-    while(received<expected){
-      const {done,value}=await reader.read();
-      if(done)break;
-      if(res.status===206&&value.byteLength>expected-received){overlong=true;break;}
-      const count=Math.min(value.byteLength,expected-received);
-      prefix.set(value.subarray(0,count),received);received+=count;
-    }
-  }catch(e){
-    signal.throwIfAborted();
-    throw Object.assign(unavailable(),{retryable:true,cause:e});
-  }finally{await reader.cancel().catch(()=>{});}
-  if(overlong||received!==expected)throw invalid();
+  const prefix=await readMetadata(res,signal,progress,expected,res.status===200);
+  if(prefix.length!==expected)throw invalid();
   let manifest;
   try{manifest=signedUpdateHeader(prefix,key);}catch{throw invalid();}
   if(total!==manifest.bytes+manifest.offset)throw invalid();
   return manifest;
 }
 async function lookup(current,fetcher,signal,publisherKey){
+  // The tag plus three assets can take seven round trips through GitHub's CDN.
+  // Receiving headers or nonempty chunks renews only the idle timer.
+  // Installer bytes have their own inactivity timer.
+  const deadline=new AbortController();
+  const combined=AbortSignal.any([signal,deadline.signal]);
+  const expire=()=>deadline.abort(new DOMException('Release lookup timed out','TimeoutError'));
+  const total=setTimeout(expire,metadataTotalMs);
+  let hop;
+  const progress=()=>{
+    clearTimeout(hop);
+    hop=setTimeout(expire,metadataIdleMs);
+  };
+  const fetchMetadata=async(url,options)=>{
+    progress();
+    const res=await fetcher(url,options);
+    progress();
+    return res;
+  };
+  try{
+    const result=await readRelease(current,fetchMetadata,combined,publisherKey,progress);
+    combined.throwIfAborted();
+    return result;
+  }finally{clearTimeout(hop);clearTimeout(total);}
+}
+async function readRelease(current,fetcher,signal,publisherKey,progress){
   if(!stableVersion(current))throw unavailable();
   // GitHub's public permalink points directly to the latest stable tag.
   // A current installation needs one HEAD and no release assets or REST quota.
@@ -109,19 +151,9 @@ async function lookup(current,fetcher,signal,publisherKey){
   const assetPrefix=home+'/releases/download/v'+version+'/CRAFTCODE-LINK-'+version;
   const res=await releaseAsset(assetPrefix+'-SHA256SUMS.txt','GET',fetcher,signal);
   if(res.status!==200||!res.body||Number(res.headers.get('content-length'))>8192){await res.body?.cancel();throw invalid();}
-  let size=0;const chunks=[];
-  try{
-    for await(const part of res.body){
-      size+=part.length;if(size>8192)break;
-      chunks.push(part);
-    }
-  }catch(e){
-    signal.throwIfAborted();
-    throw Object.assign(unavailable(),{retryable:true,cause:e});
-  }
-  if(size>8192)throw invalid();
+  const checksums=await readMetadata(res,signal,progress,8192);
   const name=installerName(version);
-  const sums=Buffer.concat(chunks).toString('latin1').split(/\r?\n/);
+  const sums=checksums.toString('latin1').split(/\r?\n/);
   const rows=sums.filter(row=>row.endsWith('  '+name));
   const sha=rows[0]?.slice(0,64);
   if(rows.length!==1 || rows[0]!==sha+'  '+name || !/^[a-f0-9]{64}$/.test(sha))throw invalid();
@@ -130,7 +162,7 @@ async function lookup(current,fetcher,signal,publisherKey){
   await info.body?.cancel();
   const bytes=Number(info.headers.get('content-length'));
   if(info.status!==200||!Number.isSafeInteger(bytes)||bytes<2||bytes>maxSize)throw invalid();
-  const manifest=await publisherManifest(assetPrefix+'-Offline-x64.linkupdate',fetcher,signal,publisherKey);
+  const manifest=await publisherManifest(assetPrefix+'-Offline-x64.linkupdate',fetcher,signal,publisherKey,progress);
   // GitHub checksums support older clients. Our independent publisher key
   // authenticates the same version/size/digest even on the online path.
   if(manifest.version!==version||manifest.name!==name||manifest.sha!==sha||manifest.bytes!==bytes)throw invalid();

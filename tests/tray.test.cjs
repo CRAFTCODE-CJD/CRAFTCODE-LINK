@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { attachTray, reveal } = require('../src/tray.cjs');
 
-function shell(createNotification,canOpenChat) {
+function shell(createNotification,canOpenChat,restoreWindow) {
   const tray = Object.assign(new EventEmitter(), {
     balloons: [], destroyed: false, setToolTip() {}, isDestroyed() { return this.destroyed; },
     setContextMenu(items) { this.menu = items; }, destroy() { this.destroyed = true; },
@@ -19,10 +19,20 @@ function shell(createNotification,canOpenChat) {
   let quitting=false;
   const actions=[];
   const controller=attachTray({window,tray,createNotification,canOpenChat,openChat:(profile,id)=>actions.push([profile,id]),openGame:id=>actions.push(['game',id]),openRequests:source=>actions.push(source),stopSharing:()=>actions.push('stop'),leaveRoom:()=>actions.push('leave'),menu:{buildFromTemplate:items=>items},quit:()=>{quitting=true;},isQuitting:()=>quitting,
-    openUpdates:()=>actions.push('updates'),showUpdateHint:version=>actions.push(['hint',version])});
+    restoreWindow,openUpdates:()=>actions.push('updates'),showUpdateHint:version=>actions.push(['hint',version])});
   const close=()=>{let prevented=false;window.emit('close',{preventDefault(){prevented=true;}});return prevented;};
   return {tray,window,controller,close,actions};
 }
+test('restore command opens a native confirmation even if the hidden renderer cannot respond',()=>{
+  let prompts=0;
+  const {tray,window,controller,close,actions}=shell(null,null,()=>prompts++);
+  for(const connected of [false,true]){
+    controller.setCall(connected,connected);close();
+    tray.menu.find(item=>item.label==='Восстановить окно…').click();
+    assert(window.visible&&window.focused);
+  }
+  assert.equal(prompts,2);assert.deepEqual(actions,[]);
+});
 test('close hides the window, explains background capture once and tray click restores it',()=>{
  const {window,tray,close}=shell();
  assert.ok(close());assert.equal(window.visible,false);assert.equal(tray.balloons.length,1);

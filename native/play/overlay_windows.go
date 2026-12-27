@@ -110,6 +110,17 @@ func watchOverlay(game surface, reader *bufio.Reader) string {
 			ok, _, _ := bounds.Call(uintptr(game.owner.Window), uintptr(unsafe.Pointer(&r)))
 			if ok != 0 && game.active() {
 				state = fmt.Sprintf("active %d %d %d %d", r.left, r.top, r.right-r.left, r.bottom-r.top)
+				// The click-through cursor follows the same cropped client area
+				// or visible DWM frame as the selected local capture. Neither
+				// these rectangles nor desktop coordinates travel over the wire.
+				hwnd := uintptr(game.owner.Window)
+				frame, x, y, visible := windowsMetrics.frame(hwnd)
+				client, read := windowsMetrics.client(hwnd)
+				if visible && read && validClient(client) && frame.right > frame.left && frame.bottom > frame.top {
+					state = fmt.Sprintf("active %d %d %d %d %d %d %d %d",
+						frame.left, frame.top, frame.right-frame.left, frame.bottom-frame.top,
+						x, y, client.right, client.bottom)
+				}
 			}
 		}
 		if state != last || (active && time.Now().After(heartbeat)) {

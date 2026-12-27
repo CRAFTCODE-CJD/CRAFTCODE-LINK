@@ -1,0 +1,51 @@
+#pref-diagnostics {container-type:inline-size}
+#pref-diagnostics .diagnostic-card {
+  margin-block:16px 10px;padding:18px;border:1px solid var(--border);border-radius:16px;
+  background:linear-gradient(115deg,var(--panel-tint),var(--panel));
+}
+#pref-diagnostics .diagnostic-card[data-recording] {border-color:color-mix(in srgb,var(--danger) 55%,var(--border))}
+.diagnostic-header,.diagnostic-actions,#diagnosticMark {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.diagnostic-header {justify-content:space-between}
+.diagnostic-header>div {display:grid;gap:4px}
+#diagnosticPhase {display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+#diagnosticPhase::before,#diagnosticTab[data-recording]::after,#settingsBtn[data-recording]::after {
+  content:"";display:block;width:8px;height:8px;flex:none;border-radius:50%;background:var(--danger);
+}
+#diagnosticCard:not([data-recording]) #diagnosticPhase::before {background:var(--muted)}
+#diagnosticCard[data-recording] #diagnosticPhase {color:var(--text)}
+#diagnosticTab[data-recording]::after {margin-inline-start:auto}
+#settingsBtn[data-recording] {position:relative}
+#settingsBtn[data-recording]::after {position:absolute;top:3px;right:3px;box-shadow:0 0 0 2px var(--panel)}
+#diagnosticDuration {font:600 30px/1.2 var(--font);font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+#pref-diagnostics .button {white-space:normal;line-height:1.35;min-width:0;max-width:100%;height:auto;overflow-wrap:anywhere}
+.diagnostic-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,108px),1fr));gap:10px;margin:15px 0 0;padding:13px 0;border-top:1px solid var(--border-soft)}
+.diagnostic-stats dt {font-size:12px;color:var(--muted)}
+.diagnostic-stats dd {margin:4px 0 0;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#diagnosticMark {align-items:end;margin:0 0 14px}
+#diagnosticMark .field {flex:1 1 190px;min-width:0;margin:0}
+#diagnosticKind {width:100%;min-width:0}
+#diagnosticActivity {margin:0 0 14px;padding-top:10px;border-top:1px solid var(--border-soft);font-size:13px}
+#diagnosticActivity>div:not([hidden]) {display:grid;grid-template-columns:125px minmax(0,1fr);gap:4px 12px;padding:4px 0}
+#diagnosticActivity dt {color:var(--muted)}
+#diagnosticActivity dd {margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#diagnosticFirstIssue,#diagnosticLastIssue {font-weight:600}
+#diagnosticPrivacy {margin:0}
+#settingsDialog #diagnosticMessage.diagnostic-warning {color:var(--warning)}
+#diagnosticMessage {margin:12px 0}
+.diagnostic-actions {margin-top:12px}
+#diagnosticClear {border-color:transparent;background:transparent;color:var(--danger)}
+#diagnosticClear:hover {background:color-mix(in srgb,var(--danger) 9%,transparent)}
+.diagnostic-explanation {border-top:1px solid var(--border-soft);margin-top:18px;padding:14px 0}
+.diagnostic-explanation summary {cursor:pointer;font-size:14px;font-weight:600}
+.diagnostic-explanation .field-help {margin:10px 0 0}
+@container (max-width:415px) {
+  #diagnosticActivity>div:not([hidden]) {grid-template-columns:minmax(0,1fr)}
+  #pref-diagnostics .diagnostic-card {padding:14px}
+  .diagnostic-header>div {display:flex;justify-content:space-between;align-items:center;width:100%}
+  #diagnosticDuration {font-size:23px}
+  #pref-diagnostics .button {width:100%}
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root:not(.reduce-motion) #diagnosticCard[data-recording] #diagnosticPhase::before {animation:diagnostic-pulse 2.4s ease-in-out infinite}
+}
+@keyframes diagnostic-pulse {50% {box-shadow:0 0 0 4px color-mix(in srgb,var(--danger) 18%,transparent)}}

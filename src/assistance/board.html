@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LINK</title>
+  <link rel="stylesheet" href="board.css">
+  <script defer src="board.js"></script>
+</head>
+<body data-phase="connecting">
+  <header>
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="3.5" width="19" height="14" rx="3"/>
+      <path d="M8 21h8m-4-3v3M6.5 8h7m-7 4h4m3-1 5 1.5-2 1-1 2z"/>
+    </svg>
+    <div class="identity">
+      <h1 id="boardTitle"></h1>
+      <p id="peer" hidden><span id="peerLabel"></span> <bdi id="peerName"></bdi></p>
+    </div>
+    <div id="status" role="status"></div>
+  </header>
+  <main>
+    <section id="gate" aria-labelledby="gateTitle" aria-live="polite">
+      <svg class="badge" viewBox="0 0 80 80" aria-hidden="true">
+        <circle cx="40" cy="40" r="37"/>
+        <path d="M40 17c7 5 13 7 19 8v14c0 11-7 19-19 25-12-6-19-14-19-25V25c6-1 12-3 19-8Z"/>
+        <path class="check" d="m31 40 6 6 12-13"/>
+      </svg>
+      <h2 id="gateTitle"></h2>
+      <p id="scope"></p>
+      <button id="accept" class="primary" type="button" hidden></button>
+      <button id="confirm" class="primary" type="button" hidden></button>
+    </section>
+    <section id="work" aria-labelledby="notesTitle" hidden>
+      <div class="section-head">
+        <h2 id="notesTitle"></h2>
+        <span id="roleLabel"></span>
+      </div>
+      <div id="lines" role="group" aria-labelledby="notesTitle">
+        <button id="line0" type="button"><span>01</span><bdi></bdi></button>
+        <button id="line1" type="button"><span>02</span><bdi></bdi></button>
+        <button id="line2" type="button"><span>03</span><bdi></bdi></button>
+      </div>
+      <div id="editor" hidden>
+        <div class="write">
+          <input id="text" type="text" aria-describedby="feedback count" autocomplete="off" spellcheck="false" autocapitalize="off" disabled>
+          <button type="button" class="primary" id="append" disabled></button>
+        </div>
+        <div class="hint"><span id="feedback" role="status"></span><span id="count"></span></div>
+      </div>
+      <div class="section-head">
+        <h2 id="markTitle"></h2>
+        <span id="markHint"></span>
+      </div>
+      <button id="point" type="button" aria-labelledby="markTitle" aria-describedby="markHint coordinates">
+        <svg id="map" aria-hidden="true">
+          <g id="marker">
+            <line id="vertical" y1="0" y2="100%"/>
+            <line id="horizontal" x1="0" x2="100%"/>
+            <circle r="12"/><circle r="5"/>
+          </g>
+        </svg>
+        <span id="coordinates" aria-live="polite"></span>
+      </button>
+    </section>
+  </main>
+  <footer>
+    <svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg>
+    <p id="privacy"></p>
+    <button id="stop" type="button" aria-keyshortcuts="Escape"><span id="stopLabel"></span><kbd>Esc</kbd></button>
+  </footer>
+</body>
+</html>

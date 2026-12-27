@@ -14,6 +14,14 @@ module.exports=async({a,b})=>{
   await receiver.locator('#transferRail').focus();await receiver.keyboard.press('Enter');
   const center=receiver.locator('#transferCenter');await center.waitFor({state:'visible'});
   assert.equal(await center.locator('h2').innerText(),'Передачи файлов');
+  const priority=center.getByRole('switch',{name:'Приоритет файлов'});
+  assert.equal(await priority.isChecked(),false);
+  await priority.focus();await receiver.keyboard.press('Space');
+  await receiver.waitForFunction(()=>JSON.parse(localStorage.getItem('craftlink.settings.v1')).preferFiles===true);
+  assert(await priority.isChecked());
+  const cap=center.getByRole('combobox',{name:'Общий лимит скорости'});
+  await cap.selectOption('1');
+  await receiver.waitForFunction(()=>document.querySelector('#storageFileLimit').value==='1'&&JSON.parse(localStorage.getItem('craftlink.settings.v1')).chatFileLimit===1);
   await sender.waitForFunction(()=>!document.querySelector('#dmFile').disabled);
   await sender.evaluate(()=>{const pick=document.createElement('input');pick.id='transferQaFile';pick.type='file';document.body.append(pick);});
   await sender.locator('#transferQaFile').setInputFiles(source);
@@ -26,6 +34,7 @@ module.exports=async({a,b})=>{
   await row.getByRole('button',{name:'Скачать',exact:true}).waitFor();
   const downloads=path.join(b.base,'Downloads');assert.deepEqual(await fs.readdir(downloads),[],'no automatic save on receiving an offer');
   // The receiving client never opened the private conversation.
+  const started=performance.now();
   await row.getByRole('button',{name:'Скачать',exact:true}).click();
   await center.getByRole('button',{name:/Активные передачи · 1/}).waitFor();
   await center.getByRole('button',{name:/Активные передачи/}).click();
@@ -33,6 +42,7 @@ module.exports=async({a,b})=>{
   assert.match(await row.locator('.transfer-detail').innerText(),/%/);
   await screenshot('active-ru');
   await center.getByRole('button',{name:/Завершённые · 1/}).waitFor({timeout:60000});
+  assert(performance.now()-started>2500,'3 MiB must respect the 1 MiB/s cap');
   await center.getByRole('button',{name:/Завершённые/}).click();
   await row.getByRole('button',{name:'Показать в папке',exact:true}).waitFor();
   assert.match(await row.locator('.transfer-state').innerText(),/Сохранено/);
@@ -51,6 +61,14 @@ module.exports=async({a,b})=>{
   await receiver.waitForFunction(()=>document.documentElement.lang==='en'&&!!document.querySelector('#transferRail'));
   await receiver.locator('#transferRail').focus();await receiver.keyboard.press('Enter');
   await center.waitFor({state:'visible'});assert.equal(await center.locator('h2').innerText(),'File transfers');
+  const savedPriority=center.getByRole('switch',{name:'Prioritize files'});
+  assert(await savedPriority.isChecked(),'priority survives reload and language change');
+  const savedLimit=center.getByRole('combobox',{name:'Shared speed limit'});
+  assert.equal(await savedLimit.inputValue(),'1');
+  await savedLimit.selectOption('0');
+  await receiver.waitForFunction(()=>document.querySelector('#storageFileLimit').value==='0'&&JSON.parse(localStorage.getItem('craftlink.settings.v1')).chatFileLimit===0);
+  await savedPriority.click();
+  await receiver.waitForFunction(()=>JSON.parse(localStorage.getItem('craftlink.settings.v1')).preferFiles===false);
   await row.getByRole('button',{name:'Show in folder',exact:true}).waitFor();
   const narrow=await center.boundingBox();assert(narrow&&narrow.x+narrow.width<=800);
   await screenshot('completed-narrow-en');

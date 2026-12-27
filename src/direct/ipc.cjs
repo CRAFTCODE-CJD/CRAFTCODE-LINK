@@ -8,7 +8,7 @@ const {DirectService}=require('./service.cjs');
 const {ProfileStore}=require('./identity.cjs');
 const {chatCommand}=require('./personal-chats.cjs');
 const {CameraConsent,promptCamera}=require('../files/camera-consent.cjs');
-function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ring,clearChatNotice,journal,downloads=()=>app.getPath('downloads'),downloadRoots=()=>[downloads()],
+function directIPC({handle,window,emit,checks,room,roomToken,openRoom,closeRoom,busy,ring,clearChatNotice,journal,downloads=()=>app.getPath('downloads'),downloadRoots=()=>[downloads()],
   cleanupDownloads=()=>journal?.()?.discardAll(downloadRoots())??{pendingDownloads:0,unverifiedPartials:false}}){
   const lanCamera=new CameraConsent();
   let service,locked=false,directRoom=false,strict=true,dnd=false,paused=false,switching=false;
@@ -28,10 +28,37 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     return staged===item && roomToken()===item.previous && service?.pendingLive(item.call);
   }
   let policyReady=false;
+  const boardWindow=require('../assistance/window.cjs');
+  const board=require('../assistance/controller.cjs').boardController({
+    current:()=>policyReady&&directRoom&&!switching&&!paused&&!strict?service?.board:null,
+    lang:()=>require('../native-language.cjs').current,
+    show:args=>boardWindow.showBoard(window(),args),
+    notify:()=>emit({type:'board-updated'})
+  });
+  // This bridge is only for the room card. The invitation must be current
+  // and a local user must have brought LINK to the foreground to open it.
+  handle('help-board',raw=>{
+    if(!['status','cancel'].includes(raw?.op)&&!boardWindow.foreground(window()))return null;
+    return board.command(raw);
+  });
+  let preferFiles=false;
+  const {ChatBandwidth}=require('../files/chat-bandwidth.cjs');
+  const fileBudget=new ChatBandwidth();
+  handle('chat-file-limit',value=>fileBudget.set(value));
+  handle('room-file-pace',bytes=>{
+    if(!Number.isSafeInteger(bytes)||bytes<1||bytes>1024*1024)throw Error(tr('Некорректная команда.'));
+    return fileBudget.wait(bytes);
+  });
+  handle('file-priority',value=>{
+    if(typeof value!=='boolean')throw Error(tr('Некорректная команда.'));
+    preferFiles=value;
+    if(service)service.preferFiles=value;
+    return value;
+  });
   const get=()=>{
     if(service)return service;
-    service=new DirectService({store:new ProfileStore(app.getPath('userData'),safeStorage),
-      attachmentIO:{downloads,downloadRoots,journal,
+    service=new DirectService({boardChanged:board.changed,store:new ProfileStore(app.getPath('userData'),safeStorage),
+      attachmentIO:{downloads,downloadRoots,journal,checks,
         async choose(){
           const picked=await dialog.showOpenDialog(window(),{title:tr('Поделиться файлом'),properties:['openFile']});
           return !picked.canceled && picked.filePaths[0];
@@ -71,6 +98,8 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
     });
     service.strict=strict;service.dnd=dnd;
     if(strict && service.profile && (service.profile.dht||service.profile.lan))service.save({...service.profile,dht:false,lan:''});
+    service.preferFiles=preferFiles;
+    service.fileBudget=fileBudget;
     service.paused=paused;service.start();return service;
   };
   require('../library/ipc.cjs').libraryIPC(handle,()=>policyReady&&!switching&&!paused?service?.library:null,window);
@@ -97,7 +126,7 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       strict=raw.strict!==false;
       if(typeof raw.dnd==='boolean')dnd=raw.dnd;
       if(service){
-        if(strict)service.voiceChannels.close();
+        if(strict){service.clearPlayAdmissions();board.clear();service.voiceChannels.close();}
         service.strict=strict;service.dnd=dnd;
         if(strict){
           service.peerMedia.close();
@@ -397,13 +426,19 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       if(target.type==='group')return s.groups.files.offer(target.group,target.channel,selection,caption);
       throw Error(tr('Некорректная команда.'));
     },
+    playPairs:()=>directRoom&&!switching&&!paused&&!strict&&!locked?service?.playPairs:null,
+    // Reuse the board's live two-friend binding and its local revocation
+    // ticket. Reading its status neither opens a board nor grants access.
+    assistancePair:()=>policyReady&&directRoom&&!switching&&!paused&&!strict&&!locked?service?.board?.status():null,
     playRoute:peer=>directRoom?service?.roomControlRoute(peer):null,
-    playLobby(){
+    mayRestorePlay:scope=>!!(policyReady&&directRoom&&!switching&&!paused&&!strict&&service?.mayRestorePlay(scope)),
+    playLobby(delegated=false){
       const s=service,token=roomToken(),profile=s?.me?.id;
       function current(){
         const info=room();
         return !!token&&token===roomToken()&&s===service&&profile&&profile===s?.me?.id&&directRoom&&
-          !locked&&!switching&&!strict&&!paused&&s.publishRoom&&info?.role==='host'&&info.invite&&!info.groupVoice;
+          !locked&&!switching&&!strict&&!paused&&info&&!info.groupVoice&&
+          (delegated?info.role==='guest'&&!!s.roomControlRoute(info.hostId):s.publishRoom&&info.role==='host'&&info.invite);
       }
       if(!current())return null;
       function roster(){
@@ -412,6 +447,10 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
         for(const peer of room().peers||[]){
           const card=s.roomControlRoute(peer.id)?.link.card;
           if(card){joined.add(card.id);names.set(peer.id,s.contact(card.id)?.name||peer.name);}
+        }
+        if(delegated){
+          for(const scope of s.playPairs?.list()||[])names.set(scope.peer,scope.name);
+          return {names,friends:[],busy:false,canInvite:false};
         }
         const friends=s.hidden?[]:s.profile.friends.filter(f=>f.state==='friend'&&!s.blocked(f.id)&&
           !joined.has(f.id)&&s.linksTo(f.id).some(link=>link.contactStatus!=='offline')).map(f=>({id:f.id,name:f.name}));
@@ -436,6 +475,6 @@ function directIPC({handle,window,emit,room,roomToken,openRoom,closeRoom,busy,ri
       await Promise.allSettled([...service.game.files.work]);
     },
     canOpenChat:(profile,id)=>!!(service?.me?.id===profile && !service.paused && service.chats.friend(id) && service.chats.summary(service.contact(id)).unread),
-    joinedPeer:(port,invite,id,address)=>service?.joinedPeer(port,invite,id,address),leftByChoice:(port,invite,address)=>service?.leftByChoice(port,invite,address),endGame:()=>{if(service){service.game.invitations.clear();service.game.leave();}},stop:()=>{discardVoice();discardSwitch();return service?.stop();},presence:()=>{service?.peerMedia.reconcile();service?.announceRooms();},clear:preserve=>{if(voiceSwitch&&voiceSwitch!==preserve)discardVoice();if(staged && staged!==preserve)discardSwitch();directRoom=false;if(service){const mediaClosed=service.peerMedia.close();service.publishRoom=false;service.guestAppearance=null;service.audience={mode:'friends',ids:new Set()};service.announceRooms();service.grants.clear();service.returning.clear();service.tunnels.clear();return mediaClosed;}},get active(){return directRoom;}};
+    joinedPeer:(port,invite,id,address)=>service?.joinedPeer(port,invite,id,address),leftByChoice:(port,invite,address)=>service?.leftByChoice(port,invite,address),endGame:()=>{if(service){service.game.invitations.clear();service.game.leave();}},stop:()=>{board.clear();discardVoice();discardSwitch();return service?.stop();},closeBoard:()=>board.clear(),presence:()=>{service?.board.reconcile();service?.peerMedia.reconcile();service?.announceRooms();},clear:preserve=>{board.clear();if(voiceSwitch&&voiceSwitch!==preserve)discardVoice();if(staged && staged!==preserve)discardSwitch();directRoom=false;if(service){const mediaClosed=service.peerMedia.close();service.publishRoom=false;service.guestAppearance=null;service.audience={mode:'friends',ids:new Set()};service.announceRooms();service.grants.clear();service.returning.clear();service.tunnels.clear();return mediaClosed;}},get active(){return directRoom;}};
 }
 module.exports={directIPC};

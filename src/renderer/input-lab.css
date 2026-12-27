@@ -106,6 +106,11 @@
 #inputDrawing .di-key:is(.editing,:hover)>:is(path,rect,circle):first-of-type:not(.symbol-stroke) {stroke:#82f6db;stroke-width:2.5}
 #inputDrawing .di-key.editing {filter:drop-shadow(0 0 6px #77fde2a0)}
 #playMini:not([hidden]) {display:block;position:absolute;z-index:8;pointer-events:none;bottom:clamp(54px,8%,90px);left:2%;width:clamp(112px,17%,214px);opacity:.90;padding:5px;border-radius:14px;background:#07101b85}
+/* Follow a wrapped or pinned player bar without measuring the game surface on every frame. */
+#streamStage:not(.controls-asleep) #playMini:not([hidden]) {
+  bottom:88px;
+  bottom:calc(anchor(--player-controls top, 78px) + 10px);
+}
 #playMini .pad-figure {filter:none}
 #playMini .di-key[data-on] {filter:none}
 #playMini .di-key[data-on]>circle:first-of-type {stroke:#fff;stroke-width:3}
@@ -140,6 +145,8 @@
 .di-key .texture {opacity:.55;pointer-events:none}
 .di-key[data-on] .texture {opacity:.13}
 #inputDrawing [data-callout] {cursor:pointer}
+#inputDrawing .stick-caption[data-editable] {cursor:pointer;pointer-events:all}
+#inputDrawing .stick-caption[data-editable]:hover {fill:#78efcf}
 #inputDrawing [data-callout] .leader {pointer-events:none}
 #inputDrawing [data-empty] .assignment {fill:#96aabc;font-size:16px;font-weight:450}
 #inputDrawing [data-disabled] {pointer-events:none;opacity:.5}

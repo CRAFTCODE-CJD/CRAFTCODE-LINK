@@ -1,8 +1,7 @@
 import {tr} from './locale.mjs';
-import {bindChatTools} from './chat-record.mjs';
 import {mediaPresentation} from './chat-player.mjs';
 const LIMIT=8*1024**2;
-export function chatComposer({$,room,onError,inputChanged,micDevice}){
+export function chatComposer({$,room,onError,micDevice}){
   let active=null;
   const dialog=$('clipDialog'),display=$('clipDisplay'),status=$('clipStatus'),send=$('clipSend'),stop=$('clipStop');
   function release(s){
@@ -105,7 +104,5 @@ export function chatComposer({$,room,onError,inputChanged,micDevice}){
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCapture();});
   stop.onclick=()=>{if(active?.recorder?.state==='recording')active.recorder.stop();};
   $('clipClose').onclick=clear;dialog.addEventListener('cancel',e=>{e.preventDefault();clear();});
-  const roomRecord=bindChatTools({$,prefix:'chat',form:$('chatForm'),input:$('chatInput'),record:kind=>record(kind),
-    offer:()=>room()?.offer(),onError,onInput:inputChanged});
-  return {clear,clearFor(context,recordOnly=false){if(active&&(active.shelf.context||'room')===context&&(!recordOnly||active.capturing!==undefined))clear();},roomRecord,view,record,stopCapture};
+  return {clear,clearFor(context,recordOnly=false){if(active&&(active.shelf.context||'room')===context&&(!recordOnly||active.capturing!==undefined))clear();},view,record,stopCapture};
 }

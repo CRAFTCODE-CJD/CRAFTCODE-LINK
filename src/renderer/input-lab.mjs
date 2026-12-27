@@ -3,6 +3,7 @@ import {controllerFigure,controlLabels,extraButton,keyboardFigure,modelFor,model
 // A local, visible, opt-in diagram. Never listen to typing outside the modal.
 // The test has no IPC, no keyboard history and no handle to a device on the host.
 import {inputEditor} from './input-editor.mjs';
+import {hasRightStick} from './input-profiles.mjs';
 export function inputLab($,t,profiles){
   const editor=inputEditor($,t,profiles);
   let fixedMode;
@@ -37,10 +38,11 @@ export function inputLab($,t,profiles){
   function showModel(p){
     const type=model.value==='auto'?modelFor(p):model.value;
     const raw=!!p&&p.mapping!=='standard';
-    if(lastStyle!==type+raw){
-      lastStyle=type+raw;
+    const dual=!p||hasRightStick(p);
+    if(lastStyle!==type+raw+dual){
+      lastStyle=type+raw+dual;
       updatePad=controllerFigure(stage,type,{read:editor.read,stick:t('L  ·  Движение','L  ·  Movement')});
-      editor.device(type,raw);
+      editor.device(type,raw,dual);
     }
     const status=p?models[type]+(p.mapping==='standard'?'':t(' · номера кнопок',' · raw IDs')):
       t('Подключите геймпад и нажмите кнопку','Connect a controller and press a button');

@@ -3,6 +3,7 @@ const complete=new Set(['sent','saved','published']);
 const failed=new Set(['failed','cancelled','disk-full','update-required']);
 const pending=new Set(['queued','offered','offline']);
 const scopes=new Set(['dm','lan','group','room','library']);
+const rank=row=>active.has(row.status)?2:row.scope==='lan'&&row.direction==='out'&&row.actions?.includes('withdraw')?1:0;
 export const transferCategory=status=>active.has(status)?'active':complete.has(status)?'complete':failed.has(status)?'failed':pending.has(status)?'pending':null;
 export function transferKey(row){return JSON.stringify([row.scope,row.contact||row.room||row.group||'',row.channel||'',row.id]);}
 export function mergeTransfers(direct,room){
@@ -11,7 +12,7 @@ export function mergeTransfers(direct,room){
     if(!item||!scopes.has(item.scope)||!transferCategory(item.status)||typeof item.name!=='string'||!Number.isSafeInteger(item.size)||item.size<0)continue;
     rows.set(transferKey(item),item);
   }
-  return [...rows.values()].sort((a,b)=>Number(active.has(b.status))-Number(active.has(a.status))||(b.time||0)-(a.time||0)).slice(0,240);
+  return [...rows.values()].sort((a,b)=>rank(b)-rank(a)||(b.time||0)-(a.time||0)).slice(0,240);
 }
 export function remainingSeconds(row){
   if(!['receiving','sending'].includes(row.status)||!Number.isFinite(row.rate)||row.rate<=0||row.done>=row.size)return null;

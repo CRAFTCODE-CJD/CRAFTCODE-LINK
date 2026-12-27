@@ -48,7 +48,8 @@ export function bindSettingsNavigation($){
   }
   function openMatch(item){
     if(!item)return;
-    const {button,el}=item;
+    const {button}=item;
+    const el=item.el.dataset.prefFocus?$(item.el.dataset.prefFocus):item.el;
     reset();button.click();
     // Reveal the section containing the result, without activating the setting itself.
     for(let parent=el.parentElement;parent&&parent!==dialog;parent=parent.parentElement){

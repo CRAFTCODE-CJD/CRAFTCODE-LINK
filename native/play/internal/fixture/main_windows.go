@@ -19,11 +19,15 @@ var (
 	mainWindow uintptr
 	qhd        = os.Getenv("LINK_QA_PLAY_QHD") == "1"
 	scroll     = os.Getenv("LINK_QA_PLAY_SCROLL") == "1"
+	background = os.Getenv("LINK_QA_PLAY_BACKGROUND") == "1"
 	marker     = 1
 	held       int
 	clicks     int
 )
 
+// Like syscall.LazyProc.Call, keep Go pointers stable through Win32 callbacks.
+//
+//go:uintptrescapes
 func u(fn string, args ...uintptr) uintptr { v, _, _ := ui.NewProc(fn).Call(args...); return v }
 func paintBox(dc uintptr, area [4]int32, rgb uintptr) {
 	if qhd {
@@ -138,6 +142,43 @@ func proc(w, msg, a, b uintptr) uintptr {
 		paintBox(dc, [4]int32{left, 228, left + 32, 242}, 0x5caaff)
 		u("ReleaseDC", w, dc)
 		return 0
+	case 0x8009:
+		// Isolated video trials advance this marker via the child's stdin.
+		// Never send keyboard events to the foreground desktop.
+		if background && qhd && w == mainWindow {
+			marker = (marker + 1) % 5
+			draw(w)
+			fmt.Println("advanced", marker)
+		}
+		return 0
+	case 0x800a:
+		if background && w == mainWindow {
+			var bounds [4]int32
+			query := syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
+			if hr, _, _ := query.Call(w, 9, uintptr(unsafe.Pointer(&bounds)), unsafe.Sizeof(bounds)); hr == 0 {
+				fmt.Println("frame", bounds[2]-bounds[0], bounds[3]-bounds[1])
+			}
+		}
+		return 0
+	case 0x8006:
+		// Only the state of this test window. No desktop enumeration.
+		var rect [4]int32
+		u("GetClientRect", w, uintptr(unsafe.Pointer(&rect[0])))
+		fmt.Println("surface", u("IsWindowVisible", w), u("IsIconic", w), rect[2], rect[3])
+		return 0
+	case 0x8007:
+		if background && qhd && w == mainWindow {
+			// SWP_NOZORDER | SWP_NOACTIVATE. Never move a different window.
+			u("SetWindowPos", w, 0, 24, 24, 1280, 720, 0x14)
+			draw(w)
+			fmt.Println("resized")
+		}
+		return 0
+	case 0x8008:
+		if background && w == mainWindow {
+			describeSurface(w)
+		}
+		return 0
 	case 0x8005:
 		u("SetWindowPos", w, 0, 24, 24, 2560, 1440, 0x14)
 		draw(w)
@@ -148,11 +189,20 @@ func proc(w, msg, a, b uintptr) uintptr {
 		time.Sleep(46 * time.Millisecond)
 		return 0
 	case 0x8003:
-		u("ShowWindow", w, 9)
+		if background {
+			u("ShowWindow", w, 4) // SW_SHOWNOACTIVATE
+			u("SetWindowPos", w, 1, 0, 0, 0, 0, 0x13)
+		} else {
+			u("ShowWindow", w, 9)
+		}
 		fmt.Println("restored")
 		return 0
 	case 0x8001:
-		u("ShowWindow", w, 6)
+		if background {
+			u("ShowWindow", w, 7) // SW_SHOWMINNOACTIVE
+		} else {
+			u("ShowWindow", w, 6)
+		}
 		fmt.Println("minimized")
 		return 0
 	case 0x02:
@@ -166,6 +216,37 @@ func proc(w, msg, a, b uintptr) uintptr {
 	}
 	return u("DefWindowProcW", w, msg, a, b)
 }
+
+// No window/monitor identifiers, desktop dimensions or positions leave the
+// fixture. Distinguish an otherwise visible HWND from a cloaked DWM surface.
+func describeSurface(w uintptr) {
+	var rect, bounds [4]int32
+	var mon struct {
+		Size          uint32
+		Monitor, Work [4]int32
+		Flags         uint32
+	}
+	mon.Size = uint32(unsafe.Sizeof(mon))
+	monitor := u("MonitorFromWindow", w, 0)
+	coverage := "none"
+	if monitor != 0 && u("GetMonitorInfoW", monitor, uintptr(unsafe.Pointer(&mon))) != 0 &&
+		u("GetWindowRect", w, uintptr(unsafe.Pointer(&rect))) != 0 {
+		coverage = "partial"
+		if rect[0] >= mon.Monitor[0] && rect[1] >= mon.Monitor[1] &&
+			rect[2] <= mon.Monitor[2] && rect[3] <= mon.Monitor[3] {
+			coverage = "inside"
+		}
+	}
+	var cloak uint32
+	query := syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
+	if hr, _, _ := query.Call(w, 14, uintptr(unsafe.Pointer(&cloak)), unsafe.Sizeof(cloak)); hr != 0 {
+		cloak = ^uint32(0)
+	}
+	hr, _, _ := query.Call(w, 9, uintptr(unsafe.Pointer(&bounds)), unsafe.Sizeof(bounds))
+	composed := hr == 0 && bounds[2] > bounds[0] && bounds[3] > bounds[1]
+	fmt.Println("composition", coverage, cloak, composed, u("GetForegroundWindow") == w)
+}
+
 func main() {
 	runtime.LockOSThread()
 	if os.Getenv("LINK_QA_GAME") != "1" {
@@ -192,6 +273,9 @@ func main() {
 		x, y, width, height = 24, 24, 1280, 720
 	}
 	style, extended := uintptr(0x80000000), uintptr(0) // WS_POPUP
+	if os.Getenv("LINK_QA_PLAY_APPWINDOW") == "1" {
+		extended = 0x00040000 // expose the borderless test window as an app
+	}
 	if os.Getenv("LINK_QA_PLAY_WINDOWED") == "1" {
 		style, extended = 0x00cf0000, 0x00040000 // WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW
 	}
@@ -199,7 +283,15 @@ func main() {
 	if mainWindow == 0 {
 		panic("window")
 	}
-	u("ShowWindow", mainWindow, 5)
+	if background {
+		// HWND_BOTTOM, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE.
+		// Never activate or bring this capture-only fixture to the front.
+		if u("SetWindowPos", mainWindow, 1, 0, 0, 0, 0, 0x53) == 0 {
+			panic("background window")
+		}
+	} else {
+		u("ShowWindow", mainWindow, 5)
+	}
 	if qhd && os.Getenv("LINK_QA_PLAY_RESIZE") != "1" {
 		// First create a visible window, then size the client like a game
 		// entering borderless mode on a smaller physical display.
@@ -222,6 +314,21 @@ func main() {
 	go func(w uintptr) {
 		scan := bufio.NewScanner(os.Stdin)
 		for scan.Scan() {
+			if scan.Text() == "advance" && background && qhd {
+				u("PostMessageW", w, 0x8009, 0, 0)
+			}
+			if scan.Text() == "half" && background && qhd {
+				u("PostMessageW", w, 0x8007, 0, 0)
+			}
+			if scan.Text() == "composition" && background {
+				u("PostMessageW", w, 0x8008, 0, 0)
+			}
+			if scan.Text() == "frame" && background {
+				u("PostMessageW", w, 0x800a, 0, 0)
+			}
+			if scan.Text() == "surface" && background {
+				u("PostMessageW", w, 0x8006, 0, 0)
+			}
 			if scan.Text() == "qhd" && qhd {
 				u("PostMessageW", w, 0x8005, 0, 0)
 			}
@@ -237,11 +344,20 @@ func main() {
 		}
 		u("PostMessageW", w, 0x10, 0, 0)
 	}(mainWindow)
-	time.AfterFunc(2*time.Minute, func() { os.Exit(1) })
+	lifetime := 2 * time.Minute
+	if background && qhd && os.Getenv("LINK_QA_WGC_STEADY") == "1" {
+		// One full minute after warm-up, then network changes and outage.
+		lifetime += 80 * time.Second
+	}
+	time.AfterFunc(lifetime, func() { os.Exit(1) })
 	var message [8]uintptr
-	msg := uintptr(unsafe.Pointer(&message[0]))
-	for int32(u("GetMessageW", msg, 0, 0, 0)) > 0 {
-		u("TranslateMessage", msg)
-		u("DispatchMessageW", msg)
+	get, translate, dispatch := ui.NewProc("GetMessageW"), ui.NewProc("TranslateMessage"), ui.NewProc("DispatchMessageW")
+	for {
+		result, _, _ := get.Call(uintptr(unsafe.Pointer(&message[0])), 0, 0, 0)
+		if int32(result) <= 0 {
+			break
+		}
+		translate.Call(uintptr(unsafe.Pointer(&message[0])))
+		dispatch.Call(uintptr(unsafe.Pointer(&message[0])))
 	}
 }

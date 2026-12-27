@@ -10,7 +10,7 @@ import {contactMatcher,selectContacts} from './contact-list.mjs';
 import {friendRooms} from './room-directory.mjs';
 import {createTransferCenter} from './transfer-center.mjs';
 
-export function createWorkspace({$, state, direct, internet, composer, libraryTogether, closeStudio, openSettings, copyCard, removeRequest, action, actionError, confirmAction,openGroupVoice}) {
+export function createWorkspace({$, state, settings, saveSettings, direct, internet, composer, libraryTogether, closeStudio, openSettings, copyCard, removeRequest, action, actionError, confirmAction,openGroupVoice}) {
   const shell = document.querySelector('.app-shell');
   const game=gamePanel({$,api:window.craftlink,direct,state,composer,actionError,confirmAction});
   const chats=privateChats({$,direct,api:window.craftlink,state,composer,confirmAction,onError:actionError,openGroup,openList:()=>layout.openDrawer(),selected:()=>layout.closeDrawer(),messageCue:()=>internet.play('message')});
@@ -29,7 +29,7 @@ export function createWorkspace({$, state, direct, internet, composer, libraryTo
   let queued = false, identity, clockTimer;
   const refreshingRequests=new Map();
   const layout=workspaceShell({$,shell,openGroup,openPerson,bindContactContext:direct.bindContactContext,refresh});
-  const transfers=createTransferCenter({api:window.craftlink,direct,state,strict:()=>$('strictProxy').checked,error:actionError,accountIdentity:()=>identity});
+  const transfers=createTransferCenter({api:window.craftlink,direct,state,settings,saveSettings,strict:()=>$('strictProxy').checked,error:actionError,accountIdentity:()=>identity});
   function startClock(active) {
     clearInterval(clockTimer);
     const clock = $('callElapsed');

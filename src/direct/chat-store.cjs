@@ -6,7 +6,7 @@ const {SCAN_LIMIT,MATCH_LIMIT,matchingExcerpt}=require('./chat-search.cjs');
 const PAGE_SIZE=128;
 const RECEIVED=2;
 const SNAPSHOT_PART=24*1024*16, SNAPSHOT_QUOTA=512*1024**2;
-const RESUME_LIMIT=8,RESUME_CHUNK=24*1024*8,MAX_RESUME_SIZE=64*1024**3;
+const RESUME_LIMIT=8,RESUME_CHUNK=24*1024*8,MAX_RESUME_SIZE=require('../files/storage.cjs').MAX;
 const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const token=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 function validResume(claim,item){
@@ -88,11 +88,11 @@ class ChatStore {
   }
   tag(label,value){return crypto.createHmac('sha256',this.key).update(label+'\0'+value).digest('hex');}
   scope(person,epoch){return [this.tag('person',person),this.tag('friendship',epoch)];}
-  pack(person,epoch,id,text,time,outgoing,attachment,origin,replyTo){
+  pack(person,epoch,id,text,time,outgoing,attachment,origin,replyTo,missedCall=false){
     const [p,e]=this.scope(person,epoch),uid=this.tag('message',id),nonce=crypto.randomBytes(12);
     const cipher=crypto.createCipheriv('aes-256-gcm',this.key,nonce);
     cipher.setAAD(Buffer.from([p,e,uid,outgoing?'out':'in'].join('|')));
-    const body=cipher.update(JSON.stringify({person,id,text,time,attachment,origin,replyTo}),'utf8');
+    const body=cipher.update(JSON.stringify({person,id,text,time,attachment,origin,replyTo,...(missedCall?{missedCall:true}:{})}),'utf8');
     return [p,e,uid,Buffer.concat([nonce,body,cipher.final(),cipher.getAuthTag()])];
   }
   unpackPayload(row){
@@ -359,6 +359,13 @@ class ChatStore {
       const next=this.relocatedPath(bytes.toString('utf8'));if(next)bytes=Buffer.from(next.filename);
     }
     return {kind:row.kind,bytes};
+  }
+  // Local timeline entries use the existing encrypted incoming-row format.
+  // Neither the remote call ID nor a sender sequence or receipt is persisted.
+  missedCall(person,epoch){
+    const db=this.database(),[p,e,uid,payload]=this.pack(person,epoch,crypto.randomUUID(),'',Date.now(),false,undefined,undefined,undefined,true);
+    db.prepare('INSERT INTO messages(person,epoch,uid,state,unread,bytes,payload) VALUES(?,?,?,2,1,0,?)').run(p,e,uid,payload);
+    this.count++;
   }
   enqueue(person,epoch,id,text,attachment,source,replyTo){
     const db=this.database(),[p,e,uid,payload]=this.pack(person,epoch,id,text,Date.now(),true,attachment,undefined,replyTo);

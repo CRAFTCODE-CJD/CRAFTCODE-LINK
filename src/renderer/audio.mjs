@@ -38,6 +38,22 @@ function openGate(gain, time, delay = 0) {
   gain.setTargetAtTime(1, time + delay, 0.018);
 }
 
+// Chromium may receive Opus without pulling decoded samples until a media
+// element consumes the stream. Only Web Audio is routed to the speakers.
+function audioConsumer(track) {
+  const playback = new Audio();
+  playback.muted = true;
+  playback.srcObject = new MediaStream([track]);
+  return playback;
+}
+
+function releaseConsumer(playback) {
+  playback.pause();
+  playback.srcObject = null;
+}
+
+const consumerFailed = playback => !!(playback.error || playback.paused || playback.ended);
+
 /** Local playback only: remote tracks are never modified, stopped or mixed into outgoing media. */
 export class AudioMixer {
   constructor({ onError = () => {} } = {}) {
@@ -119,6 +135,7 @@ export class AudioMixer {
     const value = { ...this.getSetting(id, role), ...update };
     this.settings.set(key, value);
     const item = this.sources.get(key);
+    if (!value.active) item?.restart?.cancel();
     if (item) item.gain.gain.setTargetAtTime(value.muted || !value.active ? 0 : clampGain(value.volume, role), this.context.currentTime, 0.012);
     return value;
   }
@@ -137,36 +154,100 @@ export class AudioMixer {
     } finally {
       if (this.pendingAttachments.get(key) === request) this.pendingAttachments.delete(key);
     }
-    const stream = new MediaStream([track]);
-    const source = this.context.createMediaStreamSource(stream);
-    const gain = this.context.createGain();
-    const limiter = protectedOutput(this.context, this.master, role, this.outputCeilings[role]);
-    const setting = this.getSetting(id, role);
-    gain.gain.value = 0;
-    if (!setting.muted && setting.active) gain.gain.setTargetAtTime(clampGain(setting.volume, role), this.context.currentTime, 0.018);
-    const analyser=role==='voice'?this.context.createAnalyser():null;
-    if(analyser){analyser.fftSize=1024;source.connect(analyser).connect(gain);}
-    else source.connect(gain);
-    gain.connect(limiter.input);
-    // Chromium can receive Opus packets without pulling decoded samples until a
-    // media element consumes the remote stream. Only WebAudio feeds the output.
-    const playback = new Audio();
-    playback.muted = true;
-    playback.srcObject = stream;
-    this.sources.set(key, { source, gain, limiter, track, playback, analyser, samples:analyser?new Float32Array(analyser.fftSize):null });
-    playback.play().catch(error => {
-      if (this.sources.get(key)?.playback === playback) this.onError(tr('Воспроизведение аудио: ') + error.message);
-    });
+    const playback = audioConsumer(track);
+    let item;
+    try { item = this.connectSource(id, role, track, playback); }
+    catch (error) { releaseConsumer(playback); throw error; }
+    this.sources.set(key, item);
+    const failed = error => {
+      if (this.sources.get(key) !== item) return;
+      item.playFailed = true;
+      this.onError(tr('Воспроизведение аудио: ') + error.message);
+    };
+    try { playback.play().catch(failed); } catch (error) { failed(error); }
+  }
+  connectSource(id, role, track, playback) {
+    const source = this.context.createMediaStreamSource(playback.srcObject);
+    let gain, limiter, analyser;
+    try {
+      gain = this.context.createGain();
+      limiter = protectedOutput(this.context, this.master, role, this.outputCeilings[role]);
+      const setting = this.getSetting(id, role);
+      gain.gain.value = 0;
+      if (!setting.muted && setting.active) gain.gain.setTargetAtTime(clampGain(setting.volume, role), this.context.currentTime, 0.018);
+      analyser=role==='voice'?this.context.createAnalyser():null;
+      if(analyser){analyser.fftSize=1024;source.connect(analyser).connect(gain);}
+      else source.connect(gain);
+      gain.connect(limiter.input);
+      return { source, gain, limiter, track, playback, analyser, samples:analyser?new Float32Array(analyser.fftSize):null };
+    } catch (error) {
+      source.disconnect(); analyser?.disconnect(); gain?.disconnect(); limiter?.disconnect();
+      throw error;
+    }
+  }
+  screenPlaybackStalled(id, track) {
+    const item = this.sources.get(id + ':system'), setting = this.getSetting(id, 'system');
+    if (!item || item.track !== track || track.readyState !== 'live' || !track.enabled || track.muted ||
+        !setting.active || setting.muted || !setting.volume || this.deafened || !this.roomVolume) return false;
+    return !!item.playFailed || consumerFailed(item.playback) || this.context?.state === 'suspended';
+  }
+  async restartScreenAudio(id, track, signal, stillSelected = () => true) {
+    const key = id + ':system', old = this.sources.get(key), context = this.context;
+    const current = () => !signal?.aborted && stillSelected() && this.sources.get(key) === old && old.track === track && track.readyState === 'live' &&
+      track.enabled && !track.muted && this.getSetting(id, 'system').active && this.context === context;
+    if (!old || !context || context.state === 'closed' || !current()) return false;
+    if (old.restart) return old.restart.result;
+
+    // Keep the old graph working while the muted replacement awaits the
+    // browser's play acknowledgement. Never detach or stop the RTP track.
+    const request = {};
+    old.restart = request;
+    request.result = (async () => {
+      let playback, timer;
+      const cancelled = new Promise(resolve => {
+        request.cancel = () => {
+          if (old.restart === request) delete old.restart;
+          resolve(false);
+        };
+      });
+      try {
+        playback = audioConsumer(track);
+        timer = setTimeout(request.cancel, 3000);
+        signal?.addEventListener('abort', request.cancel, {once:true});
+        track.addEventListener?.('ended', request.cancel, {once:true});
+        const ready = Promise.all([playback.play(), context.state === 'suspended' ? context.resume() : null]);
+        const started = await Promise.race([ready, cancelled]);
+        if (!started || old.restart !== request || !current() ||
+            context.state !== 'running' || consumerFailed(playback)) return false;
+        const next = this.connectSource(id, 'system', track, playback);
+        playback = null;
+        this.sources.set(key, next);
+        this.releaseSource(old);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', request.cancel);
+        track.removeEventListener?.('ended', request.cancel);
+        if (old.restart === request) delete old.restart;
+        if (playback) releaseConsumer(playback);
+      }
+    })();
+    return request.result;
+  }
+  releaseSource(item) {
+    if (this.screenMeter?.item===item) this.releaseScreenMeter();
+    releaseConsumer(item.playback);
+    item.source.disconnect(); item.analyser?.disconnect(); item.gain.disconnect(); item.limiter.disconnect();
   }
   detach(id, role) {
     const key = `${id}:${role}`;
     this.pendingAttachments.delete(key);
     const item = this.sources.get(key);
     if (item) {
-      if (this.screenMeter?.item===item) this.releaseScreenMeter();
-      item.playback.pause();
-      item.playback.srcObject = null;
-      item.source.disconnect(); item.analyser?.disconnect(); item.gain.disconnect(); item.limiter.disconnect();
+      item.restart?.cancel();
+      this.releaseSource(item);
       this.sources.delete(key);
     }
   }

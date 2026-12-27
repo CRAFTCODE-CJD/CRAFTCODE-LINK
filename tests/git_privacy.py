@@ -56,9 +56,11 @@ class PublicationPrivacy(unittest.TestCase):
         (self.repo / ".link-private-terms").write_text(private, encoding="utf-8")
         self.git("check-ignore", "-q", ".link-private-terms")
         self.git("check-ignore", "-q", "private-release.zip")
+        self.git("check-ignore", "-q", "nested/LINK_DIAG_example.jsonl")
         cases = [
             ("nested/exports/CRAFTCODE LINK Data/innocent.txt", b"hidden"),
             ("nested/diagnostics/report.txt", b"session"),
+            ("nested/LINK_DIAG_example.jsonl", b"session"),
             ("nested/test-results/trace.json", b"{}"),
             ("nested/CRAFTCODE LINK Games/demo/content", b"private"),
             ("nested/link-game-library-v1-demo.bin", b"private"),

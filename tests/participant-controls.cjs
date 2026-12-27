@@ -19,7 +19,11 @@ async function roomOptions(page) {
   }
 }
 async function roomChat(page) {
-  if(!await page.locator('#roomSidebar').isVisible())await page.click('#togglePanelBtn');
+  // Joining creates the room asynchronously. A click queued before the
+  // toggle appears would close an auto-opened sidebar on a wide viewport.
+  const toggle=page.locator('#togglePanelBtn');
+  await toggle.waitFor({state:'visible'});
+  if(await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
   await page.locator('#chatHeading').waitFor();
 }
 module.exports={roomMix,roomOptions,roomChat,closeRoomMenu};

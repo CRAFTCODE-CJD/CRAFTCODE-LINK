@@ -14,12 +14,52 @@ function tr(key){
   assert.equal(typeof dictionary[key],'string','Missing English text: '+key);
   return language==='en'?dictionary[key]:key;
 }
-const source=path.resolve(__dirname,'../src/renderer');
+const bundled=/^[1-9][0-9]{0,3}$/.test(process.env.LINK_QA_PLAYTEST||'');
+const source=path.resolve(__dirname,bundled?
+  '../out/LINK-Playtest-Windows-x64-'+process.env.LINK_QA_PLAYTEST+'/resources/app/src/renderer':'../src/renderer');
 const origin='http://127.0.0.1:49971';
-const ids=['host','guest'];
+const delegated=process.env.LINK_QA_PLAY==='1'&&process.env.LINK_QA_DELEGATED_RETURN==='1';
+// gameTable accepts only real-length room peer IDs, distinct from profile keys.
+const ids=delegated?['link-room-host01','link-room-guest1']:['host','guest'];
 const peers=ids.map((id,slot)=>({id,slot,name:slot?'Борис':'Анна',micMuted:true,sharing:false}));
 const friendKeys=ids.map((_,i)=>(i+1).toString(16).padStart(64,'0'));
 const filename='CRAFTCODE-LINK-developer-preview-Windows-x64-with-a-long-file-name-2026.11.zip';
+// Use real session cards. Neither search nor inserting a quote may send a message.
+async function checkSessionTools(page,prefix,field,log,query,excerpt){
+  const input=page.locator(field),messages=page.locator(log+' article');
+  const size=await messages.count(),find='#'+prefix+'Find';
+  const search=page.locator(find+'Query');
+  await input.fill('Проверю');
+  await input.press('Control+f');
+  await search.fill(query);await search.press('Enter');
+  const result=page.locator(find+'Results button').filter({hasText:excerpt});
+  await result.click();
+  const selected=page.locator(log+' .chat-search-hit');
+  assert(await selected.evaluate(card=>card===document.activeElement));
+  assert.equal(await search.inputValue(),'');
+  await selected.press('Shift+F10');
+  await page.getByRole('menuitem',{name:tr('Вставить цитату')}).click();
+  const text=await input.inputValue();
+  assert(text.startsWith('› ')&&text.includes(excerpt)&&text.endsWith('\nПроверю'),text);
+  assert.equal(await messages.count(),size);
+  assert(await input.evaluate(field=>field===document.activeElement));
+  await page.click(find);await search.fill('xxx');await search.press('Escape');
+  assert.equal(await search.inputValue(),'');
+  assert.equal(await input.inputValue(),text);await input.fill('');
+  const menu='#'+prefix+'Attach';
+  // The LAN fixture has no file service. Text and search still work without it.
+  if(prefix==='game'){
+    await page.press(menu+' summary','Enter');await page.locator('#gameFileHint').waitFor();
+    for(const id of ['gameFile','gameVoice','gameCircle','gameRecord'])assert(await page.isDisabled('#'+id));
+    await page.keyboard.press('Escape');assert.equal(await page.locator(menu).evaluate(node=>node.open),false);return;
+  }
+  await page.press(menu+' summary','ArrowDown');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),prefix+'File');
+  await page.keyboard.press('End');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),prefix+'Circle');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator(menu).evaluate(node=>node.open),false);
+}
 async function checkWelcomePalettes(page,screenshot){
   const card=page.locator('#profileWelcome');
   const actions=card.locator('.welcome-actions button');
@@ -75,10 +115,12 @@ async function run(){
   const bytes=randomBytes(2*1024*1024+27),picked=path.join(temporary,filename);
   const stores=[],pages=[],errors=[],games=[];
   const people=peers.map((p,i)=>({name:p.name,id:friendKeys[i],device:friendKeys[i]}));
-  let browser;
+  let browser,largeOffer;
   try{
     await fs.writeFile(picked,bytes);
-    browser=await chromium.launch({channel:process.env.LINK_QA_BROWSER||undefined,args:['--allow-loopback-in-peer-connection','--mute-audio','--autoplay-policy=no-user-gesture-required','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
+    const playback=process.env.LINK_QA_PLAY_NETWORK==='1'&&process.env.LINK_QA_PLAY_EARLY==='1'
+      ?require('../src/graphics.cjs').playbackArgs({isPackaged:true},null,true):[];
+    browser=await chromium.launch({channel:process.env.LINK_QA_BROWSER||undefined,args:[...playback,'--allow-loopback-in-peer-connection','--mute-audio','--autoplay-policy=no-user-gesture-required','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
     const context=await browser.newContext({viewport:{width:1280,height:720}});
     if(process.env.LINK_QA_JABBER_CALL_CARD==='1'){
       const {Fixture}=require('./xmpp-fixture.cjs');
@@ -93,7 +135,7 @@ async function run(){
     if(process.env.LINK_QA_THEME)await context.addInitScript(theme=>localStorage.setItem('craftlink.appearance.theme',theme),process.env.LINK_QA_THEME);
     await context.route('**/*',async route=>{
       const url=new URL(route.request().url());
-      if(url.origin!==origin||!/^\/(?:[a-z\d-]+\.(?:html|mjs|css)|assets\/tutorials\/[a-z.]+|(?:assets|vendor|l10n)\/[a-z\d.-]+)$/i.test(url.pathname))return route.abort();
+      if(url.origin!==origin||!/^\/(?:[a-z\d-]+\.(?:html|mjs|css)|assets\/tutorials\/[a-z]+(?:\.(?:ru|en))?\.(?:mp4|vtt|jpg)|(?:assets|vendor|l10n)\/[a-z\d.-]+)$/i.test(url.pathname))return route.abort();
       const ext=path.extname(url.pathname),types={'.mp4':'video/mp4','.vtt':'text/vtt','.jpg':'image/jpeg','.css':'text/css','.mjs':'text/javascript','.html':'text/html; charset=utf-8','.json':'application/json','.png':'image/png','.svg':'image/svg+xml','.wav':'audio/wav','.ttf':'font/ttf'};
       return route.fulfill({contentType:types[ext],body:await fs.readFile(path.join(source,url.pathname.slice(1)))});
     });
@@ -120,10 +162,14 @@ async function run(){
         if(r.op==='open')return id;
         assert.equal(r.scope,id);
         switch(r.op){
-          case 'offer':return storage.offer(picked);
           case 'selected-file':{
+            if(slot===1&&largeOffer&&r.name===largeOffer.name){
+              assert.equal(r.extendedFiles,true);
+              return largeOffer;
+            }
+            if(slot===0&&r.name===filename)return storage.offerRoom(picked,r.extendedFiles);
             const disk=slot===0&&r.name==='room-map.bin';
-            const meta=disk?await storage.offer(path.join(temporary,r.name)):storage.memory(r.name,Buffer.from(r.bytes,'base64'));
+            const meta=disk?await storage.offerRoom(path.join(temporary,r.name),r.extendedFiles):storage.memory(r.name,Buffer.from(r.bytes,'base64'));
             return {...meta,memoryOnly:!disk,caption:r.caption};
           }
           case 'begin':return storage.begin(r.meta,'QA');
@@ -142,15 +188,28 @@ async function run(){
           default:throw Error(r.op);
         }
       });
-      await page.addInitScript(({slot,id,peers,me,other,playDemo})=>{
+      await page.addInitScript(({slot,id,peers,me,other,playDemo,delegated})=>{
         const signals=new BroadcastChannel('qa-renderer-room');
-        const info={role:slot?'guest':'host',selfId:id,hostId:'host',peers:[peers[slot]],direct:true,usePeerIce:false};
+        const info={role:slot?'guest':'host',selfId:id,hostId:peers[0].id,peers:[peers[slot]],direct:true,usePeerIce:false};
         let event=()=>{};
-        const enter=()=>event({type:'direct-host',info});
+        const enter=()=>{
+          if(window.qaRoomReturn){
+            const creator=delegated?(slot?other:me):{id:'host',device:'host'};
+            Object.assign(info,{mixRoom:'return-qa',hostPerson:creator.id,hostDevice:creator.device});
+          }
+          event({type:'direct-host',info});
+        };
         const roster=()=>event({type:'roster',peers:structuredClone(peers)});
         const presence=(peerId,update)=>{Object.assign(peers.find(p=>p.id===peerId),update);roster();};
-        window.roomFixture={enter,roster,emit:packet=>event(packet),refresh:()=>event({type:'direct-updated'}),
+        window.roomFixture={enter,roster,
+          hostAlone:()=>event({type:'roster',peers:[structuredClone(peers[0])]}),
+          rejoined:()=>event({type:'network-rejoined',info:{...info,selfId:id,peers:structuredClone(peers)}}),
+          emit:packet=>event(packet),refresh:()=>event({type:'direct-updated'}),
           changeOwner:id=>{me.id=id;event({type:'direct-updated'});}};
+        if(delegated)window.roomFixture.rotateGuest=next=>{
+          peers[1]={...peers[1],id:next};
+          if(slot===1)id=next;
+        };
         signals.onmessage=({data})=>{if(data.presence)presence(data.from,data.presence);else if(!data.to||data.to===id)event(data.event);};
         window.craftlink={
           onEvent:fn=>{event=fn;},
@@ -161,7 +220,7 @@ async function run(){
           },
           async offerSelectedFile(target,file,caption){
             if(target.type!=='room'||target.scope!==id)throw Error('Unexpected file destination');
-            return fileCommand({op:'selected-file',scope:target.scope,name:file.name,caption,bytes:new Uint8Array(await file.arrayBuffer()).toBase64()});
+            return fileCommand({op:'selected-file',scope:target.scope,extendedFiles:target.extendedFiles,name:file.name,caption,bytes:new Uint8Array(await file.arrayBuffer()).toBase64()});
           },
           files:async r=>{
             if(r.op==='put-range'||r.op==='clip')r={...r,bytes:r.bytes.toBase64()};
@@ -177,7 +236,7 @@ async function run(){
             if(window.qaScreenCapture){Object.assign(peers[slot],update);signals.postMessage({from:id,presence:update});}
           }
         };
-      },{slot,id,peers,me,other,playDemo:process.env.LINK_RECORD_PLAY==='1'});
+      },{slot,id,peers,me,other,delegated,playDemo:process.env.LINK_RECORD_PLAY==='1'});
       await page.goto(origin+'/index.html');
       await page.waitForSelector('#profileLabel');
       await page.waitForFunction(name=>document.querySelector('#profileLabel').textContent===name,me.name).catch(async error=>{
@@ -185,8 +244,16 @@ async function run(){
       });
     }
     const [host,guest]=pages;
+    if(process.env.LINK_QA_DIRECT_RETURN==='1'){
+      await require('./play-direct-return.cjs')(guest,peers);
+      assert.deepEqual(errors,[]);return;
+    }
+    if(process.env.LINK_QA_BOARD==='1'){
+      await require('./board-entry-browser.cjs')(host,guest,peers,language,tr);
+      assert.deepEqual(errors,[]);return;
+    }
     if(process.env.LINK_QA_PLAY==='1'){
-      await require('./play-browser.cjs')(host,guest,language);
+      await require('./play-browser.cjs')(host,guest,language,source,delegated?{ids,people}:null);
       assert.deepEqual(errors,[]);
       return;
     }
@@ -353,7 +420,7 @@ async function run(){
     await host.click('#linkHost');await guest.evaluate(()=>roomFixture.enter());
     for(const page of pages)await roomChat(page);
     assert.equal(await host.locator('html').getAttribute('lang'),language);
-    assert.equal(await host.textContent('#chatHeading'),tr('Чат комнаты'));
+    assert.equal(await host.textContent('#chatHeading'),tr('Чат'));
     assert.equal(await host.locator('#roomPeopleTab').count(),0);
     for(const page of [guest,host])await page.evaluate(()=>roomFixture.roster());
     await host.fill('#chatInput','Сборка готова.');await host.press('#chatInput','Enter');
@@ -362,12 +429,15 @@ async function run(){
     await guest.click('#chatEmoji summary');await guest.getByRole('button',{name:'👍',exact:true}).click();
     await guest.press('#chatInput','Enter');
     await host.locator('#chatMessages .link-chat-message:not(.is-own)').getByText('Проверю сейчас 👍').waitFor();
-    await host.click('#chatAttach summary');await host.click('#chatFile');
+    if(process.env.LINK_QA_BATCH==='1')return await require('./batch-attachments-browser.cjs')({host,guest,stores,tr,language});
+    await host.click('#chatAttach summary');await require('./pick-attachments.cjs')(host,'#chatFile',picked);
     const file=guest.locator('#chatMessages .chat-attachment').filter({hasText:filename});
     await file.getByRole('button',{name:tr('Скачать')}).click();
     await file.getByText(tr('Сохранено'),{exact:true}).waitFor({timeout:30000});
     assert.deepEqual(await fs.readFile(stores[1].completed.values().next().value),bytes);
     await file.getByRole('button',{name:tr('Показать в папке')}).click();
+    await checkSessionTools(guest,'chat','#chatInput','#chatMessages','developer-preview',filename);
+    assert.equal(await guest.locator('#chatMessages .link-chat-day').count(),1);
     const sizes=[];
     for(const [width,height] of [[1920,1040],[1426,933],[1280,720],[960,640],[800,560],[620,640]]){
       await host.setViewportSize({width,height});
@@ -423,10 +493,25 @@ async function run(){
       assert(completed);assert.deepEqual(await fs.readFile(completed),Buffer.from(content));
     }
     await sendAndSave(guest,host,stores[0],imageName,'Схема уровня',pasted);
+    // Metadata only. No disk-sized build or automatic download is needed for negotiation.
+    largeOffer={id:require('node:crypto').randomUUID(),size:65*1024**3,sha:'a'.repeat(64),name:'large-demo-build.zip'};
+    await guest.click('#chatAttach summary');await require('./pick-attachments.cjs')(guest,'#chatFile',{name:largeOffer.name,mimeType:'application/octet-stream',buffer:Buffer.from('metadata')});
+    const huge=page=>page.locator('#chatMessages .chat-attachment').filter({hasText:largeOffer.name});
+    await huge(host).getByRole('button',{name:tr('Скачать')}).waitFor();
+    await huge(guest).getByText(tr('Файл больше 64 ГиБ виден только участникам с обновлённым LINK.')).waitFor();
+    assert.equal(stores[0].incoming.size,0);
+    assert(await huge(guest).evaluate(row=>row.scrollWidth<=row.clientWidth+1));
+    await huge(guest).getByRole('button',{name:tr('Убрать'),exact:true}).click();
+    await huge(host).waitFor({state:'detached'});
+    largeOffer=null;
+    await guest.bringToFront();
     for(const [id,title,tag] of [['chatVoice','Голосовое сообщение','audio'],['chatCircle','Видеосообщение','video']]){
       if(id==='chatCircle')await guest.press('#chatRecordMode','Enter');
       await guest.press('#chatRecord','Enter');await guest.waitForSelector('#clipStop');
-      await guest.waitForTimeout(1100);await guest.click('#clipStop');await guest.locator('#clipDisplay .clip-toggle').waitFor();
+      await guest.waitForTimeout(1100);await guest.click('#clipStop');await guest.locator('#clipDisplay .clip-toggle').waitFor().catch(async error=>{
+        console.error(id,await guest.textContent('#clipStatus'),errors);
+        throw error;
+      });
       assert.equal(await host.locator('.chat-attachment').filter({hasText:tr(title)}).count(),0);
       await guest.click('#clipSend');
       const card=host.locator('#chatMessages .chat-attachment').filter({hasText:tr(title)});
@@ -507,6 +592,7 @@ async function run(){
     await host.locator('#gameHistory .is-own').getByText('Начинаем🎮').waitFor();
     await guest.evaluate(()=>roomFixture.refresh());
     await guest.locator('#gameHistory article:not(.is-own)').getByText('Начинаем🎮').waitFor();
+    await checkSessionTools(guest,'game','#gameMessage','#gameHistory','НАЧИНАЕМ','Начинаем🎮');
     await screenshot('lan-chat');
     await host.setViewportSize({width:800,height:600});
     await host.locator('#gameSession.lan-compact').waitFor();
@@ -572,7 +658,7 @@ async function run(){
     await screenshot('room-connecting-800');
     assert.deepEqual(errors,[]);
     const evidence={browser:browser.version(),language,verifiedBytes:bytes.length,dropBytes:dropped.length,pasteBytes:pasted.length,
-      lanMembers:2,lanChatDelivered:true,decodedClips:['voice','circle'],sizes};
+      lanMembers:2,lanChatDelivered:true,searchAndQuote:['room-file','lan-text'],decodedClips:['voice','circle'],sizes};
     if(process.env.LINK_UI_QA_IMAGES)await fs.writeFile(path.join(process.env.LINK_UI_QA_IMAGES,'room-chat-'+language+'.json'),JSON.stringify(evidence,null,2)+'\n');
     console.log('PASS',JSON.stringify(evidence));
   }finally{

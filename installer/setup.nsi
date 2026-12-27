@@ -53,6 +53,14 @@ Page custom MaintenanceShow MaintenanceLeave
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom ShortcutsShow ShortcutsLeave
+; Disabled in release builds. Only a verified, controller-capable payload
+; may offer the local setup page. Updates and repairs never opt users in.
+!ifdef LINK_HAS_CONTROLLER_SETUP
+ !define LINK_CONTROLLER_SKIP SkipInstalled
+ !include "controller-page.nsh"
+ Page custom ControllerPage ControllerLeave
+ !define MUI_FINISHPAGE_RUN_PARAMETERS "$GamepadArgs"
+!endif
 Page custom MaintenanceDetailsShow MaintenanceDetailsLeave
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ProgressShow
 !insertmacro MUI_PAGE_INSTFILES
@@ -318,6 +326,9 @@ Function ProgressShow
 FunctionEnd
 
 Function FinishShow
+ !ifdef LINK_HAS_CONTROLLER_SETUP
+  !insertmacro ControllerFinish
+ !endif
  ${If} $Mode == "remove"
   ${NSD_SetText} $mui.FinishPage.Title "CRAFTCODE LINK удалён"
   ${NSD_SetText} $mui.FinishPage.Text "Нажмите «Готово», чтобы закрыть мастер."

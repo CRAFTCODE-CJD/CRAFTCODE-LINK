@@ -3,7 +3,7 @@ const {randomUUID}=require('node:crypto');
 const fs=require('node:fs/promises');
 const {exactKeys,TokenBucket}=require('../core/protocol.cjs');
 const {ShelfStorage,BLOCK}=require('../files/storage.cjs');
-const {MAX_FILE,LEGACY_FILE_LIMIT,validMeta}=require('../files/attachment-meta.cjs');
+const {MAX_FILE,LEGACY_FILE_LIMIT,supportsSize,validMeta}=require('../files/attachment-meta.cjs');
 const {CameraConsent}=require('../files/camera-consent.cjs');
 const {MAX_CLIP}=require('../files/chat-media.cjs');
 const {FILE_CHUNK,FILE_WINDOW}=require('./links.cjs');
@@ -116,7 +116,7 @@ class PersonalAttachments {
     const kind=this.chats.storage.attachmentKind(row.seq),transfer=this.find(row.direction==='in'?'download':'send',row.person,row.id);
     const peers=this.peers(row.person);
     const needsUpgrade=row.direction==='out' && row.status==='pending' && row.attachment.size>LEGACY_FILE_LIMIT &&
-      peers.length>0 && !peers.some(link=>link.largeFiles);
+      peers.length>0 && !peers.some(link=>supportsSize(link,row.attachment.size));
     const claim=row.direction==='in'&&!transfer&&!['saved','withdrawn'].includes(kind)?this.chats.storage.resumeFor(row):null;
     const state=kind==='saved'?'saved':kind==='withdrawn'?'withdrawn':needsUpgrade?'update-required':transfer?(transfer.preparing?'preparing':row.direction==='in'?'receiving':'sending'):claim?(claim.paused?'paused':'reconnecting'):
       row.direction==='in' && !peers.some(l=>l.card.device===row.origin)?'offline':
@@ -195,12 +195,16 @@ class PersonalAttachments {
         const filename=selection?.filename ?? await this.io.choose();
         if(!filename||!this.fresh(t))return false;
         const st=await fs.stat(filename);
-        if(st.size>MAX_FILE)throw Error(tr('Максимальный размер файла — 64 ГиБ.'));
+        if(st.size>MAX_FILE)throw Error(tr('Максимальный размер файла — 256 ГиБ.'));
         if(st.size>LEGACY_FILE_LIMIT){
           const peers=this.peers(person);
-          if(peers.length&&!peers.some(link=>link.largeFiles))throw Error(tr('Чтобы получить файл больше 256 МиБ, другу нужно обновить LINK.'));
+          if(peers.length&&!peers.some(link=>supportsSize(link,st.size))){
+            throw Error(peers.some(link=>link.largeFiles)
+              ?tr('Чтобы получить файл больше 64 ГиБ, другу нужно обновить LINK.')
+              :tr('Чтобы получить файл больше 256 МиБ, другу нужно обновить LINK.'));
+          }
         }
-        t.opening=t.store.offer(filename,MAX_FILE);
+        t.opening=t.store.offerSelection(filename,MAX_FILE,this.io.checks,selection?.draft);
         meta=await t.opening;selected={kind:'path',bytes:Buffer.from(filename)};
         if(!this.fresh(t))throw offline();
         if(meta.size<=LEGACY_FILE_LIMIT && (startedOffline||!this.peers(person).length)){
@@ -285,12 +289,19 @@ class PersonalAttachments {
   // another grant out of flight until the previous one is written to disk.
   mediaPace(){
     const s=this.chats.service;
+    // The shared per-contact budget and drain events already pace bulk writes.
+    if(s.preferFiles===true)return 0;
     if(s.library?.streaming)return 750;
     return s.roomInfo?.()||s.voiceChannels?.local||s.voiceChannels?.rooms?.size?375:15;
   }
-  requestWindow(t){
+  async requestWindow(t){
     if(!this.fresh(t)||t.pending.size||t.blocks.size)return false;
-    const count=Math.min(this.mediaPace()>15?1:FILE_WINDOW,Math.max(1,Math.ceil((t.size-t.pos)/FILE_CHUNK)));
+    const budget=this.chats.service.fileBudget;
+    const count=Math.min(this.mediaPace()>15?1:FILE_WINDOW,budget?.limit?Math.ceil(budget.limit/8):FILE_WINDOW,Math.max(1,Math.ceil((t.size-t.pos)/FILE_CHUNK)));
+    if(budget?.limit){
+      await budget.wait(Math.min(count*FILE_CHUNK,t.size-t.pos),t.abort.signal);
+      if(!this.fresh(t)||t.pending.size||t.blocks.size)return false;
+    }
     for(let n=0;n<count;n++)t.pending.add(t.pos+n*FILE_CHUNK);
     t.requestedAt=performance.now();t.granted=count;
     if(!this.packet(t,t.resumeFirst?'resume-window':'get-window',{pos:t.pos,count}))return false;
@@ -309,6 +320,9 @@ class PersonalAttachments {
       }
       const now=performance.now(),next=this.sendAt.get(link)||0;
       if(now<next){await delay(next-now,undefined,{signal:t.abort.signal});continue;}
+      if(link.reserveFile&&!link.reserveFile(data.length)){
+        await delay(5,undefined,{signal:t.abort.signal});continue;
+      }
       // Claim the pace slot and send in the same synchronous turn. Several
       // senders may wake after a drain/stall, but cannot all seize its credit.
       // At most one timer and one read block per active sender can wait.
@@ -370,7 +384,9 @@ class PersonalAttachments {
         }
       }
       t.started=performance.now();
-      if(!(t.window?this.requestWindow(t):this.packet(t,t.chunk?'get-chunk':'get',{pos:0}))){
+      const budget=this.chats.service.fileBudget;
+      if(!t.window&&budget?.limit)await budget.wait(Math.min(t.chunk?FILE_CHUNK:BLOCK,t.size),t.abort.signal);
+      if(!(t.window?await this.requestWindow(t):this.packet(t,t.chunk?'get-chunk':'get',{pos:0}))){
         if(t.resume&&!this.fresh(t)){await this.interrupt(t);return false;}
         throw offline();
       }
@@ -412,6 +428,11 @@ class PersonalAttachments {
       const block=t.chunk?FILE_CHUNK:BLOCK;
       for(let n=0;n<count&&this.fresh(t);n++){
         const pos=m.pos+n*block;
+        const budget=this.chats.service.fileBudget;
+        if(budget?.limit){
+          await budget.wait(Math.max(0,Math.min(block,row.attachment.size-pos)),t.abort.signal);
+          if(!this.fresh(t))return;
+        }
         const data=row.attachment.size?(await this.block(t,pos,block)).toString('base64'):'';
         if(!(t.chunk?await this.sendChunk(t,pos,data):this.packet(t,'block',{pos,data})))return;
         this.progress(t,Math.min(pos+block,row.attachment.size));
@@ -457,7 +478,7 @@ class PersonalAttachments {
           if(wait>0)await delay(wait,undefined,{signal:t.abort.signal});
           if(!this.fresh(t))return;
         }
-        if(!this.requestWindow(t)){if(t.resume){await this.interrupt(t);return;}throw offline();}
+        if(!await this.requestWindow(t)){if(t.resume){await this.interrupt(t);return;}throw offline();}
       }
     }catch(error){await this.failDownload(t,error);}finally{t.busy=false;}
   }
@@ -506,7 +527,10 @@ class PersonalAttachments {
         this.deadline(t);
         const now=performance.now(),next=Math.max(now,this.pullAt.get(link)||0);
         this.pullAt.set(link,next+(t.chunk?this.mediaPace():Math.max(35,this.mediaPace()/8)));
-        t.next=setTimeout(()=>{if(!this.packet(t,t.chunk?'get-chunk':'get',{pos:t.pos})){t.terminal='failed';this.end(t,true);}},Math.max(0,next-now));
+        const budget=this.chats.service.fileBudget;
+        if(budget?.limit)await budget.wait(Math.min(t.chunk?FILE_CHUNK:BLOCK,t.size-t.pos),t.abort.signal);
+        if(!this.fresh(t))return;
+        t.next=setTimeout(()=>{if(!this.packet(t,t.chunk?'get-chunk':'get',{pos:t.pos})){t.terminal='failed';this.end(t,true);}},Math.max(0,next-performance.now()));
       }
     }catch(error){await this.failDownload(t,error);}finally{t.busy=false;}
   }

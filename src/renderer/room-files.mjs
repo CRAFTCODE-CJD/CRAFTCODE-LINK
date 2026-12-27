@@ -1,10 +1,12 @@
 import {FRAME,RANGE,RangeSender,unpack} from './file-ranges.mjs';
 import {tr} from './locale.mjs';
+import {attachmentCommands,fileCard} from './chat-attachments.mjs';
 import {ChatPlayer,attachmentKind} from './chat-player.mjs';
-import {fileSize,transferText} from './transfer-progress.mjs';
+import {fileSize,transferText,transferMeter} from './transfer-progress.mjs';
 import {appendChatText} from './chat-glyphs.mjs';
-import {chatTimestamp} from './chat-view.mjs';
-const BLOCK=24576,MAX=64*1024**3,WINDOW=8;
+const BLOCK=24576,MAX=256*1024**3,PREVIOUS_MAX=64*1024**3,WINDOW=8;
+// A 24 KiB block occupies 32 KiB in base64. Reserve another KiB for the envelope.
+const REPLY_BYTES=33*1024,MAX_REQUESTS=256,MAX_PER_READER=4*WINDOW*2;
 const RECOVERY_MS=60000,MAX_FILES_PER_AUTHOR=24;
 const fileId=id=>typeof id==='string'&&/^[0-9a-f-]{36}$/.test(id);
 const valid=m=>m&&fileId(m.id)&&typeof m.name==='string'&&m.name.length>0&&m.name.length<=112&&!/[<>:\x22/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(m.name)&&Number.isSafeInteger(m.size)&&m.size>=0&&m.size<=MAX&&typeof m.sha==='string'&&/^[0-9a-f]{64}$/.test(m.sha);
@@ -16,12 +18,13 @@ export class RoomFiles{
     this.player=new ChatPlayer();
     this.self=info.selfId;this.host=info.hostId||'host';this.owner=info.role==='host';if(this.owner)this.host=this.self;
     this.api=api;this.draw=draw;this.error=error;this.channels=new Map();this.entries=new Map();this.local=new Set();this.downloads=new Map();this.requests=new Map();this.closed=false;this.reads=0;
-    this.bulk=new Map();this.senders=new Map();this.rows=new Map();this.chatRows=new Map();this.names=new Map((info.peers||[]).map(p=>[p.id,p.name]));this.lastProgress=0;this.recent=new Map();
+    this.extended=new Set();this.bulk=new Map();this.senders=new Map();this.rows=new Map();this.chatRows=new Map();this.names=new Map((info.peers||[]).map(p=>[p.id,p.name]));this.lastProgress=0;this.recent=new Map();
     // The host can replay a guest's complete inventory only for the lifetime of that channel.
     this.inventories=new Map();
     this.timer=setInterval(()=>this.maintain(),2500);
   }
   maintain(now=Date.now()){
+    if(this.requests.size)this.drainBlocks(now);
     for(const d of this.downloads.values()){
       if(d.final)continue;
       if(d.unavailableSince){
@@ -34,7 +37,7 @@ export class RoomFiles{
     }
   }
   async unavailable(v,temporary){
-    this.entries.delete(v.id);
+    this.entries.delete(v.id);this.dropBlocks(r=>r.v===v);
     if(!temporary)this.recent.delete(v.id);
     const d=this.downloads.get(v.id);
     if(!d||d.final)return;
@@ -43,8 +46,9 @@ export class RoomFiles{
   }
   detach(peer,ch=this.channels.get(peer)){
     if(!ch||this.channels.get(peer)!==ch)return;
-    this.channels.delete(peer);this.bulk.delete(peer);this.inventories.delete(peer);
+    this.channels.delete(peer);this.extended.delete(peer);this.bulk.delete(peer);this.inventories.delete(peer);
     this.senders.get(peer)?.close();this.senders.delete(peer);
+    this.dropBlocks(r=>r.to===peer||r.v.author===peer);
     for(const v of [...this.entries.values()]){
       if(this.local.has(v.id)||(this.owner && v.author!==peer))continue;
       this.unavailable(v,true).catch(this.error);
@@ -53,7 +57,11 @@ export class RoomFiles{
     this.draw();
   }
 
+  canOfferExtended(){
+    return this.owner||this.extended.has(this.host);
+  }
   send(to,msg){
+    if(msg.op==='offer'&&msg.size>PREVIOUS_MAX&&!this.extended.has(to))return false;
     const ch=this.channels.get(to);if(ch?.readyState!=='open'||ch.bufferedAmount>1024*1024)return false;
     try{ch.send(JSON.stringify(msg));return true;}catch{return false;}
   }
@@ -62,11 +70,14 @@ export class RoomFiles{
     if(previous && ['closing','closed'].includes(previous.readyState))this.detach(peer,previous);
     if(this.closed||ch.label!=='link-files-v1'||this.channels.has(peer)){ch.close();return;}
     this.channels.set(peer,ch);ch.binaryType='arraybuffer';
-    const sender=new RangeSender(ch,(id,pos,length)=>this.readShared({op:'read-range',id,pos,length}),this.error);
+    const sender=new RangeSender(ch,(id,pos,length)=>this.readShared({op:'read-range',id,pos,length}),this.error,{
+      onLow:()=>this.drainBlocks(),reserved:()=>this.reservedBytes(peer),
+      pace:bytes=>this.fileLimit?.()?this.waitBudget(bytes):null
+    });
     this.senders.set(peer,sender);
     ch.onopen=()=>{
       if(this.channels.get(peer)!==ch)return;
-      this.send(peer,{op:'capabilities',ranges:1});
+      this.send(peer,{op:'capabilities',ranges:1,extendedFiles:true});
       for(const v of this.entries.values())if(this.owner||this.local.has(v.id))this.send(peer,{op:'offer',...leaf(v),author:v.author});
       this.send(peer,{op:'inventory',author:this.self,ids:[...this.local]});
       for(const [author,ids] of this.inventories){
@@ -91,14 +102,14 @@ export class RoomFiles{
   }
   announce(m,except){for(const id of this.channels.keys())if(id!==except)this.send(id,m);}
   async offer(){
-    const m=await this.api({op:'offer'});this.publish(m);
+    const m=await this.api({op:'offer',extendedFiles:this.canOfferExtended()});this.publish(m);
   }
   publish(m){
     if(!m||this.closed)return;
     this.local.add(m.id);this.entries.set(m.id,{...m,author:this.self,seenAt:Date.now()});this.announce({op:'offer',...leaf(m),author:this.self});this.draw();
   }
   withdraw(id){
-    const v=this.entries.get(id);if(!v)return;this.entries.delete(id);
+    const v=this.entries.get(id);if(!v)return;this.entries.delete(id);this.dropBlocks(r=>r.v===v);
     if(this.local.delete(id)){
       for(const sender of this.senders.values())sender.withdraw(id);
       this.api({op:'remove',id}).catch(this.error);
@@ -106,7 +117,19 @@ export class RoomFiles{
     this.announce({op:'gone',id},this.owner?v.author:null);this.draw();
   }
   async message(peer,m){
-    if(m.op==='capabilities'){if(m.ranges===1)this.bulk.set(peer,true);return;}
+    if(m.op==='capabilities'){
+      if(m.ranges===1)this.bulk.set(peer,true);
+      // Large offers wait for this channel's handshake, including after a reconnect.
+      if(m.extendedFiles===true&&this.channels.has(peer)&&!this.extended.has(peer)){
+        this.extended.add(peer);
+        for(const v of this.entries.values()){
+          if(v.size>PREVIOUS_MAX&&v.author!==peer&&(this.owner||this.local.has(v.id)))
+            this.send(peer,{op:'offer',...leaf(v),author:v.author});
+        }
+        this.draw();
+      }
+      return;
+    }
     if(m.op==='inventory'){
       const author=m.author;
       if(typeof author!=='string'||author===this.self||author.length>80||
@@ -152,18 +175,20 @@ export class RoomFiles{
     }
     if(m.op==='pull'){
       const who=this.owner?peer:(m.who??this.host);if(typeof who!=='string'||who.length>80||who===v.author)return;
-      if(this.local.has(v.id))await this.respond(who,v,m.pos);
-      else if(this.owner&&this.channels.has(v.author)){
-        const k=who+'/'+v.id+'/'+m.pos;
-        if(this.requests.size>=256){for(const [key,t] of this.requests)if(t<Date.now())this.requests.delete(key);}
-        if(this.requests.size>=256)return;
-        this.requests.set(k,Date.now()+12000);this.send(v.author,{op:'pull',id:v.id,pos:m.pos,who});
-      }return;
+      if(this.local.has(v.id)||this.owner&&this.channels.has(v.author))await this.queueBlock(who,v,m.pos);
+      return;
     }
     if(m.op!=='block'||typeof m.data!=='string'||m.data.length!==4*Math.ceil(Math.min(BLOCK,v.size-m.pos)/3))return;
     if(this.owner){
       if(peer!==v.author)return;
-      if(m.who!==this.self){const k=m.who+'/'+v.id+'/'+m.pos;if(!(this.requests.get(k)>Date.now()))return;this.requests.delete(k);this.send(m.who,{op:'block',id:v.id,pos:m.pos,data:m.data});return;}
+      if(m.who!==this.self){
+        if(typeof m.who!=='string')return;
+        const key=m.who+'/'+v.id+'/'+m.pos,request=this.requests.get(key);
+        if(request?.v!==v||!request.active||request.pacing||request.expires<=Date.now())return;
+        this.requests.delete(key);
+        this.send(request.to,{op:'block',id:v.id,pos:m.pos,data:m.data});
+        this.drainBlocks();return;
+      }
     }
     if(!this.downloads.get(v.id)?.bulk)await this.receive(v,m.pos,m.data);
   }
@@ -175,10 +200,85 @@ export class RoomFiles{
       throw Error(tr('Файл изменился или стал недоступен. Прикрепите его заново.'));
     }
   }
-  async respond(who,v,pos){
-    if(this.reads>=32)return;this.reads++;
-    try{const data=await this.readShared({op:'read',id:v.id,pos});if(!this.closed&&this.local.has(v.id))this.send(this.owner?who:this.host,{op:'block',id:v.id,pos,data,who});}
-    finally{this.reads--;}
+  // Guests fetching another guest's files still use the one-block protocol.
+  // Keep only request metadata until both the disk and the return channel
+  // have capacity. A reader can have four priority windows outstanding.
+  dropBlocks(test){
+    for(const [key,r] of this.requests)if(test(r))this.requests.delete(key);
+  }
+  reservedBytes(to){
+    let bytes=0;
+    for(const r of this.requests.values())if(r.to===to&&r.active)bytes+=REPLY_BYTES;
+    return bytes;
+  }
+  queueBlock(who,v,pos){
+    const key=who+'/'+v.id+'/'+pos,now=Date.now();
+    let count=0;
+    for(const [k,r] of this.requests){
+      if(r.expires<=now)this.requests.delete(k);
+      else if(r.who===who)count++;
+    }
+    if(this.requests.has(key)||count>=MAX_PER_READER||this.requests.size>=MAX_REQUESTS)return;
+    const r={who,v,pos,to:this.owner?who:this.host,expires:now+6000,active:false};
+    this.requests.set(key,r);this.drainBlocks(now);
+    return r.read;
+  }
+  drainBlocks(now=Date.now()){
+    if(this.closed||!this.requests.size)return;
+    const reserved=new Map();
+    for(const [key,r] of this.requests){
+      if(r.expires<=now||this.entries.get(r.v.id)!==r.v)this.requests.delete(key);
+      else if(r.active)reserved.set(r.to,(reserved.get(r.to)||0)+REPLY_BYTES);
+    }
+    for(const [key,r] of this.requests){
+      if(r.active)continue;
+      const {to,v,pos,who}=r,used=reserved.get(to)||0;
+      const channel=this.channels.get(to);
+      // Always leave the 256 KiB low-water mark clear for binary ranges.
+      if(used+REPLY_BYTES+Math.max(channel?.bufferedAmount||0,256*1024)>768*1024)continue;
+      if(this.local.has(v.id)){
+        if(this.reads>=32)continue;
+        r.active=true;r.expires=Infinity;
+        r.read=this.respond(key,r).catch(this.error);
+      }else if(this.owner&&this.fileLimit?.()){
+        if(this.reads>=32)continue;
+        r.active=true;r.pacing=true;r.expires=Infinity;
+        r.read=this.requestRelay(key,r).catch(this.error);
+      }else{
+        if(!this.owner||!this.send(v.author,{op:'pull',id:v.id,pos,who}))continue;
+        r.active=true;
+      }
+      reserved.set(to,used+REPLY_BYTES);
+    }
+  }
+  async requestRelay(key,r){
+    this.reads++;
+    try{
+      const {v,pos,who}=r;
+      // Guest to guest via the host consumes both download and upload.
+      await this.waitBudget(2*Math.min(BLOCK,v.size-pos));
+      if(this.closed||this.requests.get(key)!==r||this.entries.get(v.id)!==v)return;
+      r.pacing=false;r.expires=Date.now()+6000;
+      if(!this.send(v.author,{op:'pull',id:v.id,pos,who}))this.requests.delete(key);
+    }catch(error){
+      if(this.requests.get(key)===r)this.requests.delete(key);
+      throw error;
+    }finally{this.reads--;this.drainBlocks();}
+  }
+  async respond(key,r){
+    this.reads++;
+    try{
+      if(this.fileLimit?.()){
+        await this.waitBudget(Math.min(BLOCK,r.v.size-r.pos));
+        if(this.closed||this.requests.get(key)!==r||this.entries.get(r.v.id)!==r.v||!this.local.has(r.v.id))return;
+      }
+      const {v,pos,to,who}=r,data=await this.readShared({op:'read',id:v.id,pos});
+      if(!this.closed&&this.requests.get(key)===r&&this.entries.get(v.id)===v&&this.local.has(v.id))
+        this.send(to,{op:'block',id:v.id,pos,data,who});
+    }finally{
+      if(this.requests.get(key)===r)this.requests.delete(key);
+      this.reads--;this.drainBlocks();
+    }
   }
   async start(v){
     if(this.closed||!this.entries.has(v.id)||this.downloads.has(v.id))return;
@@ -189,11 +289,29 @@ export class RoomFiles{
       d.starting=false;d.lastData=Date.now();if(!v.size){const r=await this.api({op:'put',id:d.token,pos:0,data:''});this.saved(d,r);}else this.pull(d);this.draw();
     }catch(e){if(this.downloads.get(v.id)===d){await this.cancel(v.id,'failed');throw e;}}
   }
-  pull(d){
+  async pacedPull(d,limit){
+    d.pacing=true;
+    const pos=d.pos,step=d.bulk?FRAME:BLOCK;
+    const grant=Math.min(d.v.size-pos,step*Math.min(d.blocks.size?1:limit,d.bulk?RANGE/FRAME:WINDOW));
+    try{await this.waitBudget(grant);}
+    catch(error){
+      if(this.downloads.get(d.v.id)===d){await this.cancel(d.v.id,'failed');throw error;}
+      return;
+    }finally{d.pacing=false;}
+    if(d.pos!==pos){this.pull(d);return;}
+    d.last=Date.now();this.pull(d,pos+grant);
+  }
+  pull(d,until=Infinity){
     if(this.closed||this.downloads.get(d.v.id)!==d||d.paused||d.unavailableSince||d.final||d.starting||d.writing||!this.entries.has(d.v.id))return;
+    if(d.pacing||d.pos>=d.v.size)return;
     if(!d.pending.size&&!d.blocks.size)d.bulk=!!(d.pos%FRAME===0 && this.bulk.has(d.v.author) && (this.owner||d.v.author===this.host));
+    const limit=this.fileLimit?.();
+    if(limit&&until===Infinity){
+      if(!d.pending.size)void this.pacedPull(d,limit).catch(this.error);
+      return;
+    }
     if(d.bulk){
-      const ceiling=Math.min(d.v.size,(Math.floor(d.pos/RANGE)+2)*RANGE);
+      const ceiling=until===Infinity?Math.min(d.v.size,(Math.floor(d.pos/RANGE)+(this.preferFiles?3:2))*RANGE):until;
       for(let p=d.pos;p<ceiling;){
         if(d.pending.has(p)||d.blocks.has(p)){p+=FRAME;continue;}
         let end=p;
@@ -204,7 +322,7 @@ export class RoomFiles{
       }
       return;
     }
-    for(let p=d.pos;p<Math.min(d.v.size,d.pos+BLOCK*WINDOW);p+=BLOCK){
+    for(let p=d.pos;p<Math.min(until,d.v.size,d.pos+BLOCK*WINDOW*(this.preferFiles?2:1));p+=BLOCK){
       if(d.pending.has(p)||d.blocks.has(p))continue;
       if(this.send(this.owner?d.v.author:this.host,{op:'pull',id:d.v.id,pos:p,who:this.self}))d.pending.add(p);
     }
@@ -272,7 +390,7 @@ export class RoomFiles{
     if(action==='pause'||action==='resume')return this.pause(id,action==='pause');
     if(action==='reveal')return this.api({op:'reveal',id:this.downloads.get(id).token});
   }
-  render(container,chat=false){
+  render(container,chat=null){
     const cache=chat?this.chatRows:this.rows;
     const scroll=chat&&container.parentElement,wasAtEnd=scroll&&scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<90;
     const entries=new Map(this.entries);for(const [id,d] of this.downloads)if(!entries.has(id))entries.set(id,d.v);
@@ -280,71 +398,86 @@ export class RoomFiles{
     for(const v of entries.values()){
       const d=this.downloads.get(v.id),available=this.entries.has(v.id),own=this.local.has(v.id);
       const author=own?tr('Вы'):this.names.get(v.author)||tr('Участник');
-      const key=JSON.stringify([author,own,available,!!d,d?.starting,d?.paused,d?.final]);
+      const waitingHost=own&&v.size>PREVIOUS_MAX&&!this.canOfferExtended();
+      const key=JSON.stringify([author,own,available,!!d,d?.starting,d?.paused,d?.final,waitingHost]);
       let saved=cache.get(v.id);
       if(!saved||saved.key!==key){
-        const row=document.createElement('article');row.className='file-row'+(chat?' chat-attachment':'');
+        const row=document.createElement('article');row.className='file-row';
         if(chat){
-          row.tabIndex=0;
+          row.dataset.filename=v.name;
           row.dataset.attachmentKind=attachmentKind(v);
           if((own||d?.final)&&['circle','photo','voice'].includes(attachmentKind(v)))row.classList.add('local-media');
         }
         row.classList.toggle('is-own',own);
         const name=text('strong',v.clip==='voice'?tr('Голосовое сообщение'):v.clip==='circle'?tr('Видеосообщение'):v.name);
         name.className='file-name';name.title=v.name;
-        const byline=text('small',author);byline.className='file-author';
-        const detail=document.createElement('div');detail.className='file-details';
-        detail.append(text('small',fileSize(v.size)));
+        if(!chat){const byline=text('small',author);byline.className='file-author';row.append(byline);}
+        const documentView=chat&&!v.clip&&!row.classList.contains('local-media');
+        const note=own&&v.size>PREVIOUS_MAX?(waitingHost
+          ?tr('Для файла больше 64 ГиБ нужно обновить LINK у создателя комнаты и подключиться заново.')
+          :tr('Файл больше 64 ГиБ виден только участникам с обновлённым LINK.')):'';
         const actions=document.createElement('div');actions.className='file-actions';
-        row.append(byline,name,detail);
+        let progress,meter,transfer;
+        if(!documentView){
+          const detail=document.createElement('div');detail.className='file-details';
+          detail.append(text('small',fileSize(v.size)));
+          if(note)detail.append(text('small',note));
+          row.append(name,detail);
+          if(d?.final)detail.append(text('small',tr('Сохранено')));
+          else if(d){
+            progress=text('small','');detail.append(progress);
+            meter=document.createElement('progress');meter.max=v.size||1;meter.setAttribute('aria-label',v.name);
+            if(!available)detail.append(text('small',tr('Ждём повторного подключения до минуты…')));
+          }
+        }
         if(chat && v.caption){const caption=document.createElement('p');caption.className='attachment-caption';appendChatText(caption,v.caption);row.append(caption);}
-        let progress,meter;
-        if(own)actions.append(btn('Убрать',()=>this.withdraw(v.id)));
-        else if(d?.final)detail.append(text('small',tr('Сохранено')));
-        else if(d){
-          progress=text('small','');detail.append(progress);
-          meter=document.createElement('progress');meter.max=v.size||1;meter.setAttribute('aria-label',v.name);row.append(meter);
-          if(available&&!d.starting)actions.append(btn(d.paused?'Продолжить':'Пауза',()=>this.pause(v.id,!d.paused),'pause'));
-          if(!available)detail.append(text('small',tr('Ждём повторного подключения до минуты…')));
-          actions.append(btn('Отмена',()=>this.cancel(v.id)));
-        }else{
-          const download=btn('Скачать',()=>this.start(v),'download');actions.append(download);
-          if(chat&&v.clip)this.player.styleTrigger(download,v);
+        if(meter)row.append(meter);
+        const id=own?v.id:d?.token;
+        const state=own?'shared':d?.final?'saved':!d?'offered':d.paused?'paused':d.starting?'preparing':'receiving';
+        const handlers={
+          withdraw:()=>this.withdraw(v.id),download:()=>this.start(v),reveal:()=>this.api({op:'reveal',id}),
+          pause:()=>this.pause(v.id,true),resume:()=>this.pause(v.id,false),cancel:()=>this.cancel(v.id)
+        };
+        for(const [action,title] of attachmentCommands({state,canPause:available},own,{
+          withdraw:'Убрать',revealOriginal:!v.clip&&!v.memoryOnly,canResume:available
+        })){
+          const trigger=btn(title,handlers[action],action==='resume'?'pause':action);
+          actions.append(trigger);
+          if(action==='download'&&chat&&v.clip)this.player.styleTrigger(trigger,v);
         }
         if(own||d?.final){
-          const id=own?v.id:d.token;
-          if(!own||(!v.clip&&!v.memoryOnly))actions.append(btn('Показать в папке',()=>this.api({op:'reveal',id})));
           if(attachmentKind(v))
             {
               const read=()=>this.api({op:'preview',id,meta:leaf(v)});
-              const meta={...v,id,own};
-              const preview=btn(chat&&v.clip==='voice'?'Прослушать':'Просмотреть',()=>chat?this.player.toggle(row,preview,id,meta,read,this.error):this.view?.(id,v));
+              const meta={...v,id,own,photoAuthor:author};
+              const preview=btn(chat&&v.clip==='voice'?'Прослушать':'Просмотреть',()=>chat?this.player.toggle(row,preview,id,meta,read,this.error):this.view?.(id,v),'preview');
               if(chat){preview.setAttribute('aria-expanded','false');this.player.styleTrigger(preview,meta,read);}actions.append(preview);
             }
         }
-        if(actions.childElementCount)row.append(actions);
-        if(chat){
-          const stamp=chatTimestamp(v.seenAt);
-          if(stamp){
-            const meta=document.createElement('footer');meta.className='link-chat-meta';meta.append(stamp);row.append(meta);
-          }
-        }
+        if(documentView){
+          const status=d?.final?tr('Сохранено'):d&&!available?tr('Ждём повторного подключения до минуты…'):
+            d?.paused?tr('Пауза'):d?.starting?tr('Проверка сохранённой части'):d?tr('Скачивание'):'';
+          if(d&&!d.final)transfer=document.createElement('div');
+          row.append(fileCard({name:v.name,title:name,size:v.size,state,status,note,actions,meter:transfer}));
+        }else if(actions.childElementCount)row.append(actions);
         const focused=saved?.row.contains(document.activeElement)?document.activeElement.dataset.action:null;
-        if(saved?.row.isConnected)saved.row.replaceWith(row);else if(chat)container.append(row);
+        if(chat)chat.placeFile(row,{id:v.id,author,time:v.seenAt,own},saved?.row);
+        else if(saved?.row.isConnected)saved.row.replaceWith(row);
         if(focused&&document.hasFocus()){
           const current=[...actions.children].find(button=>button.dataset.action===focused)||actions.firstElementChild;
           current?.focus({preventScroll:true});
         }
-        saved={row,key,progress,meter};cache.set(v.id,saved);
+        saved={row,key,progress,meter,transfer,remove:()=>chat?chat.removeFile(row):row.remove()};cache.set(v.id,saved);
       }
-      if(saved.progress){
+      if(saved.transfer)transferMeter(saved.transfer,d.pos,v.size,this.sampleRate(d),v.name);
+      else if(saved.progress){
         const rate=this.sampleRate(d);
         saved.meter.value=d.pos;
         saved.progress.textContent=transferText(d.pos,v.size,rate);
       }
       rows.push(saved.row);
     }
-    for(const [id,old] of cache)if(!entries.has(id)){old.row.remove();cache.delete(id);}
+    for(const [id,old] of cache)if(!entries.has(id)){old.remove();cache.delete(id);}
     if(chat){this.player.reconcile();if(wasAtEnd)scroll.scrollTop=scroll.scrollHeight;return;}
     if(!rows.length){if(container.firstChild?.nodeName==='P')return;rows.push(text('p',tr('Здесь появятся файлы, которыми поделятся участники.')));}
     if(rows.length!==container.children.length||rows.some((r,i)=>container.children[i]!==r))container.replaceChildren(...rows);
@@ -355,10 +488,10 @@ export class RoomFiles{
     for(const s of this.senders.values())s.close();
     for(const ch of this.channels.values()){ch.onclose=ch.onmessage=ch.onopen=null;ch.close();}
     for(const cache of [this.rows,this.chatRows]){
-      for(const {row} of cache.values())row.remove();
+      for(const saved of cache.values())saved.remove();
       cache.clear();
     }
-    this.senders.clear();this.channels.clear();this.bulk.clear();this.inventories.clear();
+    this.senders.clear();this.channels.clear();this.extended.clear();this.bulk.clear();this.inventories.clear();
     this.entries.clear();this.local.clear();this.requests.clear();this.names.clear();this.downloads.clear();this.recent.clear();
     this.api({op:'clear'}).catch(()=>{});
     this.draw();

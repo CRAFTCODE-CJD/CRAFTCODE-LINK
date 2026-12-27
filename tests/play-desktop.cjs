@@ -76,6 +76,9 @@ module.exports=async function playDesktop(a,b){
 };
 
 async function run(a,b,nat,qhd){
+  const reverse=process.env.LINK_QA_PLAY_HANDOFF==='1';
+  const roomOwner=a.page,roomGuest=b.page;
+  if(reverse)[a,b]=[b,a];
   const host=a.page,guest=b.page;
   const playback=await guest.evaluate(()=>window.craftlink.graphicsStatus());
   assert.equal(playback.early,process.env.LINK_QA_PLAY_EARLY==='1');
@@ -92,6 +95,7 @@ async function run(a,b,nat,qhd){
       fixture.child.stdin.write('restore\n');await fixture.expect(/^restored$/);
     }
     await a.app.evaluate((_,id)=>globalThis.gameWindow=id,fixture.target);
+    if(reverse)await roomOwner.click('#navFriends');
     await host.click('#navFriends');
     if(qhd){
       await host.click('#settingsBtn');await host.click('[data-pane=stream]');
@@ -99,15 +103,88 @@ async function run(a,b,nat,qhd){
       await host.click('#closeSettingsDialog');
     }
     const inviteFromGame=process.env.LINK_QA_PLAY_INVITE==='1';
+    if(reverse)assert(!inviteFromGame);
     if(inviteFromGame)await host.click('#linkHost');
     else{
-      await host.locator('#workspaceContacts .contact-card').filter({has:host.getByText('Борис',{exact:true})})
+      await roomOwner.locator('#workspaceContacts .contact-card').filter({has:roomOwner.getByText('Борис',{exact:true})})
         .getByRole('button',{name:'Позвонить',exact:true}).click();
       console.log('Room call requested');
-      await guest.click('#peerAccept');await count(host,2);await count(guest,2);
-      await guest.waitForFunction(()=>window.pc?.connectionState==='connected');
+      await roomGuest.click('#peerAccept');await count(host,2);await count(guest,2);
+      await roomGuest.waitForFunction(()=>window.pc?.connectionState==='connected');
+      if(reverse){
+        const cycles=process.env.LINK_QA_PLAY_SWAPS==='1'?20:1;
+        await roomGuest.click('#playBtn');
+        await roomOwner.click('#playBtn');
+        const viaPanel=process.env.LINK_QA_PLAY_LAUNCHER==='1';
+        if(viaPanel){
+          await roomOwner.check('#playLauncherKey');
+          await roomOwner.waitForSelector('#playLauncherKey:checked:enabled');
+          await roomOwner.click('#playClose');
+        }
+        for(const page of [roomOwner,roomGuest])await page.evaluate(()=>window.initialCall=window.pc);
+        for(let i=0;i<cycles;i++){
+          await roomGuest.click('[data-action="gamePropose"]');
+          if(i===0&&viaPanel){
+            await roomOwner.waitForSelector('#playBtn.has-request');
+            const opened=b.app.waitForEvent('window',{timeout:5000});
+            await b.app.evaluate(()=>globalThis.qaLauncher());
+            const popup=await opened;
+            await popup.waitForSelector('.proposal button:enabled');
+            const win=await b.app.browserWindow(popup);
+            assert(await win.evaluate(w=>!w.isFocusable()&&!w.isFocused()&&w.isVisible()));
+            assert(await roomOwner.isHidden('#playDialog'));
+            if(process.env.LINK_UI_QA_IMAGES)await popup.screenshot({path:require('node:path').join(process.env.LINK_UI_QA_IMAGES,'play-overlay-hosting.png')});
+            await popup.click('.proposal button');
+            await roomOwner.waitForSelector('[data-action="gameApprove"]');
+            assert(await roomGuest.isHidden('#playChoose'));
+            console.log('PASS | overlay opens review, no approval or focus change on receipt');
+          }
+          await roomOwner.click('[data-action="gameApprove"]');
+          await roomOwner.waitForSelector('#playSeatLobby:visible');
+          await roomGuest.waitForSelector('#playChoose:visible');
+          assert(await roomGuest.isHidden('#playGrant'));
+          if(i===cycles-1)break;
+          await (i%2?roomGuest:roomOwner).click('[data-action="gameReturn"]');
+          await roomOwner.waitForSelector('#playChoose:visible');
+          await roomGuest.waitForSelector('[data-action="gamePropose"]:visible');
+          assert(await roomOwner.isHidden('#playGrant'));
+          await wait(510); // Respect the same request rate limit as the real clients.
+        }
+        console.log('PASS | accepted hosting offers in one call:',cycles);
+        await roomOwner.click('#playClose');
+        await roomGuest.waitForSelector('#playChoose:visible');
+        assert(await roomGuest.isHidden('#playInvite'));
+        await roomGuest.click('#playClose');
+        console.log('PASS | host a game as the room guest, no room privileges');
+      }
     }
-    await host.click('#playBtn');await host.click('#playChoose');
+    const launcher=process.env.LINK_QA_PLAY_LAUNCHER==='1';
+    if(launcher){
+      assert(!inviteFromGame&&process.env.LINK_QA_PLAY_OVERLAY==='1');
+      await guest.click('#playBtn');
+      await guest.waitForFunction(()=>document.querySelector('#playAsk').textContent.includes('P2'));
+      await guest.click('#playAsk');await guest.click('#playClose');
+      await host.waitForSelector('#playBtn.has-request');
+    }
+    await host.click('#playBtn');
+    if(launcher){
+      await host.check('#playLauncherKey');await host.waitForSelector('#playLauncherKey:checked:enabled');
+      await host.click('#playClose');
+      const opened=a.app.waitForEvent('window',{timeout:5000});
+      await a.app.evaluate(()=>globalThis.qaLauncher());
+      const popup=await opened;
+      await popup.waitForSelector('#openRoom');
+      assert.equal(await popup.innerText('.preference span'),'P2');
+      const win=await a.app.browserWindow(popup);
+      assert(await win.evaluate(w=>!w.isFocusable()&&!w.isFocused()&&w.isVisible()));
+      assert.equal(await popup.evaluate(()=>window.gamePanel.act({op:'offer',slot:2,mode:'actions'})),false);
+      if(process.env.LINK_UI_QA_IMAGES)await popup.screenshot({path:require('node:path').join(process.env.LINK_UI_QA_IMAGES,'play-overlay-launcher.png')});
+      await popup.click('#openRoom');
+      await host.waitForSelector('#playDialog[open]');
+      assert.equal(await host.isVisible('#playGrant'),false);
+      console.log('PASS | Pre-share overlay sees P2 and opens the room without granting input');
+    }
+    await host.click('#playChoose');
     await host.click('#sourcesGrid .source-card:enabled');
     if(await host.isEnabled('#withSystemAudio'))await host.uncheck('#withSystemAudio');
     await host.click('#startShare');
@@ -130,8 +207,10 @@ async function run(a,b,nat,qhd){
       await a.app.evaluate(()=>globalThis.qaToggle());
       console.log('PASS | Invite from overlay, accept in LINK, room remains view-only');
     }
+    if(launcher)await host.click('#playRequests .button');
     await host.waitForSelector('#playOfferBtn:enabled');
-    await guest.click('.voice-tile[data-slot="0"] .tile-watch');
+    if(launcher)assert(await a.app.evaluate(()=>globalThis.qaLauncher===null));
+    await guest.click(reverse?'.voice-tile[data-slot="1"] .tile-watch':'.voice-tile[data-slot="0"] .tile-watch');
     if(qhd&&fixture.child&&process.env.LINK_QA_PLAY_RESIZE==='1'){
       await guest.waitForFunction(()=>document.querySelector('#remoteVideo')?.videoWidth===1280);
       fixture.child.stdin.write('qhd\n');await fixture.expect(/^resized$/);
@@ -162,14 +241,22 @@ async function run(a,b,nat,qhd){
     const overlay=process.env.LINK_QA_PLAY_OVERLAY==='1';
     if(overlay){
       await host.click('#playClose');
+      if(fixture.child&&await a.app.evaluate(()=>globalThis.qaPanelState!=='active')){
+        fixture.child.stdin.write('minimize\n');await fixture.expect(/^minimized$/);
+        await wait(180);
+        fixture.child.stdin.write('restore\n');await fixture.expect(/^restored$/);
+      }
       const menu=await panel();
-      await menu.click('#invite');await menu.click('#room');
+      if(reverse)assert(await menu.isHidden('#invite'));
+      else{await menu.click('#invite');await menu.click('#room');}
       await menu.click('.row .primary');
       if(fixture.child&&process.env.LINK_QA_PLAY_FOCUS==='1'){
         const win=await a.app.browserWindow(menu);
-        const initial=await win.evaluate(w=>w.getBounds().x);
-        await menu.click('#side');await wait(150);
-        assert.notEqual(await win.evaluate(w=>w.getBounds().x),initial);
+        const initial=(await menu.locator('#panel').boundingBox()).x;
+        const bounds=await win.evaluate(w=>w.getBounds());
+        await menu.click('#side');await wait(240);
+        assert((await menu.locator('#panel').boundingBox()).x<initial);
+        assert.deepEqual(await win.evaluate(w=>w.getBounds()),bounds);
         await menu.click('#side');
         fixture.child.stdin.write('minimize\n');await fixture.expect(/^minimized$/);await wait(250);
         assert.equal(await win.evaluate(w=>w.isVisible()),false);
@@ -312,7 +399,7 @@ async function run(a,b,nat,qhd){
     }
     timings.sort((a,b)=>a-b);reaction.sort((a,b)=>a-b);
     if(mapped)console.log('PASS | mapped stick -> keys, 24 game responses without controller SDK');
-    console.log('Command to guest display (ms)',Math.round((timings[11]+timings[12])/2),'p95',Math.round(timings[22]));
+    console.log('Command to guest display (ms)',Math.round((timings[11]+timings[12])/2),'p95',Math.round(timings[22]),'p99 (24 samples, maximum)',Math.round(timings[23]));
     const rx=await guest.evaluate(()=>summary());
     const change=k=>rx[k]-before[k];
     const mean=(key,divisor='framesDecoded')=>change(divisor)>0&&Number.isFinite(change(key))?
@@ -385,16 +472,13 @@ async function run(a,b,nat,qhd){
         nat.shape({offline:true});
         await watch();
         await wait(340);
-        nat.shape(null);
-        await guest.waitForSelector('#playResume:visible',{timeout:4500});
-        await wait(550);
         assert(await guest.isHidden('#playSurface'));
-        assert.match(await guest.innerText('#playDetail'),/Задержка сети|Network delay/);
-        if(process.env.LINK_UI_QA_IMAGES)await guest.locator('#streamStage').screenshot({
-          path:require('node:path').join(process.env.LINK_UI_QA_IMAGES,'play-stage-recover.png')});
         assert.deepEqual(fixture.rows?await fixture.rows():fixture.messages,[]);
-        await guest.click('#playResume');await control();
-        console.log('PASS | short interruption releases all inputs, explicit Resume on same authenticated channel');
+        nat.shape(null);
+        await control();
+        await guest.waitForFunction(()=>document.activeElement?.id==='playSurface');
+        assert.deepEqual(fixture.rows?await fixture.rows():fixture.messages,[]);
+        console.log('PASS | short interruption releases inputs, then automatic return',reverse?'with delegated host':'with room creator hosting');
       }
       if(fixture.child){
         const cycles=process.env.LINK_QA_PLAY_RESTORE==='1'?4:1;
@@ -441,14 +525,33 @@ async function run(a,b,nat,qhd){
       assert.deepEqual(fixture.rows?await fixture.rows():fixture.messages,[]);
       console.log('PASS | 60 exact down/up pairs after resume, no duplicate, missing or held keys');
     }
-    const revoke=overlay?await panel():null;
+    const handBack=reverse&&process.env.LINK_QA_PLAY_HELD==='1';
+    if(handBack&&await host.isHidden('#playDialog'))await host.click('#playBtn');
+    const revoke=overlay&&!handBack?await panel():null;
     await guest.keyboard.down('ArrowRight');await fixture.expect(new RegExp('^state '+endLane+' 2 0$'));
-    if(overlay)await revoke.click('.row .danger');
+    if(handBack)await host.click('[data-action="gameReturn"]');
+    else if(overlay)await revoke.click('.row .danger');
     else await host.click('#playStop');
     await fixture.expect(new RegExp('^state '+endLane+' 0 0$'));
     await guest.waitForSelector('#playSurface',{state:'hidden'});
     await guest.keyboard.up('ArrowRight');await guest.keyboard.press('ArrowRight');await wait(250);
     assert.deepEqual(fixture.rows?await fixture.rows():fixture.messages,[]);
+    if(reverse){
+      if(!handBack){
+        if(overlay)await a.app.evaluate(()=>globalThis.qaToggle());
+        if(await host.isHidden('#playDialog'))await host.click('#playBtn');
+        await host.click('[data-action="gameReturn"]');
+      }
+      await host.waitForSelector('#playSeatLobby:visible');
+      await guest.click('#playBtn');await guest.waitForSelector('#playChoose:visible');
+      assert(await guest.isHidden('#playGrant'));assert(await host.isHidden('#playSurface'));
+      for(const page of [roomOwner,roomGuest])assert(await page.evaluate(()=>window.initialCall===window.pc&&window.pc.connectionState==='connected'));
+      if(process.env.LINK_QA_WGC==='1'){
+        const stopped=await a.app.evaluate(()=>globalThis.wgcMetrics);
+        assert(stopped.stops>0);assert.equal(stopped.leased,0);
+      }
+      console.log('PASS | hand back, native key released, textures returned, call connected, held during handoff:',handBack);
+    }
     console.log(JSON.stringify({test:'real window, LINK room, two local Electron clients',game:fixture.engine||'Win32',samples:timings.length,
       medianMs:Math.round((timings[11]+timings[12])/2),p95Ms:Math.round(timings[22]),...stats}));
   }catch(e){

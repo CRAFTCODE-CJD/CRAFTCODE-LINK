@@ -7,10 +7,16 @@ const {createInterface}=require('node:readline');
 const {setTimeout:delay}=require('node:timers/promises');
 const {inspectSources}=require('../src/window-sources.cjs');
 const {openDevice,watchGame,availableSeats}=require('../src/play/device.cjs');
-async function game(pads=false){
-  const child=spawn(pads?'out/qa-rp/pads.exe':'out/qa-rp/fixture.exe',[],{windowsHide:true,env:{...process.env,LINK_QA_GAME:'1'}});
-  const messages=[];
-  createInterface({input:child.stdout}).on('line',line=>messages.push(line));
+async function game(policyFixture=null){
+  const bin=policyFixture?policyFixture:process.env.LINK_QA_PLAY_BACKGROUND==='1'?'out/qa-rp/fixture-background.exe':'out/qa-rp/fixture.exe';
+  const child=spawn(bin,[],{windowsHide:true,env:{...process.env,LINK_QA_GAME:'1'}});
+  const messages=[],timing={applied:null};
+  createInterface({input:child.stdout}).on('line',line=>{
+    // Timestamp only the opt-in fixture's acknowledgement of a right press.
+    // Includes drawing the new marker, stdout and this process's scheduling.
+    if(/^state [0-4] 2 0$/.test(line))timing.applied=performance.timeOrigin+performance.now();
+    messages.push(line);
+  });
   async function expect(expected,ms=2000){
     const until=Date.now()+ms;
     while(!messages.length&&child.exitCode===null&&Date.now()<until)await delay(5);
@@ -28,7 +34,7 @@ async function game(pads=false){
     const id='window:'+(await expect(/^window \d+$/)).split(' ')[1]+':0';
     const target=(await inspectSources([id],new Set())).get(id);
     assert.equal(target?.process,child.pid);
-    return {target,expect,close,child,messages};
+    return {target,expect,close,child,messages,timing};
   }catch(e){await close();throw e;}
 }
 // Scope every assertion to helpers created by this run. Reopening immediately
@@ -59,7 +65,39 @@ async function helperTeardown(target){
   assert.equal(closed.length,12);
   console.log('PASS Windows | 6 hotkey reacquisitions, 12 owned watch and seat processes exited');
 }
+// Run only the same permission query used by the host panel. No focus,
+// global shortcut, controller activation or OS input is needed for this check.
+async function probeOnly(){
+  process.env.LINK_QA_PLAY_BACKGROUND='1';
+  const g=await game();
+  try{
+    assert.equal(await availableSeats(g.target),'turn');
+    assert.equal(await availableSeats({...g.target,started:'1'}),null);
+    assert.equal(await availableSeats(g.target),'turn');
+    assert.deepEqual(g.messages,[]);
+  }finally{await g.close();}
+  assert.equal(await availableSeats(g.target),null);
+  // Only rename our own synthetic QA fixture. No anti-cheat or actual game.
+  const path=require('node:path'),fs=require('node:fs/promises');
+  const dir=await fs.mkdtemp(path.resolve('out/qa-rp/policy-'));
+  const fixture=path.join(dir,'Battlefield-LINK-Fixture.exe');
+  try{
+    await fs.copyFile('out/qa-rp/fixture-background.exe',fixture,fs.constants.COPYFILE_EXCL);
+    const blocked=await game(fixture);
+    try{
+      assert.equal(await availableSeats(blocked.target),'view-only');
+      const report=Promise.withResolvers();
+      const monitor=watchGame(blocked.target,report.resolve);
+      const timer=setTimeout(()=>report.reject(Error('Missing view-only response')),2000);
+      try{assert.equal(await report.promise,'view-only');}
+      finally{clearTimeout(timer);monitor.close();}
+      assert.deepEqual(blocked.messages,[]);
+    }finally{await blocked.close();}
+  }finally{await fs.rm(fixture,{force:true,maxRetries:3});await fs.rmdir(dir);}
+  console.log('PASS Windows | verified window, stale and closed targets denied, synthetic view-only window refused seats and overlay, no input');
+}
 async function main(){
+  if(process.env.LINK_QA_PLAY_PROBE_ONLY==='1')return probeOnly();
   const g=await game();
   const reasons=[];
   const open=(extra={},launch)=>openDevice({target:g.target,mode:'both',slot:2,

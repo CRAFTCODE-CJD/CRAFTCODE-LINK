@@ -27,7 +27,7 @@ async function open(label){
  assert(userData.startsWith(profile+path.sep));
  const page=await app.firstWindow();page.setDefaultTimeout(20000);await page.click('#entryLater');return {app,page};
 }
-async function prepareDownload(hostApp,host,viewer,mib){
+async function prepareDownload(host,viewer,mib){
  const size=mib*1024**2,filename='timing-fixture.bin',source=path.join(tmp,filename);
  const hash=crypto.createHash('sha256'),block=Buffer.allocUnsafe(1024**2);
  const file=await fs.promises.open(source,'wx');
@@ -39,13 +39,12 @@ async function prepareDownload(hostApp,host,viewer,mib){
    }
  }finally{await file.close();}
  const expected=hash.digest('hex');
- await hostApp.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},source);
  for(const page of [host,viewer]){
    if(await page.locator('#roomSidebar').isHidden())await page.click('#togglePanelBtn');
    const shelf=page.locator('#roomShelf');
    if(!await shelf.evaluate(el=>el.open))await shelf.locator('summary').click();
  }
- await host.click('#shelfOffer');
+ await require('./pick-attachments.cjs')(host,'#shelfOffer',source);
  const row=viewer.locator('#shelfItems .file-row').filter({hasText:filename});
  const download=row.getByRole('button',{name:/^(Скачать|Download)$/});
  await download.waitFor();
@@ -145,7 +144,7 @@ async function prepareDownload(hostApp,host,viewer,mib){
    const limits={p95Ms:optionalLimit('LINK_AV_P95_LIMIT_MS'),medianMs:optionalLimit('LINK_AV_MEDIAN_LIMIT_MS')};
    const mib=Number(process.env.LINK_AV_DOWNLOAD_MIB||0);
    assert(Number.isInteger(mib)&&mib>=0&&mib<=512,'Invalid download size');
-   const transfer=mib?await prepareDownload(app,host,g,mib):null;
+   const transfer=mib?await prepareDownload(host,g,mib):null;
    if(transfer){
      // Measure on the same established call before the recipient starts saving the file.
      const warmupEnd=Date.now()+5000;

@@ -59,6 +59,7 @@ export function controllerFigure(parent,model,guide=null){
   const dots='url(#'+prefix+'dots)';
   const shell=group(root),lines=group(root),controls=group(root);
   const buttons=[],sticks=[],meters=[],captions=[];
+  let stickCaption;
   const mirror='translate(640 0) scale(-1 1)';
   function button(i,x,y){
     const g=group(controls,x,y);g.classList.add('di-key');g.dataset.button=i;
@@ -195,8 +196,8 @@ export function controllerFigure(parent,model,guide=null){
     callout(1,true,183,'H600 L578 161 H566');
     callout(2,true,232,'H588 L542 186 H526 L501 161 H480');
     callout(0,true,281,'H500 V227');
-    const note=text(lines,320,369,guide.stick,15,'#afc9d8');
-    note.classList.add('stick-caption');
+    stickCaption=text(lines,320,369,guide.stick,15,'#afc9d8');
+    stickCaption.classList.add('stick-caption');
   }
   return p=>{
     const raw=!!p&&p.mapping!=='standard';
@@ -214,6 +215,9 @@ export function controllerFigure(parent,model,guide=null){
     }
     if(guide){
       const state=guide.read();
+      const label=state.stick||guide.stick;
+      if(stickCaption.textContent!==label)stickCaption.textContent=label;
+      stickCaption.toggleAttribute('data-editable',!!state.editableStick);
       for(const {i,label,caption} of captions){
         const enabled=!raw||i<4;
         const value=enabled?state.labels[i]:'—';

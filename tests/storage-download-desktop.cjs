@@ -9,8 +9,7 @@ module.exports=async({a,b})=>{
   await b.page.click('#closeSettingsDialog');await b.page.click('#navChats');await b.page.locator('#dmList button').click();
   await b.page.waitForFunction(()=>!document.querySelector('#dmInput').disabled);
   const original=crypto.randomBytes(64*1024+19),filename=path.join(a.base,'Selected storage fixture.bin');await fs.writeFile(filename,original);
-  await a.app.evaluate(({dialog},filename)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filename]});},filename);
-  await a.page.click('#dmAttach summary');await a.page.click('#dmFile');
+  await a.page.click('#dmAttach summary');await require('./pick-attachments.cjs')(a.page,'#dmFile',filename);
   const row=b.page.locator('#dmLog article').last();await row.locator('.link-chat-body').filter({hasText:'Selected storage fixture.bin'}).waitFor();
   await row.locator('[data-action=download]').click();await row.locator('[data-action=reveal]').waitFor();
   const entries=await fs.readdir(selected,{recursive:true,withFileTypes:true}),saved=entries.filter(e=>e.isFile()).map(e=>path.join(e.parentPath,e.name));

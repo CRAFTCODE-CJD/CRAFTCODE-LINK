@@ -13,6 +13,10 @@ const levels = [
 // In a game the application owns spatial scaling and Chromium handles
 // pacing. Keep the CPU guard, receiver limits and rate budget independent.
 const gameShapes=[[540,30],[720,40],[900,50],[1080,60]];
+const levelForBudget=budget=>{
+  const index=levels.findIndex(v=>budget<v.budget);
+  return index<0?levels.length:index;
+};
 // RTP's packet-send delay includes the sender's normal pacing. Use a small
 // bounded healthy baseline rather than assuming every 21 ms is congestion.
 const queueSample=value=>Number.isFinite(value)&&value>=0&&value<=1000;
@@ -48,6 +52,8 @@ export class LinkQuality {
     this.resetRecoveryEvidence();
   }
   resetRecoveryEvidence(){
+    this.rateProbe=false;this.pressuredRtt=null;this.drainedSamples=0;this.wasDrained=false;
+    this.justReduced=null;
     this.queueBaseline=null;this.elevatedFloor=null;this.retreatSamples=0;
     this.freshRecovery=0;this.feedbackAge=Infinity;this.shapeRelaxed=false;this.relaxBad=0;
   }
@@ -62,22 +68,27 @@ export class LinkQuality {
     // Keep the sender ceiling until the new path has delivered clean samples.
   }
 
-  sample({available,rttMs,video,active,activeMids,receiverPressure=false,audioTracks,pairId,gameTrack}){
+  sample({available,rttMs,video,active,activeMids,receiverPressure=false,audioTracks,pairId,gameTrack,directGame=false}){
+    const previousDirect=this.directRate;
+    this.directRate=null;
     const paceChanged=this.gamePacing.update({track:active===1?gameTrack:null,pairId,
       video:video.length===1?video[0]:null,budget:available*.82-mediaAudioReserve(audioTracks)});
+    const beforeProbe=this.rateProbe;
     const beforeShape=this.shapeRelaxed;
     this.observeRoute(pairId);
     const before=this.level;
+    const reduced=directGame&&active===1&&gameTrack&&this.justReduced===gameTrack&&this.pairId===pairId;
+    this.justReduced=null;
     if(!active){
       this.level=levels.length;this.good=this.bad=0;this.stableRtts=[];
       this.probePenalty=0;this.probe=null;
       this.activeKey=null;
       this.resetRecoveryEvidence();
-      const cpuChanged=this.cpuAdaptation.clear();return this.level!==before||beforeShape||cpuChanged||paceChanged;
+      const cpuChanged=this.cpuAdaptation.clear();return this.level!==before||beforeProbe||beforeShape||cpuChanged||paceChanged;
     }
     const activeKey=Array.isArray(activeMids)?JSON.stringify([...activeMids].sort()):String(active);
     if(this.activeKey!==activeKey){
-      this.activeKey=activeKey;this.freshRecovery=0;this.feedbackAge=Infinity;
+      this.activeKey=activeKey;this.wasDrained=false;this.rateProbe=false;this.pressuredRtt=null;this.drainedSamples=0;this.freshRecovery=0;this.feedbackAge=Infinity;
       this.shapeRelaxed=false;this.relaxBad=0;this.good=0;
     }
     // A stats gap after renegotiation is not an inactive screen. Preserve
@@ -86,8 +97,12 @@ export class LinkQuality {
     const telemetryComplete=video.length>=active;
     if(!telemetryComplete){
       this.good=0;this.freshRecovery=0;this.feedbackAge=Infinity;
-      this.stableRtts=[];this.retreatSamples=0;
-      if(!video.length){this.bad=0;return beforeShape!==this.shapeRelaxed||paceChanged;}
+      this.stableRtts=[];this.retreatSamples=0;this.drainedSamples=0;this.wasDrained=false;
+      this.rateProbe=false;
+      if(!video.length){
+        if(directGame)this.cpuAdaptation.sample([],activeMids);
+        this.bad=0;return beforeProbe||beforeShape!==this.shapeRelaxed||paceChanged;
+      }
     }
     if(Number.isFinite(rttMs))this.baseRtt=Math.min(this.baseRtt??rttMs,rttMs);
     const loss=video.some(v=>v.fractionLost>=0.04);
@@ -101,8 +116,7 @@ export class LinkQuality {
     const bandwidthSlow=video.some(v=>v.reason==='bandwidth' && missesCadence(v));
     const measured=Number.isFinite(available)&&available>0;
     const budget=measured?Math.max(0,(available*.82-mediaAudioReserve(audioTracks))/active):Infinity;
-    let wanted=levels.findIndex(v=>budget<v.budget);
-    if(wanted<0)wanted=levels.length;
+    let wanted=levelForBudget(budget);
     // A VPN can change the network below the existing ICE pair. Relearn the
     // RTT floor only after clean, consistently higher RTT and independent
     // evidence of headroom or a measured healthy sender queue/cadence.
@@ -169,7 +183,43 @@ export class LinkQuality {
       pipeline.captureFps>=30&&Number.isFinite(pipeline.encodedFps)&&pipeline.encodedFps>=0&&
       pipeline.encodedFps<=Math.min(10,pipeline.captureFps/4)&&
       (queued||picture.fractionLost>=.01||queueSample(pipeline.sendQueueMs)&&pipeline.sendQueueMs>=50);
-    const pressured=receiverPressure || loss || queuePressure || bandwidthSlow || stalled;
+    // A standalone game sender has no competing room audio or other video
+    // tracks in its bundle. On this path Chromium can report "none" even
+    // while it sends 15-20 fps from 60 and its packet queue is growing.
+    // Require two sustained samples, a measured budget and fresh motion.
+    const busyRoute=directGame&&measured&&picture&&picture.fractionLost>=.005&&
+      Number.isFinite(picture.mbps)&&picture.mbps*1e6>=available*.6;
+    const directMotion=directGame&&measured&&picture&&(picture.reason==='none'||picture.reason==='bandwidth')&&
+      pipeline?.seconds>=.5&&pipeline.seconds<=4&&Number.isFinite(pipeline.captureFps)&&pipeline.captureFps>=30&&
+      Number.isFinite(pipeline.encodedFps)&&pipeline.encodedFps>=0;
+    const constrained=directMotion&&pipeline.encodedFps<.6*Math.min(pipeline.captureFps,picture.fpsLimit??60)&&
+      (busyRoute||queueSample(pipeline.sendQueueMs)&&pipeline.sendQueueMs>=30);
+    // On a capacity cliff the last interval can still include many frames
+    // from before the drop. Waiting for a second slow sample can cost two
+    // seconds of queued video. Require a fresh, same-path drop, overload
+    // on the wire, a growing backlog AND missed cadence before skipping it.
+    if(directMotion&&pairId&&picture.height>=900&&queueKnown)this.directRate={gameTrack,pairId,available,queue};
+    const cliff=constrained&&this.directRate&&previousDirect?.gameTrack===gameTrack&&
+      previousDirect.pairId===pairId&&available<=previousDirect.available*.6&&
+      wanted<this.level&&queue>=Math.max(50,previousDirect.queue+25)&&
+      Number.isFinite(picture.mbps)&&picture.mbps>0&&picture.mbps*1e6>=budget*1.35;
+    // The encoder's current target can already be lower than the ICE
+    // estimate. Avoid an intermediate large keyframe during that drain.
+    // Never use a low target alone, or feed a prior sender cap back in.
+    // A large fresh RTCP loss report can arrive before the average sender
+    // queue hits 80ms. If the SAME moving stream also lost over half its
+    // capacity, the first resize should already fit the new encoder target.
+    const lossBurst=severeLoss&&this.directRate&&previousDirect?.gameTrack===gameTrack&&
+      previousDirect.pairId===pairId&&available<=previousDirect.available*.5&&
+      queued&&wanted<this.level&&picture.mbps*1e6>=budget*1.35;
+    if((cliff&&queue>=80||lossBurst)&&Number.isFinite(picture.targetBitrate)&&picture.targetBitrate>0&&
+       picture.targetBitrate<Math.min(budget,levels[this.level]?.rate??Infinity)*.7){
+      // A sub-780kb/s encoder target during keyframe debt can be transient.
+      // Keep at least the 720p rung if the measured path still funds it.
+      // Only a genuinely lower bandwidth budget can select the final rung.
+      wanted=Math.min(wanted,Math.max(1,levelForBudget(picture.targetBitrate)));
+    }
+    const pressured=receiverPressure || loss || queuePressure || bandwidthSlow || stalled || constrained;
     // At the minimum bitrate there is no lower rung to trigger a rollback.
     // Restore the extra shape guard on sustained measured degradation even
     // if the rate is already at its floor; don't flap for one mild report.
@@ -179,6 +229,38 @@ export class LinkQuality {
     }else this.relaxBad=0;
     if(receiverPressure && (loss || queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-2));
     else if(loss && (queued || slow))wanted=Math.min(wanted,Math.max(0,this.level-1));
+    // At 740 kbps Chromium can report "bandwidth" and encode only 24/40
+    // even after the queue has drained. Requiring 40 fps at the old rate
+    // would prevent it from ever probing the recovered path. A lower RTT
+    // alone is insufficient. Require current RTCP, motion and an empty queue.
+    // RTCP loss can precede the ICE RTT increase by a full stats interval.
+    // Congestion after the cap can also be downstream: our pacer stays
+    // empty while the route is full, loses packets and misses cadence.
+    // This only records the old RTT. It never authorizes a probe by itself.
+    if(directGame&&picture&&this.level<levels.length&&queued&&measured&&
+       (loss||localSendWait||busyRoute&&constrained)&&telemetryComplete)this.pressuredRtt=rttMs;
+    const relief=Number.isFinite(rttMs)&&rttMs>=0&&this.pressuredRtt!==null&&
+      rttMs<=this.pressuredRtt*.5&&this.pressuredRtt-rttMs>=40;
+    const drained=directGame&&picture&&relief&&nearFloor&&measured&&this.level<levels.length&&
+      picture.fractionLost===0&&!receiverPressure&&!cpu&&!busyRoute&&!constrained&&!stalled&&
+      queueKnown&&queue<=10&&pipeline.seconds>=.5&&pipeline.seconds<=4&&
+      pipeline.captureFps>=24&&pipeline.encodedFps>=12&&
+      (picture.reason==='none'||picture.reason==='bandwidth');
+    const capped=drained&&picture.reason==='bandwidth'&&!moving&&budget>=levels[this.level].rate*1.25&&
+      Number.isFinite(picture.mbps)&&picture.mbps*1e6>=levels[this.level].rate*.65;
+    this.drainedSamples=drained&&(capped||moving)?Math.min(2,this.drainedSamples+1):0;
+    // Do not pay for a larger keyframe with clean intervals accumulated
+    // before the path drained. Confirm the new cadence first.
+    if(drained&&!this.wasDrained&&!moving&&!this.rateProbe)this.good=0;
+    this.wasDrained=!!drained;
+    if(this.rateProbe&&(!directGame||!picture||!measured||(pressured&&!capped)||localSendWait||cpu||busyRoute)){
+      this.rateProbe=false;
+      this.good=0;
+    }
+    if(capped&&this.drainedSamples>=2&&!this.probePenalty&&!this.rateProbe){
+      this.rateProbe=true;this.good=0;this.freshRecovery=0;
+      return true;
+    }
     if(this.probe)this.probe.age++;
     if(pressured && wanted<this.level){
       this.good=0;this.bad+=receiverPressure && loss?2:1;
@@ -187,13 +269,31 @@ export class LinkQuality {
       // leave the decoder stalled for several seconds. A *fresh* severe video
       // loss observation plus a lower measured budget justifies entering the
       // lower ceiling immediately; a low estimate alone never does.
-      if(this.bad>=2||stalled||severeLoss&&measured){
+      // During a sharp drop the first resized keyframe can be the only
+      // frame to reach the wire. Give it one interval before paying for
+      // a second resize. Keep congestion control and rate caps in force.
+      const settling=reduced&&picture&&pipeline?.seconds>=.5&&pipeline.seconds<=2.5&&
+        pipeline.keyFrames>=1&&Number.isFinite(pipeline.encodedFps)&&pipeline.encodedFps<=10&&
+        picture.height>0&&this.level<gameShapes.length&&picture.height<=gameShapes[this.level][0];
+      if(!settling&&(this.bad>=2||stalled||cliff||severeLoss&&measured)){
+        if(directGame&&picture&&pairId)this.justReduced=gameTrack;
         if(this.probe&&this.probe.age<=5&&wanted<=this.probe.from)this.probePenalty=Math.min(3,this.probePenalty+1);
+        this.pressuredRtt=directGame&&Number.isFinite(rttMs)?rttMs:null;
         this.probe=null;this.level=wanted;this.bad=0;this.shapeRelaxed=false;
       }
     }else{
       this.bad=0;
-      const clean=telemetryComplete && delivering && !receiverPressure && !loss && !queuePressure && !cpu && (!bandwidthSlow || headroom);
+      // Do not send an even larger keyframe into a backlogged direct route.
+      // Keep probing after the queue drains, including after a route change.
+      // A low queue is also possible when WebRTC emits too few frames
+      // to fill it. If even the current bitrate does not fit, those slow
+      // intervals cannot fund a larger keyframe. A recovered cadence or
+      // capacity estimate allows probing again, including on a new path.
+      const starved=directGame&&picture&&measured&&this.level<levels.length&&
+        budget<levels[this.level].rate&&!moving&&pipeline?.seconds>=.5&&pipeline.seconds<=4&&
+        pipeline.captureFps>=24&&Number.isFinite(pipeline.encodedFps);
+      const clean=!starved&&!(directGame&&picture&&(constrained||localSendWait&&!moving||busyRoute&&!headroom))&&
+        telemetryComplete && delivering && !receiverPressure && !loss && !queuePressure && !cpu && (!bandwidthSlow || headroom);
       this.good=clean?this.good+1:0;
       const confirmed=clean&&active===1&&video.length===1&&moving&&confirmedLowRate&&this.feedbackAge<=3;
       this.freshRecovery=confirmed?Math.min(8,this.freshRecovery+1):0;
@@ -204,8 +304,20 @@ export class LinkQuality {
       if(this.probe&&this.probe.age>=5&&clean){this.probe=null;this.probePenalty=Math.max(0,this.probePenalty-1);}
       const measuredHeadroom=measured && wanted>this.level;
       const accelerated=this.freshRecovery>=2;
-      const needed=measuredHeadroom?(accelerated?2:3):(accelerated?3:4)+3*this.probePenalty;
+      // Leave the last step (removing the bitrate ceiling) conservative.
+      const fasterStep=accelerated&&this.drainedSamples===2&&this.level<levels.length-1&&!this.probePenalty;
+      const needed=measuredHeadroom?(accelerated?2:3):fasterStep?2:(accelerated?3:4)+3*this.probePenalty;
       if(this.level<levels.length && this.good>=needed){
+        // A capped sender can underestimate the available rate. Give an
+        // independent game stream one try at the next rate before paying
+        // for a larger keyframe. Real measured headroom can skip the probe.
+        // A clearly lower RTT with fresh, moving video is independent
+        // evidence of relief. Resume normal one-step probes in that case.
+        if(directGame&&picture&&measured&&!measuredHeadroom&&!this.rateProbe&&
+           !(relief&&accelerated)&&!busyRoute&&!localSendWait&&moving){
+          this.good=0;this.rateProbe=true;return true;
+        }
+        this.rateProbe=false;
         // A measured recovery can skip intermediate caps. With no independent
         // capacity estimate, release a single rung sooner: the old cap itself
         // may be preventing the estimator from seeing restored capacity. Back
@@ -216,7 +328,10 @@ export class LinkQuality {
         if(this.level===levels.length)this.shapeRelaxed=false;
       }
     }
-    return before!==this.level || beforeShape!==this.shapeRelaxed || cpuChanged || paceChanged;
+    return beforeProbe!==this.rateProbe || before!==this.level || beforeShape!==this.shapeRelaxed || cpuChanged || paceChanged;
+  }
+  get checkingRecovery(){
+    return this.level<levels.length&&this.drainedSamples>0&&!this.probePenalty;
   }
   limits(content,mid,game=false){
     const level=levels[this.level];
@@ -227,15 +342,16 @@ export class LinkQuality {
     const [height,fps]=(game||!this.shapeRelaxed)&&shape || [0,60];
     const cpu=this.cpuAdaptation.limit(content,mid);
     const combinedHeight=Math.min(height||Infinity,cpu.height||Infinity);
+    const rate=game&&this.rateProbe?levels[this.level+1]?.rate??6000000:level?.rate??Infinity;
     return {height:Number.isFinite(combinedHeight)?combinedHeight:0,
-      fps:Math.min(fps,cpu.fps),bitrate:Math.min(level?.rate??Infinity,game?this.gamePacing.rate:Infinity)};
+      fps:Math.min(fps,cpu.fps),bitrate:Math.min(rate,game?this.gamePacing.rate:Infinity)};
   }
 }
 
 // Store only numeric interval counters, never a complete RTCStatsReport. Timing
 // counters are cumulative; treating a lifetime average as the latest delay can
 // conceal a current glitch or lead the control loops to chase old disturbances.
-const audioCounterFields=['totalSamplesReceived','concealedSamples','silentConcealedSamples','jitterBufferEmittedCount',
+const audioCounterFields=['bytesReceived','totalSamplesReceived','concealedSamples','silentConcealedSamples','jitterBufferEmittedCount',
   'jitterBufferDelay','jitterBufferMinimumDelay','jitterBufferTargetDelay','removedSamplesForAcceleration',
   'insertedSamplesForDeceleration','packetsDiscarded','packetsLost','concealmentEvents'];
 const nonnegative=value=>Number.isFinite(value)&&value>=0;
@@ -271,6 +387,7 @@ export function audioInterval(s,old){
     // estimate of RTP packet loss or an instruction to change playback speed.
     acceleratedPct:pct(delta('removedSamplesForAcceleration')),deceleratedPct:pct(delta('insertedSamplesForDeceleration')),
     discardedPackets:delta('packetsDiscarded'),lostPackets:delta('packetsLost',true),concealmentEvents:delta('concealmentEvents'),
+    receivedBytes:delta('bytesReceived'),receivedSamples:count,emittedSamples:emitted,
     intervalSeconds:previous&&Number.isFinite(s.timestamp)?(s.timestamp-previous.timestamp)/1000:null};
 }
 
@@ -281,7 +398,9 @@ export function audioInterval(s,old){
 export function audioContinuity(report,history,receivers){
   const next=new Map(),samples=[],latest=new Map();
   for(const s of report.values()){
-    if(s.type!=='inbound-rtp' || s.kind!=='audio' || !/^\d+$/.test(s.mid) || !Number.isFinite(s.totalSamplesReceived) || !(s.totalSamplesReceived>0))continue;
+    if(s.type!=='inbound-rtp' || s.kind!=='audio' || !/^\d+$/.test(s.mid))continue;
+    const arrivingSystem=Number(s.mid)%3===2&&Number.isFinite(s.bytesReceived)&&s.bytesReceived>0;
+    if(!arrivingSystem&&!(Number.isFinite(s.totalSamplesReceived)&&s.totalSamplesReceived>0))continue;
     const current=latest.get(s.mid);
     // Replaced SSRCs may remain in RTCStatsReport with lifetime counters.
     if(!current||(s.lastPacketReceivedTimestamp??0)>(current.lastPacketReceivedTimestamp??0)||

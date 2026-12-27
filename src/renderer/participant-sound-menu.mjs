@@ -21,7 +21,7 @@ function symbol(button, kind) {
   if(button.dataset.icon===kind)return;
   button.dataset.icon=kind; button.querySelector('path').setAttribute('d',symbols[kind]);
 }
-export function participantSoundMenu({state,mixer,mix,createRow,createOwnRow,toggleMic,micDisabled,onError,canViewPerson,openPerson}) {
+export function participantSoundMenu({helpBoard,desktopHelp,state,mixer,mix,createRow,createOwnRow,toggleMic,micDisabled,onError,canViewPerson,openPerson}) {
   const popup=document.createElement('div'), heading=document.createElement('strong'), hint=document.createElement('small');
   popup.id='participantSoundMenu'; popup.className='room-popover'; popup.popover='auto'; popup.setAttribute('role','dialog');
   heading.id='participantSoundHeading'; popup.setAttribute('aria-labelledby',heading.id);
@@ -32,7 +32,15 @@ export function participantSoundMenu({state,mixer,mix,createRow,createOwnRow,tog
   const person=document.createElement('button');person.type='button';person.className='button button-secondary';person.hidden=true;
   person.textContent=tr('Карточка участника');
   person.onclick=()=>{const peer=state.peers.find(p=>p.id===target);hide(true);if(peer&&canViewPerson())openPerson(peer);};
-  popup.append(header,hint,body,permission,person);document.body.append(popup);
+  const board=document.createElement('button');
+  board.id='openHelpBoard';board.className='button button-secondary';board.type='button';
+  board.textContent=tr('Доска помощи');board.hidden=true;
+  board.onclick=()=>{const id=target;hide(true);helpBoard?.show(id);};
+  const assist=document.createElement('button');
+  assist.id='openDesktopHelp';assist.className='button button-secondary';assist.type='button';
+  assist.textContent=desktopHelp?.title||'';assist.hidden=true;
+  assist.onclick=()=>{const id=target;hide(true);desktopHelp?.show(id);};
+  popup.append(header,hint,body,permission,person,board,assist);document.body.append(popup);
   let target=null, anchor=null;
   function hide(restore=false){
     if(!target)return;
@@ -52,6 +60,8 @@ export function participantSoundMenu({state,mixer,mix,createRow,createOwnRow,tog
     if(canGrant(target))state.media.setRights(true,target,!state.media.speakers.has(target)).catch(onError);
   };
   function refreshMenu(peer,own){
+    assist.hidden=own||!desktopHelp?.available();
+    board.hidden=own||!helpBoard?.eligible(peer.id);
     person.hidden=own||!canViewPerson();
     hint.textContent=tr(own?'Моя громкость для друзей':mix.remembered(peer.id)?'Настройки сохраняются для этого друга':'Настройки действуют в этой комнате');
     permission.hidden=!canGrant(peer.id);

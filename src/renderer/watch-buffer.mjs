@@ -51,9 +51,30 @@ export class WatchBuffer {
   }
 
   resetAlignment() {
-    const route=this.alignment;
-    if (route?.target != null && !route.requested) this.release(route.video);
+    if (this.alignment) this.releaseCorrection(this.alignment);
     this.alignment=null;
+  }
+
+  releaseCorrection(route) {
+    if (route.target!=null) {
+      if (route.requested) {
+        try { this.apply(route.video,route.requested); } catch { this.release(route.video); }
+      } else this.release(route.video);
+    }
+    route.target=null;
+    route.missing=0;
+  }
+
+  // A local mixer restart is not a new viewing preference. Discard only
+  // the extra hold for this exact soundtrack, keeping followAudio in charge.
+  recoverSound(peerId,track) {
+    const route=this.alignment;
+    if (!route || this.selected!==peerId || route.peerId!==peerId || this.interactive===peerId ||
+        !track || route.audio.track!==track || track.readyState==='ended') return false;
+    route.recovering=true;
+    route.clean=0;
+    this.releaseCorrection(route);
+    return true;
   }
 
   // Chromium synchronizes RTP clocks before a system track enters our mixer.
@@ -70,39 +91,50 @@ export class WatchBuffer {
       if (row.mid===route.audioMid && (!audio || row.lastPacketReceivedTimestamp>audio.lastPacketReceivedTimestamp)) audio=row;
     }
     const previous=route.previous;
-    // getStats may return the same cached snapshot twice. Do not treat it as
-    // another good/bad interval, or remove a target on stale evidence.
-    const stale=(current,old)=>current&&old&&current.ssrc===old.ssrc&&current.id===old.id&&
-      Number.isFinite(current.timestamp)&&Number.isFinite(old.timestamp)&&current.timestamp<=old.timestamp;
-    if(stale(video,previous?.video)||stale(audio,previous?.audio))return;
-    route.previous={video,audio};
-    const release=()=>{
-      if (route.target!=null) {
-        if (route.requested) this.apply(route.video,route.requested);
-        else this.release(route.video);
-      }
-      route.target=null;
-      route.missing=0;
-    };
+    const release=()=>this.releaseCorrection(route);
+    // A vanished or replaced source wins even if its partner still has a
+    // cached timestamp. Never carry a correction across different streams.
     if (!Number.isFinite(output) || !video || !audio) {
       release();
       route.previous=null;
+      route.clean=0;
       return;
     }
-    if (!previous?.video || !previous.audio ||
-        audio.ssrc!==previous.audio.ssrc || video.ssrc!==previous.video.ssrc ||
-        audio.id!==previous.audio.id || video.id!==previous.video.id ||
-        !(audio.bytesReceived>previous.audio.bytesReceived && video.framesDecoded>previous.video.framesDecoded)) {
+    if (!previous || audio.ssrc!==previous.audio.ssrc || video.ssrc!==previous.video.ssrc ||
+        audio.id!==previous.audio.id || video.id!==previous.video.id) {
+      release();
+      route.previous={video,audio};
+      route.clean=0;
+      return;
+    }
+    const frozen=Number.isFinite(video.framesDecoded)&&video.framesDecoded>=0&&video.framesDecoded===previous.video.framesDecoded;
+    // getStats may return the same cached snapshot twice. Do not treat it as
+    // another interval. A frozen video row can repeat while audio advances.
+    const stale=(current,old)=>Number.isFinite(current.timestamp)&&Number.isFinite(old.timestamp)&&current.timestamp<=old.timestamp;
+    const samePicture=frozen&&video.timestamp===previous.video.timestamp;
+    if(stale(audio,previous.audio)||(!samePicture&&stale(video,previous.video)))return;
+    route.previous={video,audio};
+    const sound=audioInterval(audio,previous.audio);
+    const advanced=key=>Number.isFinite(audio[key])&&Number.isFinite(previous.audio[key])&&
+      previous.audio[key]>=0&&audio[key]>previous.audio[key];
+    const validPicture=frozen ? sound.intervalSeconds>0&&advanced('jitterBufferEmittedCount') :
+      Number.isFinite(video.framesDecoded)&&video.framesDecoded>previous.video.framesDecoded;
+    if (!advanced('bytesReceived') || !validPicture) {
+      route.clean=0;
       release();
       return;
     }
+    // A frozen picture has no newly emitted frames to average. Retain the
+    // last measured video floor for withdrawal, never for a new calibration.
     const interval=(current,old,key)=>1000*(current[key]-old[key])/
       (current.jitterBufferEmittedCount-old.jitterBufferEmittedCount);
-    const actual=interval(video,previous.video,'jitterBufferDelay');
-    const videoMinimum=interval(video,previous.video,'jitterBufferMinimumDelay');
-    const sound=audioInterval(audio,previous.audio);
+    const actual=frozen?null:interval(video,previous.video,'jitterBufferDelay');
+    const videoMinimum=frozen?route.videoMinimum:interval(video,previous.video,'jitterBufferMinimumDelay');
     const minimum=Number.isFinite(sound.minimumMs)?Math.max(sound.minimumMs,videoMinimum):NaN;
-    if (!Number.isFinite(actual) || !Number.isFinite(minimum) || minimum<0) { release(); return; }
+    if (!frozen) {
+      if (!Number.isFinite(actual) || !Number.isFinite(minimum) || minimum<0) { route.clean=0;release();return; }
+      route.videoMinimum=videoMinimum;
+    }
     const setTarget=target=>{
       try {
         if (route.requested) this.apply(route.video,target);
@@ -119,7 +151,7 @@ export class WatchBuffer {
     const staticPicture=Number.isFinite(video.framesPerSecond)&&video.framesPerSecond<10;
     const distorted=sound.concealedPct>1.5||sound.acceleratedPct>2||sound.deceleratedPct>2;
     const excessiveDelay=Number.isFinite(sound.bufferMs)&&sound.bufferMs>(route.requested?route.requested+160:320);
-    if(distorted||excessiveDelay||staticPicture){route.recovering=true;route.clean=0;}
+    if(frozen||distorted||excessiveDelay||staticPicture){route.recovering=true;route.clean=0;}
     else if(route.recovering){
       const clean=Number.isFinite(sound.concealedPct)&&sound.concealedPct<=1&&Number.isFinite(sound.bufferMs);
       route.clean=clean?(route.clean||0)+1:0;
@@ -234,13 +266,27 @@ export class WatchBuffer {
     const first = peer ? peer.slot * 3 : -1;
     const pair = tracks && [tracks[first + 1]?.receiver, tracks[first + 2]?.receiver];
     let available = Boolean(pair?.every(receiver => receiver && 'jitterBufferTarget' in receiver));
-    // A turn is scoped to the guest's incoming host screen. Keep the saved
-    // viewing preference intact and leave voice, other viewers and the
-    // sender's encoder alone. Chromium still decides its network minimum.
-    if (peer && !room.isHost && peer.id===room.session.hostId && this.interactive===peer.id) {
+    // The guest-to-guest video has its own receiver. The original room
+    // still carries the game's sound. Do not retain a spectator's manual
+    // delay or try to align that audio to the retired room video.
+    const sub=room.screenSubscriptions;
+    if(!room.isHost&&sub?.audioOnly&&peer?.sharing&&peer.id!==room.session.hostId&&
+       sub.local?.peerId===peer.id&&sub.local.slot===peer.slot&&room.videoSource(peer.slot)==='screen'){
       this.stopTiming();this.resetAlignment();
-      for (const receiver of this.applied.keys()) if (!available || !pair.includes(receiver)) this.release(receiver);
-      if (available) {
+      const audio=pair?.[1];
+      available=!!audio&&'jitterBufferTarget' in audio;
+      for(const receiver of this.applied.keys())if(receiver!==audio||!available)this.release(receiver);
+      if(available){
+        try{this.apply(audio,0);}catch{this.release(audio);available=false;}
+      }
+      return {requested:0,forwarding:false,available,interactive:true};
+    }
+    // Either participant can be the game host, but a relayed spectator's
+    // screen is never interactive. Do not tune a shared forwarding receiver.
+    if (peer && ep && (room.isHost || peer.id===room.session.hostId) && this.interactive===peer.id) {
+      this.stopTiming();this.resetAlignment();
+      for (const receiver of this.applied.keys()) if (forwarding || !available || !pair.includes(receiver)) this.release(receiver);
+      if (available && !forwarding) {
         try {
           for (const receiver of pair) this.apply(receiver,0);
         } catch {
@@ -248,7 +294,7 @@ export class WatchBuffer {
           available=false;
         }
       }
-      return {requested:0,forwarding:false,available,interactive:true};
+      return {requested:0,forwarding,available,interactive:true};
     }
     const align=this.outputDelay && available && !forwarding;
     const prior=this.alignment;
@@ -288,5 +334,6 @@ export class WatchBuffer {
 
   prune(peers) {
     for (const id of this.preferences.keys()) if (!peers.some(p => p.id === id)) this.preferences.delete(id);
+    if(this.interactive&&!peers.some(p=>p.id===this.interactive))this.interactive=null;
   }
 }

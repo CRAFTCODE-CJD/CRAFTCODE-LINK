@@ -14,7 +14,7 @@ function fixture(t){
   const options={anchor,downloads,privateDirectory:()=>{},dialog:{showOpenDialog:async()=>pick?{canceled:false,filePaths:[pick]}:{canceled:true,filePaths:[]}}};
   const create=(extra={})=>new StorageLocation({...options,...extra});
   const c=create();c.bootstrap();
-  t.after(()=>{assert(path.resolve(temp).startsWith(path.resolve(tempRoot)+path.sep));assert(path.basename(temp).startsWith('link-storage-'));fs.rmSync(temp,{recursive:true,force:true});});
+  t.after(()=>{assert(path.resolve(temp).startsWith(path.resolve(tempRoot)+path.sep));assert(path.basename(temp).startsWith('link-storage-'));fs.rmSync(temp,{recursive:true,force:true,maxRetries:4,retryDelay:100});});
   return {temp,anchor,downloads,create,c,pick:value=>{pick=value;}};
 }
 async function schedule(f,c=f.c,drive='drive-a'){
@@ -72,7 +72,11 @@ test('cancel preserves changed, replaced and unknown files in a partial stage',a
 test('a partial stage without a durable receipt remains explicitly accounted for',async t=>{
   const f=fixture(t);fs.writeFileSync(path.join(f.anchor,'payload.bin'),'data');await schedule(f);
   const broken=f.create({fault:event=>{if(event==='copied')throw Error('copy interrupted');}});broken.bootstrap();const stage=broken.stage(broken.state.pending);
-  const records=path.join(stage,'.craftcode-link-copy-v1');for(const entry of fs.readdirSync(records))fs.unlinkSync(path.join(records,entry));fs.rmdirSync(records);
+  // Hide the whole test journal atomically. On Windows, unlinking the last
+  // open file may leave its directory nonempty until the handle is released.
+  const records=path.join(stage,'.craftcode-link-copy-v1');
+  fs.renameSync(records,path.join(f.temp,'removed-receipts'));
+  assert(!fs.existsSync(records));
   await broken.command({op:'cancel-move'});assert.deepEqual(broken.state.retainedStages,[stage]);assert.equal(fs.readFileSync(path.join(stage,'payload.bin'),'utf8'),'data');
 });
 test('cancel keeps a replaced partial file and cannot use a modified source to prove its prefix',async t=>{

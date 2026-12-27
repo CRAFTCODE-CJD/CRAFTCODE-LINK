@@ -104,32 +104,42 @@ async function run(){
     assert.deepEqual(actions.splice(-3).map(a=>a.state[0]),[1,0,0]);
   }
   assert.deepEqual(errors,[]);assert.deepEqual(stops,[2,3]);assert.equal(actions.length,0);
-  for(const [name,slot] of [['one',2],['two',3]]){
-    assert(host.offer(name,host.peers.get(name).channel,'pad',slot));
+  // A controller is a local key source. Each guest asks for a seat and
+  // reviews the host's counteroffer, with no second simultaneous owner.
+  for(const [name,slot] of [['one',2],['two',8]]){
+    const guest=clients.get(name),other=name==='one'?'two':'one';
+    const endpoint=host.peers.get(name),remote=guest.peers.get('host');
+    assert(guest.discover('host',remote.channel));
+    await wait(()=>endpoint.commands&&remote.commands);
+    assert(guest.requestSeat('host',remote.channel,'pad',slot));
+    await wait(()=>endpoint.request?.mode==='pad');
+    assert(!host.offer(name,endpoint.channel,'pad',slot,endpoint.request.id));
+    assert(host.offer(name,endpoint.channel,'actions',slot,endpoint.request.id));
     await wait(()=>grant(name)?.phase==='offered');
-    assert(clients.get(name).accept('host',grant(name).grant));
+    assert(grant(name).keysForPad&&!grant(name).text);
+    const id=grant(name).grant;
+    assert(guest.accept('host',id));
     await wait(()=>grant(name).phase==='active');
+    assert(!host.offer(other,host.peers.get(other).channel,'actions',1));
+    assert(guest.away('host',id));
+    await wait(()=>grant(name).cause==='guest');
+    guest.sample('host',id,[4,0,0],grant(name).round);
+    host.hostState(true,false);await wait(()=>grant(name).cause==='host');
+    await new Promise(resolve=>setTimeout(resolve,500));
+    assert.deepEqual(actions,[]);
+    host.hostState(true,true);await wait(()=>grant(name).cause==='guest');
+    assert(guest.back('host',id,grant(name).round));
+    await wait(()=>grant(name).phase==='active');
+    guest.sample('host',id,[4,0,0],grant(name).round);
+    await wait(()=>actions.length===1);
+    assert.equal(actions.pop().slot,slot);
+    host.stopAll('emergency');await wait(()=>grant(name).phase==='watch');
   }
-  const both=['one','two'];
-  const ids=both.map(n=>grant(n).grant);
-  const press=n=>clients.get(n).sample('host',grant(n).grant,[1,0,0,0,0,0,0],grant(n).round);
-  assert(clients.get('one').away('host',ids[0]));
-  await wait(()=>grant('one').cause==='guest');
-  press('one');press('two');await wait(()=>actions.length===1);
-  assert.equal(actions[0].slot,3);
-  host.hostState(true,false);await wait(()=>both.every(n=>grant(n).cause==='host'));
-  assert.deepEqual(stops,[2,3,2,3]);
-  await new Promise(resolve=>setTimeout(resolve,500));
-  host.hostState(true,true);await wait(()=>both.every(n=>grant(n).cause==='guest'));
-  both.forEach((n,i)=>assert(clients.get(n).back('host',ids[i],grant(n).round)));
-  await wait(()=>both.every(n=>grant(n).phase==='active'));
-  both.forEach(press);await wait(()=>actions.length===3);
-  assert.deepEqual(actions.slice(1).map(a=>a.slot).sort(),[2,3]);
-  host.stopAll('emergency');await wait(()=>both.every(n=>grant(n).phase==='watch'));
+  assert.deepEqual(stops,[2,3,2,2,8,8]);
   assert.deepEqual(errors,[]);
   assert(packets.some(p=>p.fast&&p.name==='host'&&p.op==='beat'));
   assert(!packets.some(p=>p.fast&&p.name==='host'&&p.op!=='beat'));
-  console.log('PASS three isolated pages, two real WebRTC peers, separate reliable and fast channels, bilateral consent, turn transfer, two simultaneous pad seats, pause, resume and revoke. In-memory input sink.');
+  console.log('PASS three isolated pages, two real WebRTC peers, separate reliable and fast channels, bilateral consent, turn transfer, controller requests, keyboard counteroffers, pause, resume and revoke. In-memory input sink.');
  }finally{clearInterval(timer);for(const handle of delayed)clearTimeout(handle);await browser.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

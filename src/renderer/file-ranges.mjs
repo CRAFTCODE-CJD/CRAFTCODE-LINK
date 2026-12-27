@@ -13,20 +13,27 @@ export function unpack(buffer){
   return {id,pos,bytes:new Uint8Array(buffer,HEADER)};
 }
 export class RangeSender{
-  constructor(channel,load,onError){
+  constructor(channel,load,onError,{onLow,reserved,pace}={}){
+    this.pace=pace;
+    this.reserved=reserved;
     this.channel=channel;this.load=load;this.onError=onError;this.queue=[];this.busy=false;
     channel.bufferedAmountLowThreshold=256*1024;
-    channel.onbufferedamountlow=()=>this.drain();
+    channel.onbufferedamountlow=()=>{onLow?.();return this.drain();};
   }
   request(id,pos,length){
-    if(this.queue.length>=4||this.queue.some(r=>r.id===id&&r.pos===pos))return;
+    // Four concurrent downloads can each grant up to three ranges. Only
+    // the head may load bytes. Dropping the other grants stalls them until
+    // the receiver's retry timer even when the network is healthy.
+    if(this.queue.length>=12)return;
+    const pending=this.queue.filter(r=>r.id===id);
+    if(pending.length>=3||pending.some(r=>r.pos===pos))return;
     this.queue.push({id,pos,length,sent:0});void this.drain();
   }
   async drain(){
     if(this.busy)return;
     this.busy=true;
     try{
-      while(this.queue.length&&this.channel.readyState==='open'&&this.channel.bufferedAmount<768*1024){
+      while(this.queue.length&&this.channel.readyState==='open'&&this.channel.bufferedAmount+(this.reserved?.()||0)<768*1024){
         const r=this.queue[0];
         try {
           if(!r.bytes)r.bytes=new Uint8Array(await this.load(r.id,r.pos,r.length));
@@ -35,6 +42,13 @@ export class RangeSender{
           if(this.channel.readyState!=='open')return;
           const bytes=r.bytes.subarray(r.sent,r.sent+FRAME);
           if(!bytes.length)throw Error('Invalid file range');
+          const permit=this.pace?.(bytes.length);
+          if(permit){
+            await permit;
+            if(this.queue[0]!==r)continue;
+            if(this.channel.readyState!=='open')return;
+            if(this.channel.bufferedAmount+(this.reserved?.()||0)>=768*1024)return;
+          }
           this.channel.send(frame(r.id,r.pos+r.sent,bytes));r.sent+=bytes.length;
           if(r.sent===r.bytes.length)this.queue.shift();
         } catch(error) {

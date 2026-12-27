@@ -6,11 +6,46 @@ const {DirectService}=require('../src/direct/service.cjs');
 const {friend,seed}=require('../src/direct/identity.cjs');
 const {createRoomCertificate,fingerprintOf}=require('../src/core/certificate.cjs');
 const {BLOCK}=require('../src/files/storage.cjs');
+const {GameFiles}=require('../src/game/files.cjs');
 const {transferStatus,transferAction}=require('../src/direct/transfer-status.cjs');
 async function until(fn){
   for(let i=0;i<800;i++){if(await fn())return;await new Promise(r=>setTimeout(r,10));}
   throw Error('Condition timed out');
 }
+test('LAN shelf pressure keeps published sources, current downloads and relayed reads alive',async t=>{
+  const me={id:'host',device:'local'},peer={id:'peer',device:'guest',ticket:randomUUID()};
+  const room={id:randomUUID(),host:true,messages:[],roster:[me,peer]};
+  const game={active:room,link:()=>undefined,append(entry){
+    room.messages.push(entry);if(room.messages.length>80)room.messages.shift();
+  }};
+  const files=new GameFiles({me,game,blocked:()=>false,update(){}},{downloads:()=>os.tmpdir()});
+  files.reconcile();
+  t.after(async()=>{game.active=null;files.reconcile();await Promise.all(files.work);});
+  const offer=()=>files.offer(me.id,room.id,{name:'sample.bin',bytes:Buffer.from('data')});
+  for(let i=0;i<24;i++)await offer();
+  await assert.rejects(offer(),/Передачи файлов/);
+  const local=room.messages[0],publish=()=>files.add(peer,randomUUID(),local.attachment,'',Date.now());
+  const downloading=publish(),relaying=publish(),inactive=publish();
+  files.downloads.set(downloading.id,{item:downloading});
+  relaying.readers.set('guest-2',{until:Date.now()+60000});
+  while(files.items.size<80)publish();
+  publish();
+  assert.equal(files.items.size,80);
+  assert(!files.items.has(inactive.id));
+  assert(files.shelf.sources.has(local.id));
+  assert(files.downloads.has(downloading.id));
+  assert.equal(files.items.get(relaying.id),relaying);
+  for(const entry of files.items.values())if(entry.device===peer.device)entry.readers.set('guest-3',{busy:true});
+  assert.throws(publish);
+  assert.equal(files.items.size,80);
+  files.command({op:'game-file',profileId:me.id,room:room.id,action:'withdraw',messageId:local.id});
+  assert(!files.shelf.sources.has(local.id));
+  await offer();
+  assert(!files.items.has(local.id));
+  assert.equal(files.shelf.sources.size,24);
+  assert.equal(files.items.size,80);
+});
+
 test('three admitted LAN clients transfer consented files and clips through the host with adapters off',{timeout:35000},async t=>{
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'link-lan-files-')),clients=[],servers=[];
   t.after(async()=>{
@@ -71,7 +106,14 @@ test('three admitted LAN clients transfer consented files and clips through the 
   assert.equal(host.game.files.receipts.size,0);
   await assert.rejects(host.game.files.remote(host.linksTo(bob.me.id)[0],'withdraw',{id}));
   await assert.rejects(command(alice,'download',id));
-  await command(alice,'withdraw',id);await until(()=>bob.game.files.items.get(id).withdrawn);
+  alice.game.clearChat(room,id);
+  assert.equal(alice.game.active.messages.length,0);
+  assert.deepEqual(rows(alice).find(r=>r.id===id).actions,['withdraw'],'a completed transfer is still a live share');
+  await assert.rejects(transfer(bob,'withdraw',id));
+  await assert.rejects(transfer(host,'withdraw',id));
+  await transfer(alice,'withdraw',id);await until(()=>bob.game.files.items.get(id).withdrawn);
+  assert(!rows(alice).some(r=>r.id===id));
+  await assert.rejects(transfer(alice,'withdraw',id));
   assert.equal(bob.game.state().room.messages.find(e=>e.id===id).attachment.state,'saved');
   await assert.rejects(command(host,'download',id));
   const last=bob.game.active.messages.at(-1).id;
@@ -83,6 +125,60 @@ test('three admitted LAN clients transfer consented files and clips through the 
   assert.equal((await bob.game.files.clearDownloads(room,null)).removed,1);
   await assert.rejects(fs.stat(bob.revealed),{code:'ENOENT'});
   assert.deepEqual(await fs.readFile(filename),bytes,'selected original retained');
+
+  // The host file channel disappears while this guest still holds its seat.
+  await alice.game.files.offer(alice.me.id,room,{filename});
+  const offline=alice.game.active.messages.at(-1).id,sourceLink=alice.linksTo(host.me.id)[0];
+  await until(()=>bob.game.files.items.has(offline));
+  for(let n=0;n<80;n++)alice.game.append({id:randomUUID(),text:'test'});
+  assert(!alice.game.active.messages.some(entry=>entry.id===offline));
+  sourceLink.lanFiles=false;
+  assert(!alice.game.files.supported());
+  assert.deepEqual(rows(alice).find(r=>r.id===offline).actions,['withdraw']);
+  await transfer(alice,'withdraw',offline);
+  assert(!alice.game.files.shelf.sources.has(offline));
+  assert(!host.game.files.items.get(offline).withdrawn);
+  sourceLink.lanFiles=true;
+  await assert.rejects(alice.game.files.remote(sourceLink,'source',{reader:bob.me.device,id:offline,token:randomUUID(),pos:0}));
+  alice.game.files.reconcile();
+  await until(()=>bob.game.files.items.get(offline).withdrawn);
+  assert.deepEqual(await fs.readFile(filename),bytes);
+
+  // A single request transports 192 KiB between up-to-date LAN clients.
+  // Simulate each old leg independently on the same real TLS connections.
+  const large=randomBytes(80*BLOCK+37),sourcePath=path.join(base,'large.bin');
+  await fs.writeFile(sourcePath,large);
+  const publisher=host.linksTo(alice.me.id)[0],reader=bob.linksTo(host.me.id)[0];
+  assert(publisher.lanChunks&&reader.lanChunks&&reader.extendedFiles);
+  const round=bob.game.files.round.bind(bob.game.files);
+  const feature=host.linksTo(bob.me.id)[0];
+  await assert.rejects(host.game.files.remote(feature,'read',{id,pos:0,token:randomUUID(),chunk:2}));
+  for(const mode of ['old-reader','current','old-source']){
+    const legacy=mode==='old-reader',requests=[];
+    reader.lanChunks=!legacy;publisher.lanChunks=mode!=='old-source';
+    bob.game.files.round=(link,op,args)=>{
+      if(op==='read')requests.push([args.pos,args.chunk]);
+      return round(link,op,args);
+    };
+    await alice.game.files.offer(alice.me.id,room,{filename:sourcePath});
+    const message=alice.game.active.messages.at(-1).id;
+    await until(()=>bob.game.files.items.has(message));
+    const started=performance.now();
+    await command(bob,'download',message);
+    const elapsed=performance.now()-started;
+    await command(bob,'reveal',message);
+    assert.deepEqual(await fs.readFile(bob.revealed),large,mode);
+    assert.equal(host.game.files.receipts.size,0);
+    const step=legacy?BLOCK:8*BLOCK;
+    assert.equal(requests.length,Math.ceil(large.length/step));
+    assert(requests.every(([pos,chunk],n)=>pos===step*n&&chunk===(legacy?undefined:1)));
+    t.diagnostic(mode+'  '+large.length+' bytes, '+requests.length+' requests, '+Math.round(elapsed)+' ms');
+    await command(alice,'withdraw',message);
+    await until(()=>bob.game.files.items.get(message).withdrawn);
+    assert.equal((await bob.game.files.clearDownloads(room,message)).removed,1);
+  }
+  publisher.lanChunks=reader.lanChunks=true;
+  bob.game.files.round=round;
 
   const png=Buffer.from('89504e470d0a1a0a00000000','hex');
   await host.game.files.offer(host.me.id,room,{name:'picture.png',bytes:png},'Снимок');
@@ -119,6 +215,34 @@ test('three admitted LAN clients transfer consented files and clips through the 
   await assert.rejects(command(bob,'download',altered));assert(!bob.game.files.items.get(altered).saved);
   assert.notEqual(rows(host).find(r=>r.id===altered)?.status,'sending','failed source read cannot remain active');
   await fs.writeFile(filename,source);
+
+  // The host grants five initial offers, then one per second. Wait for
+  // ordinary credit for both remaining offers, even on a fast test machine.
+  await until(()=>host.game.files.starts.get(publisher).take(0)&&host.game.files.starts.get(publisher).tokens>=2);
+  // While the source read is in flight, clear the publisher's chat and revoke
+  // via the transfer manager. Delayed bytes cannot complete the cancelled read.
+  await alice.game.files.offer(alice.me.id,room,{filename});
+  const revoked=alice.game.active.messages.at(-1).id;
+  await until(()=>bob.game.files.items.has(revoked));
+  const shelf=alice.game.files.shelf,original=shelf.read;
+  let releaseRead;
+  shelf.read=async(...args)=>{
+    const data=await original.apply(shelf,args);
+    await new Promise(resolve=>{releaseRead=resolve;});
+    return data;
+  };
+  const blockedRead=command(bob,'download',revoked);blockedRead.catch(()=>{});
+  try{
+    await until(()=>releaseRead);
+    alice.game.clearChat(room,revoked);
+    assert.equal(rows(alice).find(row=>row.id===revoked).status,'sending');
+    await transfer(alice,'withdraw',revoked);
+    await until(()=>bob.game.files.items.get(revoked).withdrawn);
+    assert(!bob.game.files.downloads.has(revoked));
+  }finally{shelf.read=original;releaseRead?.();}
+  assert.equal(await blockedRead,false);
+  assert(!bob.game.files.receipts.has(revoked));
+  assert.deepEqual(await fs.readFile(filename),source);
 
   // Capture delayed bytes at the relay, then revoke the reader's admission.
   await alice.game.files.offer(alice.me.id,room,{filename});

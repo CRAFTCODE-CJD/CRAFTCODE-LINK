@@ -51,7 +51,10 @@ module.exports=async function verifyGroups(host,guest,people,language){
       }
     });
     await page.evaluate(({people,i})=>{
-      const api=window.craftlink,original=api.direct;
+      const api=window.craftlink,original=api.direct,selected=api.offerSelectedFile;
+      api.offerSelectedFile=(target,f,caption,...rest)=>target.type==='group'
+        ?qaGroup({op:'group-file-offer',...target,name:f.name,size:f.size,caption})
+        :selected(target,f,caption,...rest);
       api.direct=async r=>{
         if(r.op.startsWith('group-'))return qaGroup(r);
         const result=await original(r);
@@ -116,7 +119,7 @@ module.exports=async function verifyGroups(host,guest,people,language){
   await require('./compact-group-chat-flow.cjs')(host);
   messages[0]=originalMessage;
   await refresh(host);
-  await host.click('#groupAttach');await host.locator('#groupFiles').getByText('лист.txt').waitFor();
+  await require('./pick-attachments.cjs')(host,'#groupAttach',{name:'лист.txt',buffer:Buffer.alloc(512),mimeType:'text/plain'});await host.locator('#groupFiles').getByText('лист.txt').waitFor();
   await refresh(guest);await guest.click('#groupShelf summary');await choose(guest,'#groupFiles','Скачать');
   await guest.locator('#groupFiles').getByRole('button',{name:label('Показать в папке')}).waitFor();
   shared=[

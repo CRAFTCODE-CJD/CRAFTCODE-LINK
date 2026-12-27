@@ -94,7 +94,7 @@ class UpdateService {
     const request=this.start('checking');this.background=background;this.release=null;
     try{
       this.save({...this.preferences,checked:this.now(),retryAt:0});
-      const result=await lookup(this.current,this.fetcher,AbortSignal.any([request.signal,AbortSignal.timeout(15000)]),this.publisherKey);
+      const result=await lookup(this.current,this.fetcher,request.signal,this.publisherKey);
       request.signal.throwIfAborted();if(!this.allowed())throw Error(tr(strictMessage));
       const offer=savedOffer(result.release,this.current);
       this.save({...this.preferences,offer,announced:!background&&offer?offer.version:this.preferences.announced});
@@ -123,8 +123,7 @@ class UpdateService {
       const {pending}=this.preferences;
       if(!this.release){
         // After a restart only the user's selection is persisted. Resolve the URL and hash from the publisher.
-        const lookupSignal=AbortSignal.any([request.signal,AbortSignal.timeout(15000)]);
-        const result=await lookup(this.current,this.fetcher,lookupSignal,this.publisherKey);
+        const result=await lookup(this.current,this.fetcher,request.signal,this.publisherKey);
         request.signal.throwIfAborted();
         this.release=result.release||null;
         const found=savedOffer(this.release,this.current);

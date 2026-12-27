@@ -9,7 +9,7 @@ function reveal(window) {
   window.flashFrame(false);
 }
 
-function attachTray({ window, tray, menu, quit, isQuitting, stopSharing, leaveRoom, openRequests, openGame, openUpdates, showUpdateHint, canOpenChat, openChat, createNotification }) {
+function attachTray({ window, tray, menu, quit, isQuitting, stopSharing, leaveRoom, restoreWindow, openRequests, openGame, openUpdates, showUpdateHint, canOpenChat, openChat, createNotification }) {
   let explained = false;
   let endingSession = false;
   const show = () => reveal(window);
@@ -31,6 +31,7 @@ function attachTray({ window, tray, menu, quit, isQuitting, stopSharing, leaveRo
     const items = [{ label:tr('Открыть CRAFTCODE LINK'), click:show }];
     if (connected && sharing) items.push({label:tr('Остановить показ'), click:stopSharing});
     if (connected) items.push({label:tr('Завершить звонок…'), click:()=>{ show(); leaveRoom(); }});
+    if(restoreWindow)items.push({label:tr('Восстановить окно…'),click:()=>{show();restoreWindow();}});
     items.push({type:'separator'},{label:tr('Выйти из программы'), click:quit});
     tray.setContextMenu(menu.buildFromTemplate(items));
   }

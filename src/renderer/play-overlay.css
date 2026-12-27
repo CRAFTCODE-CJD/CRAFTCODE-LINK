@@ -1,0 +1,79 @@
+/* A dialog in the top layer keeps the real game surface inert underneath. */
+#playOverlay{
+  --play-inset:clamp(10px,2.4vmin,44px);
+  position:fixed;inset:0 var(--play-inset) 0 auto;margin:auto 0;box-sizing:border-box;
+  width:min(462px,100vw - 2*var(--play-inset));max-width:none;max-height:calc(100dvh - 2*var(--play-inset));
+  padding:0;border:1px solid transparent;border-radius:20px;
+  color:var(--text);overflow:hidden;
+  background:linear-gradient(var(--panel),var(--panel)) padding-box,
+    linear-gradient(145deg,color-mix(in srgb,var(--accent) 56%,var(--border)),var(--border) 40% 72%,color-mix(in srgb,var(--accent) 24%,var(--border))) border-box;
+  box-shadow:0 28px 82px -22px #000c,0 5px 16px -4px #0006;
+}
+#playOverlay[open]{display:flex;flex-direction:column}
+#playOverlay::backdrop{background:linear-gradient(100deg,#03091266,#030912bc 80%)}
+#playOverlay .play-overlay-head{
+  position:relative;flex:none;display:flex;align-items:center;gap:12px;padding:15px 18px;
+  background:radial-gradient(ellipse at 2% 12%,color-mix(in srgb,var(--accent) 14%,transparent),transparent 75%),var(--panel);
+  border-bottom:1px solid var(--border)
+}
+#playOverlay .play-overlay-head::after{
+  content:"";position:absolute;inset:auto 0 -1px;height:1px;pointer-events:none;
+  background:linear-gradient(90deg,transparent,var(--accent),transparent) 12% 0/42% 100% no-repeat;opacity:.65
+}
+#playOverlayTitle{font-family:inherit;font-weight:680;font-size:18px;line-height:1.2;letter-spacing:-.3px;flex:1;min-width:0;overflow-wrap:anywhere;margin:0}
+#playOverlay .play-mark{
+  height:38px;width:38px;border-radius:12px;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 23%,var(--panel)),var(--nav));
+  border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border))
+}
+#playOverlay .play-mark svg{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;width:24px;height:24px}
+#playOverlayClose{
+  display:flex;align-items:center;justify-content:center;gap:6px;flex:none;min-height:34px;
+  border:1px solid var(--border);background:var(--nav);color:var(--muted);padding:5px 8px 5px 11px;
+  border-radius:10px;cursor:pointer
+}
+#playOverlayClose kbd{font:600 12px/1.4 "Segoe UI",sans-serif;background:none;color:inherit;padding:0;border:none}
+#playOverlayClose svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+#playOverlayClose:hover,#playOverlayClose:focus-visible{color:var(--text);background:color-mix(in srgb,var(--accent) 12%,var(--nav));border-color:var(--accent)}
+#playOverlayClose:focus-visible{outline:2px solid var(--accent);outline-offset:0;border-color:transparent}
+#playOverlay #playDialog{
+  flex:1 1 auto;min-height:0;width:100%;padding:16px 18px 18px;max-height:none;overflow:auto;box-sizing:border-box;
+  overflow-wrap:anywhere;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding:8px;
+  border:none;background:var(--panel);border-radius:0
+}
+#playOverlay #playDialog [hidden]{display:none!important}
+#playOverlay #playDialog .button{min-height:35px;font-size:13px}
+#playOverlay #playDialog #playGuest #playPreview:not([hidden]){height:clamp(84px,19vh,168px)}
+#playOverlay #playDialog #playGuest .play-buttons{
+  bottom:-1px;background:var(--panel);box-shadow:0 18px 0 var(--panel),0 -8px 10px -5px var(--panel);
+  padding-block:10px 0
+}
+#playOverlay #playDialog #playContext{font-size:15px}
+#playOverlay #playDialog .play-selection{grid-template-columns:24px minmax(0,1fr) auto}
+#playOverlay #playChoose{grid-column:auto}
+@media(max-height:630px){
+  #playOverlay .play-overlay-head{padding-block:9px}
+  #playOverlay #playDialog{padding-block:10px}
+}
+@media(max-width:500px){
+  #playOverlay{border-radius:15px}
+  #playOverlay .play-overlay-head{padding:10px 14px;gap:7px}
+  #playOverlay #playDialog{padding:12px 14px}
+}
+@media(max-width:370px),(max-height:420px){
+  #playOverlay .play-mark{display:none}
+  #playOverlay .play-overlay-head{padding:8px 12px}
+  #playOverlayTitle{font-size:16px}
+  #playOverlay #playDialog .play-selection{grid-template-columns:24px minmax(0,1fr)}
+  #playOverlay #playChoose{grid-column:1/-1}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.reduce-motion) #playOverlay[open]{animation:link-panel-enter .19s cubic-bezier(.15,.83,.3,1)}
+  :root:not(.reduce-motion) #playOverlay[open]::backdrop{animation:link-screen-dim .17s ease-out}
+  :root:not(.reduce-motion) #playOverlay[open] .play-overlay-head::after{animation:link-overlay-line .55s cubic-bezier(.15,.83,.3,1)}
+  :root:not(.reduce-motion) #playOverlayClose{transition:background .16s ease,color .16s ease,border-color .16s ease,transform .12s ease}
+  :root:not(.reduce-motion) #playOverlayClose:active{transform:scale(.97)}
+  @keyframes link-panel-enter{from{opacity:0;transform:translateX(16px)}}
+  @keyframes link-overlay-line{from{opacity:0;background-position:85% 0}}
+  @keyframes link-screen-dim{from{opacity:0}}
+}

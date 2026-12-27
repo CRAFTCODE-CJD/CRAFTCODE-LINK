@@ -21,6 +21,9 @@ try:
 except ValueError as error:
     raise SystemExit(str(error)) from None
 metadata = json.loads((payload / 'BUILD-INFO.json').read_text(encoding='utf-8'))
+app = json.loads((payload / 'resources/app/package.json').read_text(encoding='utf-8'))
+if 'linkPlaytest' in app or (payload / 'resources/gamepad').exists() or (payload / 'resources/app/bin/link-pad-care.exe').exists():
+    raise SystemExit('Refusing experimental controller components or a test profile in a public release.')
 if (metadata['version'], metadata['platform'], metadata['arch']) != (version,'win32','x64'):
     raise SystemExit('Build the matching portable x64 payload first.')
 # Check the fixed component inventory against the actual bytes before any

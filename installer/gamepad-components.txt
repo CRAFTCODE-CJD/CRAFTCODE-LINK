@@ -1,0 +1,23 @@
+CRAFTCODE LINK · XInput
+
+Настраивайте геймпад через «Настройки» → «Геймпады» в LINK.
+LINK проверит компоненты и отдельно запросит подтверждение.
+Не запускайте файлы вручную. Общий драйвер может использоваться другими программами.
+
+Use Settings → Controllers in LINK to set up a controller.
+LINK verifies the components and asks for confirmation.
+Do not run the files manually. Other applications may use the shared driver.
+
+VIIPER v0.10.3 · GPL-3.0
+https://github.com/Alia5/VIIPER/releases/tag/v0.10.3
+Original Windows amd64 release executable, renamed to viiper.exe.
+Source and license included in VIIPER-0.10.3.zip, including LICENSE.txt,
+go.mod, go.sum and the upstream build scripts. Commit
+041f8c76ccbd0ff75ae98a9e22749b02a2a429d2
+https://github.com/Alia5/VIIPER/tree/041f8c76ccbd0ff75ae98a9e22749b02a2a429d2
+
+usbip-win2 · BSD-2-Clause
+https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1
+Original Windows driver installer USBip-0.9.8.1-x64.exe.
+The copyright notice, conditions and disclaimer are included in
+licenses/usbip-win2-LICENSE.txt in the LINK installation directory.

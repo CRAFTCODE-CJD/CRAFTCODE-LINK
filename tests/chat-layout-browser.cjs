@@ -138,13 +138,14 @@ async function checkOtherChats(page,language){
     document.documentElement.dataset.theme='light';
     const inputs={input:fixture.querySelector('input'),form:fixture.querySelector('form'),send:fixture.querySelector('button'),onSend:async()=>true};
     const name='match-'+('file'.repeat(24))+'.zip';
-    createChatView({...inputs,log:document.getElementById('chatMessages')});
+    const roomChat=createChatView({...inputs,log:document.getElementById('chatMessages'),dayDividers:true,maxMessages:1});
+    window.layoutRoom=roomChat;
     const shelf=new RoomFiles({selfId:'host',role:'host'},async ({op})=>{
       if(op==='preview')return {type:'audio/wav',bytes:window.roomVoiceBytes};
     });
     window.layoutShelf=shelf;
     const voice={id:'voice',author:'host',name:'Voice.wav',clip:'voice',size:window.roomVoiceBytes.byteLength,seenAt:Date.now()};
-    shelf.entries.set(voice.id,voice);shelf.local.add(voice.id);shelf.render(document.getElementById('chatMessages'),true);
+    shelf.entries.set(voice.id,voice);shelf.local.add(voice.id);shelf.render(document.getElementById('chatMessages'),roomChat);
     const file={id:'zip',name,size:1024};
     const group=createChatView({...inputs,log:document.getElementById('groupLog'),decorate(card){
       const button=document.createElement('button');button.type='button';button.className='button button-secondary';
@@ -178,7 +179,16 @@ async function checkOtherChats(page,language){
   await page.getByRole('menuitem',{name:language==='ru'?'Файлы канала':'Channel files'}).press('Enter');
   assert(await page.evaluate(()=>window.channelOpened),'group file menu activates the existing channel action');
   assert(await page.locator('#gameHistory article').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'long LAN message fits');
+  assert.equal(await page.locator('#chatMessages .link-chat-day').count(),1);
+  await page.evaluate(()=>{
+    const time=layoutShelf.entries.get('voice').seenAt+86400000;
+    layoutRoom.append({text:'Older',time});layoutRoom.append({text:'Latest',time});
+  });
+  assert.equal(await page.locator('#chatMessages .link-chat-day').count(),2);
+  assert.equal(await page.locator('#chatMessages .chat-attachment').count(),1,'rolling the log retains shared files');
   await page.evaluate(()=>window.layoutShelf.close());
+  assert.equal(await page.locator('#chatMessages .link-chat-day').count(),1,'closing the shelf removes the empty day');
+  assert.equal(await page.locator('#chatMessages .link-chat-body').textContent(),'Latest');
 }
 
 
@@ -222,13 +232,14 @@ async function checkPhotos(page,language){
     }});
     for(const {attachment,...m} of items)group.append({...m,file:attachment});
     window.galleryCleanup.groupLog=()=>{group.reset();player.reconcile();};
+    const roomChat=createChatView({...inputs,log:document.getElementById('chatMessages')});
     const shelf=new RoomFiles({selfId:'host',role:'host'},({id})=>get(id));
     shelf.names.set('guest','Guest');
     for(const m of items){
       shelf.entries.set(m.id,{...m.attachment,author:'guest',caption:m.text,seenAt:m.time});
       if(m.id!=='unavailable')shelf.downloads.set(m.id,{token:m.id,final:true,v:shelf.entries.get(m.id)});
     }
-    shelf.render(document.getElementById('chatMessages'),true);
+    shelf.render(document.getElementById('chatMessages'),roomChat);
     window.galleryCleanup.chatMessages=()=>shelf.close();
   });
   const image=page.locator('.photo-stage img');

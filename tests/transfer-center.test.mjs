@@ -18,6 +18,30 @@ test('manager separates overlapping IDs across transports, bounds rows and keeps
   assert.deepEqual(actionRequest(rows[1],'cancel',profile),{op:'transfer-action',profileId:profile.id,profileDevice:profile.device,scope:'lan',room:id,id,action:'cancel'});
 });
 
+test('active transfers and revocable LAN shares survive both 240-row limits',async()=>{
+  const personal=Array.from({length:260},(_,i)=>item('dm',{id:'offer-'+i,contact:profile.id,status:'offered',time:100+i,actions:['download','withdraw']}));
+  const shared=item('lan',{room:id,direction:'out',time:1,status:'sent',actions:['withdraw']});
+  const incoming=item('lan',{room:id,id:'other',actions:['withdraw','cancel']});
+  const calls=[],scope={profileId:profile.id,profileDevice:profile.device};
+  const service={me:profile,chats:{files:{transferSnapshot:()=>personal}},
+    game:{files:{transferSnapshot:()=>[shared,incoming],command:request=>calls.push(request)}}};
+  const backend=transferStatus(service,{op:'transfer-status',...scope});
+  assert.equal(backend.length,240);
+  assert.deepEqual(backend[0].actions,['cancel']);
+  assert.deepEqual(backend[1].actions,['withdraw']);
+  assert.deepEqual(backend[2].actions,['download']);
+  const rows=mergeTransfers(backend,[item('room',{time:500})]);
+  assert.equal(rows.length,240);
+  assert.deepEqual(rows.slice(0,3).map(row=>row.scope),['room','lan','lan']);
+  const request=actionRequest(rows[2],'withdraw',profile);
+  assert.deepEqual(request,{op:'transfer-action',...scope,scope:'lan',room:id,id,action:'withdraw'});
+  await assert.rejects(transferAction(service,{...request,id:'other'}));
+  await assert.rejects(transferAction(service,{...request,room:'stale'}));
+  await assert.rejects(transferAction(service,{...request,profileDevice:'stale'}));
+  await transferAction(service,request);
+  assert.deepEqual(calls,[{op:'game-file',profileId:profile.id,room:id,messageId:id,action:'withdraw'}]);
+});
+
 test('status is metadata-only, action dispatch is scoped to current profile/device and current supported operation',async()=>{
   const calls=[],scope={profileId:profile.id,profileDevice:profile.device},record=item('dm',{contact:'c'.repeat(64),actions:['download'],status:'offered',path:'not-for-renderer',sha:'private'});
   let visible=true;

@@ -1,24 +1,21 @@
-import {actions,defaults} from './input-profiles.mjs';
+import {actions,defaults,arrowSources} from './input-profiles.mjs';
 import {controlLabels} from './input-diagrams.mjs';
 export const keyNames=t=>[t('Влево','Left'),t('Вверх','Up'),t('Вправо','Right'),t('Вниз','Down'),t('Пробел','Space'),'Enter','Home','End'];
 
 export function inputEditor($,t,profiles){
   const dialog=$('inputLab'),stage=$('inputDrawing'),panel=$('inputEditor'),toggle=$('inputCustomize');
-  const games=$('inputProfile'),from=$('inputFrom'),to=$('inputTo'),mode=$('inputMode'),name=$('inputName');
+  const games=$('inputProfile'),from=$('inputFrom'),to=$('inputTo'),name=$('inputName');
   const note=$('inputSaved'),remove=$('inputRemove'),add=$('inputAdd'),naming=$('inputNaming');
   const mini=$('inputMini'),reset=$('inputReset');
-  let type='xbox',raw=false,expanded=false,keys=false;
+  let type='xbox',raw=false,dual=true,expanded=false,keys=false;
   const txt=(id,ru,en)=>$(id).textContent=t(ru,en);
   txt('inputProfileLabel','Профиль игры','Game profile');
-  txt('inputModeLabel','Управление','Controls');
   txt('inputFromLabel','Кнопка','Button');
   txt('inputToLabel','Действие','Action');
   txt('inputMiniLabel','Показывать мой геймпад поверх игры','Show my controller over the game');
   txt('inputSave','Создать','Create');
   name.placeholder=t('Название игры','Game name');name.ariaLabel=name.placeholder;
   name.spellcheck=false;
-  mode.replaceChildren(new Option(t('Геймпад → клавиши','Controller → keys'),'keys'),
-    new Option(t('Геймпад LINK · игра с SDK','LINK controller · SDK game'),'pad'));
   const axes=['left','right'].map((key,i)=>{
     const row=document.createElement('label'),legend=document.createElement('span'),range=document.createElement('input');
     const track=document.createElement('span'),dot=document.createElement('i'),area=document.createElement('i');
@@ -47,21 +44,30 @@ export function inputEditor($,t,profiles){
     return raw?Array.from({length:4},(_,i)=>'#'+(i+1)):controlLabels(type).slice(0,16);
   }
   function actionList(){
-    const i=Number(from.value),native=mode.value==='pad';
-    const available=native?labels().map((label,index)=>[index,label]).filter(([j])=>[6,7].includes(i)===[6,7].includes(j)):
-      keyNames(t).map((label,index)=>[actions[index],label]);
-    to.replaceChildren(new Option(t('Отключено','Off'),native?'-1':'0'),...available.map(([value,title])=>new Option(title,String(value))));
-    to.value=String(profiles.value[native?'buttons':'bindings'][i]);
+    const i=Number(from.value);
     stage.querySelectorAll('[data-button]').forEach(n=>n.classList.toggle('editing',expanded&&n.dataset.button===from.value));
+    if(from.value==='sticks'){
+      const options=[['left',raw?t('Первые две оси','First two axes'):t('Левый стик','Left stick')],
+        ['right',t('Правый стик','Right stick')],['both',t('Оба стика','Both sticks')],['none',t('Только кнопки','Buttons only')]];
+      to.replaceChildren(...options.map(([id,text])=>{
+        const o=new Option(text,id);
+        o.disabled=!dual&&(id==='right'||id==='both');
+        return o;
+      }));
+      to.value=profiles.value.arrowStick;
+      return;
+    }
+    const available=keyNames(t).map((label,index)=>[actions[index],label]);
+    to.replaceChildren(new Option(t('Отключено','Off'),'0'),...available.map(([value,title])=>new Option(title,String(value))));
+    to.value=String(profiles.value.bindings[i]);
   }
   function render(){
     const p=profiles.value,old=from.value;
     games.replaceChildren(...profiles.names.map((n,i)=>new Option(n||t('По умолчанию','Default'),String(i))));
     games.value=String(profiles.index);remove.disabled=!profiles.index;mini.checked=p.mini;
-    mode.options[1].disabled=raw;
-    if(raw)mode.value='keys';
     from.replaceChildren(...labels().map((n,i)=>new Option(n,String(i))));
-    if(old&&Number(old)<from.options.length)from.value=old;
+    from.add(new Option(t('Стик → стрелки','Stick → arrows'),'sticks'));
+    if(old&&Array.from(from.options).some(o=>o.value===old))from.value=old;
     actionList();axes.forEach(a=>a.draw());
   }
   function normal(){
@@ -91,9 +97,12 @@ export function inputEditor($,t,profiles){
   });
   games.onchange=()=>{normal();saved(profiles.select(Number(games.value)));render();};
   mini.onchange=()=>saved(profiles.change({mini:mini.checked}));
-  from.onchange=mode.onchange=actionList;
+  from.onchange=actionList;
   to.onchange=()=>{
-    const key=mode.value==='pad'?'buttons':'bindings';
+    if(from.value==='sticks'){
+      saved(profiles.change({arrowStick:to.value}));return;
+    }
+    const key='bindings';
     const copy=profiles.value[key].slice();copy[Number(from.value)]=Number(to.value);
     saved(profiles.change({[key]:copy}));
   };
@@ -110,6 +119,10 @@ export function inputEditor($,t,profiles){
     from.value=String(index);actionList();to.focus();
   }
   stage.addEventListener('click',e=>{
+    if(!keys&&e.target.closest('.stick-caption')){
+      if(!expanded)reveal(true);
+      from.value='sticks';actionList();to.focus();return;
+    }
     const target=e.target.closest('[data-button],[data-callout]');
     if(target)edit(Number(target.dataset.button??target.dataset.callout));
   });
@@ -117,25 +130,27 @@ export function inputEditor($,t,profiles){
   const none=t('Назначить','Assign');
   let previous,legend;
   function read(){
-    const profile=profiles.value,native=mode.value==='pad';
-    const signature=type+native+raw;
+    const profile=profiles.value;
+    const signature=type+raw+dual;
     if(previous!==profile||legend?.signature!==signature){
-      const ids=native?profile.buttons:profile.bindings;
-      const names=labels();
-      const bound=ids.map(value=>native?value>=0:value>0);
-      legend={signature,bound,labels:ids.map((value,i)=>bound[i]?(native?names[value]:actionTitles[actions.indexOf(value)]):none)};
+      const ids=profile.bindings;
+
+      const bound=ids.map(value=>value>0);
+      legend={signature,bound,labels:ids.map((value,i)=>bound[i]?(actionTitles[actions.indexOf(value)]):none)};
+      legend.editableStick=true;
+      legend.stick=[t('Только кнопки','Buttons only'),null,t('R  ·  Движение','R  ·  Movement'),
+        t('L + R  ·  Движение','L + R  ·  Movement')][arrowSources(profile,dual)];
       previous=profile;
     }
     legend.selected=expanded?Number(from.value):-1;
     return legend;
   }
   return {
-    show(keyboard,open,native){
+    show(keyboard,open){
       keys=keyboard;toggle.hidden=keys;
-      if(typeof native==='boolean'){mode.value=native?'pad':'keys';mode.disabled=true;}else mode.disabled=false;
       reveal(open);
     },
-    device(model,nonstandard){type=model;raw=nonstandard;render();},
+    device(model,nonstandard,hasRight){type=model;raw=nonstandard;dual=hasRight;render();},
     edit,read,
     update(p){if(expanded)axes.forEach(a=>a.update(p));}
   };

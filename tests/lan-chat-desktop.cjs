@@ -41,6 +41,46 @@ module.exports=async({a,b})=>{
     assert(!['ready','starting'].includes((await state(client)).game.network.phase));
   }
   const room=(await state(a)).game.room.id;
+  if(process.env.LINK_QA_BATCH==='1')return require('./batch-attachments-desktop.cjs')({sender:a,recipient:b,scope:'game'});
+  if(process.env.LINK_QA_WITHDRAW==='1'){
+    // Keep the gaming adapter disabled. Exercise both UI paths to the same
+    // file capability after the author's local chat cards disappear.
+    const bytes=crypto.randomBytes(51762);
+    const files=['saved-fixture.bin','pending-fixture.bin'];
+    for(const name of files){
+      const source=path.join(a.base,name);
+      await fs.writeFile(source,bytes);
+      await dropFile(a.page,'#gameChatPane',source);
+      await a.page.click('#attachmentDraftSend');
+      const line=rows(b).filter({hasText:name});
+      await line.locator('[data-action=download]').waitFor();
+      if(name===files[0]){
+        await line.locator('[data-action=download]').click();
+        await line.locator('[data-action=reveal]').waitFor();
+      }
+    }
+    await a.page.click('#gameClearChat');await a.page.click('#confirmYesBtn');
+    await a.page.waitForFunction(()=>!document.querySelector('#gameHistory').childElementCount);
+    assert.equal(await rows(b).count(),2);
+    await a.page.locator('#transferRail').focus();await a.page.keyboard.press('Enter');
+    const center=a.page.locator('#transferCenter');
+    for(const name of files){
+      const row=center.locator('.transfer-row').filter({hasText:name});
+      const withdraw=row.getByRole('button',{name:/Отозвать доступ/});
+      await withdraw.focus();await a.page.keyboard.press('Enter');await row.waitFor({state:'detached'});
+      assert.deepEqual(await fs.readFile(path.join(a.base,name)),bytes);
+    }
+    await rows(b).filter({hasText:files[1]}).getByText(/Доступ отозван/).waitFor();
+    assert.equal(await rows(b).locator('[data-action=download]').count(),0);
+    const root=path.join(b.base,'Downloads');
+    const saved=(await fs.readdir(root,{recursive:true})).find(file=>path.basename(file)===files[0]);
+    assert(saved);assert.deepEqual(await fs.readFile(path.join(root,saved)),bytes);
+    await a.page.keyboard.press('Escape');
+    await a.page.evaluate(()=>window.craftlink.direct({op:'game-leave'}));
+    for(const c of [a,b])await c.page.waitForFunction(()=>document.querySelector('#gameSession').hidden);
+    console.log('PASS LAN keyboard withdraw after local chat clear, two offers, no remaining download action, 51762 saved bytes match');
+    return;
+  }
   // Substitute the denied system prompt only; use the real activation button and diagnostics.
   await a.app.evaluate((_,entry)=>{
     const load=process.getBuiltinModule('node:module').createRequire(entry);

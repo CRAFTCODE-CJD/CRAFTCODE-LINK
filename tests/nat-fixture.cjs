@@ -108,7 +108,14 @@ function useTestNetwork({port, preferH264, forceCodec}) {
         const repair=codec=>/^video\/(rtx|red|ulpfec|flexfec-03)$/i.test(codec.mimeType);
         const prefs=rx.filter(codec=>repair(codec)||wanted(codec)&&tx.some(candidate=>exact(codec,candidate)));
         if(!prefs.some(wanted))throw Error('No common video codec profile for isolated '+forceCodec+' trial');
-        transceiver.setCodecPreferences(prefs);
+        // DirectPlayPairs applies its own preference after addTransceiver.
+        // Keep subsequent ranking inside the requested benchmark set too.
+        const apply=transceiver.setCodecPreferences.bind(transceiver);
+        apply(prefs);
+        transceiver.setCodecPreferences=ordered=>{
+          const subset=ordered.filter(c=>prefs.some(p=>exact(p,c)));
+          apply(subset.some(wanted)?subset:prefs);
+        };
       } else if (preferH264 && (track === 'video' || track?.kind === 'video')) {
         const codecs = RTCRtpReceiver.getCapabilities('video').codecs;
         const h264 = codec => codec.mimeType.toLowerCase() === 'video/h264';

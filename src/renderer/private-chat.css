@@ -2,6 +2,15 @@
   grid-area:main; display:grid; grid-template-columns:minmax(0,1fr);
   min-height:0; min-width:0; background:var(--bg); border-top:1px solid var(--border-soft);
 }
+#dmLog .dm-missed-call {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;padding:8px 11px}
+#dmLog .dm-missed-call .link-chat-body {display:flex;align-items:center;gap:8px;margin:0;font-weight:600}
+#dmLog .dm-missed-call .icon {flex:none;color:var(--danger);width:18px;height:18px}
+#dmLog .dm-missed-call .link-chat-meta {margin:0}
+#dmLog .dm-call-back {grid-column:1/-1;min-height:30px;border:0;border-radius:8px;background:var(--soft);color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
+#dmLog .dm-call-back:enabled:hover {background:var(--surface-hover)}
+#dmLog .dm-call-back:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+#dmLog .dm-call-back:disabled {background:transparent;color:var(--muted);cursor:default}
+#dmList .dm-missed-preview {color:var(--danger)}
 .modal.identity-dialog {width:min(620px,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:24px;overflow-y:auto;scrollbar-width:thin}
 .identity-dialog header {display:flex;align-items:start;justify-content:space-between;gap:16px}
 .identity-dialog h2 {margin:0;overflow-wrap:anywhere;font-size:20px}
